@@ -1,8 +1,26 @@
 # 架构
 
-本文只回答一个问题：**一条 SQL 是怎么被造出来的，每一步的输入输出和失败方式是什么。**
+本文描述 wenshu 的目标架构和已实现的查询链路。各模块的交付状态见 [CONTEXT.md](CONTEXT.md)。
 
 决策理由见 `DECISIONS.md`；里程碑见 `ROADMAP.md`。
+
+## 系统目标（M6–M9）
+
+```text
+业务库物理目录 → 语义配置 → 草稿校验 / 回归 → 发布 catalog_revision
+                                                   │
+聊天 / HTTP / MCP → 问数服务 → L1 Intent → L2 读取同一语义快照和当次 Scope
+                                         ├─ A → L3 编译
+                                         ├─ B → ReAct 探索 → 工具提交 Intent → L3 编译
+                                         └─ 澄清 / 拒答
+                                              L3 SQL → L4 校验 → L5 只读执行
+                                                               → 结果、会话与审计
+```
+
+- **语义治理**。从业务库已有表列建立物理目录，配置指标公式、单位与粒度、维度、精确码值及关系。发布前核对连接键、方向、基数与 JOIN 扩行风险。失败的草稿保留在编辑态，回滚通过切回已发布快照完成。`SemanticRepository` 为两条路由提供同一版本的 `SemanticCatalog`。物理表结构的校验目录继续为 L4 提供独立依据。
+- **聊天与会话**。聊天页通过服务层管理会话、补答、结果展示和查询轨迹。在现有澄清状态上保存已确认的业务槽位与语义版本。每次请求从可信调用方取得当次 `Scope`，会话历史和工具输出只作为上下文。按调用方权限展示 SQL 和轨迹。
+- **Agent 与 Tools**。L2 固定路由，路由 B 在预算内通过白名单工具查语义、尝试候选 Intent 或澄清。可执行的 Intent 进入 L3–L5，工具参数与权限由服务端校验。MCP 复用内部工具边界。Agent 直接写 SQL 需另立 ADR。
+- **运行边界**。本地配置和演示数据足以独立运行与回归。`auto-ontology` 用于设计参考和经审查的局部代码复用。语义建模、版本治理和查询闭环由 wenshu 提供（ADR-0019）。
 
 ---
 
@@ -11,13 +29,13 @@
 | 层 | 模块 | 输入 | 输出 | 是否调模型 | 失败方式 |
 |---|---|---|---|---|---|
 | **L0** 输入边界 | `engine/semantic`, `Scope` | 配置数据 | `SemanticCatalog`, `Scope` | ❌ | 配置错误（启动时/加载时暴露） |
-| **L1** 理解 | `engine/understanding/` + `llm.protocol` | `question` + 业务目录 | `ExtractionResult(Intent, Completion)` | ✅ **1 次** | `ExtractionError` / 原模型异常；单轮准备层仅选择性转澄清 |
+| **L1** 理解 | `engine/understanding/` + `llm.protocol` | `question` + 业务目录 | `ExtractionResult(Intent, Completion)` | ✅ **单轮抽取 1 次** | `ExtractionError` / 原模型异常；单轮准备层仅选择性转澄清 |
 | **L2** 门禁 | `clarify/preparation.py` + `query.py`（M4.1） | 已验证抽取结果 + 业务目录 + 当次 Scope | 澄清 / `UNANSWERABLE` / `OUT_OF_SCOPE` / 放行编译 | ❌（判断不额外调用模型） | 技术错误透传，不把槽位齐全当作授权或可答 |
 | **L3** 编译 | `engine/compiler/` | `Intent` + 语义层 + `Scope` | `exp.Query`（Select / Union）→ SQL | ❌ | `CompileError`（**确定性失败**） |
 | **L4** 校验 | `engine/validation/` | SQL 文本 | `Problem[]` | ❌ | `Problem` 列表非空 |
 | **L5** 执行 | `engine/execution.py`（M3.4） | L4 通过的 SQLite SQL | 列名、数据行、截断标记 | ❌ | 固定错误码：不可用、拒绝、超时等 |
 
-**核心不变式：只有 L1 不确定。**
+模型调用集中在 L1 理解和规划中的路由 B 工具编排。L2 决策、L3 编译、L4 校验和 L5 执行保留确定性的边界。
 
 这带来一个直接结论：**L3/L4 失败时，重试没有意义**——同样的输入永远得到同样的结果。L3 失败要么改配置（L0），要么回归澄清（L2）。详见第五节。
 
@@ -79,7 +97,7 @@ class Scope:
 
 ---
 
-## 三、L1：Intent 是唯一的不确定产物
+## 三、L1：Intent 是理解层的结构化产物
 
 `Intent` 定义在 `app/engine/semantic/models.py`，**不含任何 SQL 语法**：
 
@@ -394,7 +412,7 @@ EXACT_VALUE_MAP_INVALID（type_check）、EXACT_FILTER_UNSUPPORTED / ORG_CONTEXT
 
 | 失败原因 | 响应 | 触发条件 |
 |---|---|---|
-| 覆盖不足（指标/维度不存在） | **降级到长尾路径**（M4 之后才有） | 对应 `symbol_table` 类错误 |
+| 覆盖不足（指标/维度不存在） | 当前澄清或拒答。未来由 L2 判定是否适合 Agent 探索 | 对应 `symbol_table` 类错误，且满足路由准入规则 |
 | 意图不完整（用户没说清） | **澄清**，只问缺的那一个槽位 | L2 槽位检查 |
 | 配置有 bug | **报错给维护者，不重试、不降级** | `type_check` / `internal` |
 
