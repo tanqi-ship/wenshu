@@ -922,6 +922,51 @@ AI 会话不主动做这三件事，也不自行合并 PR。
 
 ---
 
+## ADR-0020：运行时持久化分层，YAML 作为交换与回归工件
+
+**状态**：已接受（2026-11-30）。
+
+### 决策
+
+1. wenshu 不把运行数据全部放在 YAML。运行时至少区分三类存储：业务数据源、wenshu 的目录与语义库、wenshu 的应用与审计库。向量索引是可选的第四类存储。
+2. 业务数据源由业务数据库负责。wenshu 以只读方式访问它，物理表和桥接表由业务数据治理流程创建。wenshu 的物理目录只保存表、列、键、候选关系和扫描证据，不复制业务数据。
+3. 目录与语义库保存 `data_source`、物理 schema/table/column、semantic model、指标、维度、码值、关系、报表、草稿、校验运行、发布版本和回滚记录。发布版本是不可变的，`SemanticRepository.load(revision)` 从它生成 `SemanticCatalog`。
+4. 应用与审计库保存会话、消息、澄清状态、结构化上下文、工具调用、查询运行、结果摘要和审计事件。每个查询运行绑定 `catalog_revision`、当次 `Scope` 摘要、路由和校验结果。权限原文和敏感结果遵循最小留存原则。
+5. YAML 是语义模型的导入导出、fixture、离线回归、审查、备份和回滚工件。YAML 导入必须经过同一套确定性校验，不能绕过草稿、发布和回滚状态。
+6. 开发初期允许目录库和应用库使用 SQLite，业务 fixture 另用 SQLite 文件。未来需要并发写入和多实例部署时迁移到 PostgreSQL。编译器和校验器不直接查询持久化表，统一读取内存中的不可变 `SemanticCatalog` 和独立的校验 `Catalog`。
+7. 向量存储不属于确定性可答门禁。首版不强制引入向量库。需要语义召回时，先将 embedding 与 `entity_id`、`catalog_revision`、模型版本和内容哈希关联，召回结果只能作为 Agent 候选，不能直接授权编译或执行。
+
+### 最小表边界
+
+| 存储 | 最小数据组 | 作用 |
+|---|---|---|
+| 业务数据库 | 业务表、维表、报表表、桥接表 | 保存被查询的业务数据，wenshu 只读 |
+| 目录与语义库 | `data_source`、`physical_table`、`physical_column`、`physical_key`、`relation_evidence` | 保存物理目录和关系证据 |
+| 目录与语义库 | `semantic_model`、`semantic_revision`、`metric`、`dimension`、`dimension_level`、`dimension_value`、`relation`、`report` | 保存语义草稿、发布版本和编译所需定义 |
+| 目录与语义库 | `semantic_validation_run`、`semantic_publication`、`semantic_rollback` | 保存发布门禁、版本切换和回滚记录 |
+| 应用与审计库 | `conversation`、`conversation_message`、`conversation_state`、`conversation_context` | 保存聊天和跨请求澄清 |
+| 应用与审计库 | `tool_call`、`query_run`、`answer`、`audit_event` | 保存 Agent 工具、编译、执行和审计轨迹 |
+| 可选向量库 | `semantic_embedding` | 保存带版本的召回索引，不能替代精确语义校验 |
+
+### 运行模式
+
+```text
+开发与离线回归：catalog.sqlite + app.sqlite + business_fixture.sqlite
+集成部署：PostgreSQL catalog/app/audit schema + 独立只读业务数据库
+YAML：fixture / export / import / review / backup / rollback artifact
+```
+
+### 验收与复审
+
+- 无效指标来源、歧义别名、非法关系和高风险基数不能发布。
+- 草稿校验失败不改变当前发布版本。
+- 发布的新版本能被查询绑定，旧版本仍可加载。
+- 回滚后同一问题在同一业务数据和 Scope 下能复现旧版本结果。
+- 会话重启能恢复消息和待澄清 Intent，查询审计能关联到语义版本和路由。
+- 如果单 SQLite 无法满足并发或多实例需求，再迁移存储实现，不改变运行时 `SemanticCatalog` 契约。
+
+---
+
 ## 待决事项（尚未形成 ADR）
 
 | 议题 | 卡在哪 |

@@ -24,6 +24,74 @@
 
 ---
 
+## 运行时持久化
+
+YAML 只承担语义模型的导入导出、fixture、离线回归、审查、备份和回滚工件。聊天、版本发布和查询轨迹由数据库持久化。
+
+```text
+┌──────────────────────────┐
+│ 业务数据库                │
+│ 业务表 / 维表 / 报表表    │  ← wenshu 只读
+└─────────────┬────────────┘
+              │ 物理目录扫描和关系证据
+┌─────────────▼────────────┐
+│ catalog database          │
+│ data_source               │
+│ physical_table/column     │
+│ keys / relation_evidence  │
+│ semantic draft/revision   │
+│ metric/dimension/relation │
+│ validation/publication    │
+└─────────────┬────────────┘
+              │ load(revision)
+              ▼
+       immutable SemanticCatalog
+
+┌──────────────────────────┐
+│ application database      │
+│ conversation/message      │
+│ state/context             │
+│ tool_call/query_run       │
+│ answer/audit_event        │
+└──────────────────────────┘
+```
+
+### 业务数据库
+
+业务数据库保存被查询的物理表、维表、报表表和桥接表。wenshu 通过只读连接访问它。wenshu 不在语义库里复制业务行，也不替业务库创建关系表。缺少桥接表时，需要先由业务数据治理流程创建，再由物理目录扫描和语义配置登记。
+
+### 目录与语义库
+
+目录库回答“业务数据库有什么”。语义库回答“这些表和列在问数中代表什么”。两者可以落在同一个 SQLite 文件的不同表集合中，逻辑边界保持分开。
+
+物理目录至少保存数据源、schema、table、column、主键、候选外键、唯一性和空值统计、扫描批次以及关系证据。语义模型至少保存指标来源和公式、单位、行粒度、时间粒度、可加总性、维度口径、精确码值、别名、关系基数和报表固定粒度。
+
+语义修改先写入草稿版本。确定性语义校验和黄金/结果回归通过后，创建不可变的 `semantic_revision`。发布记录当前版本和变更哈希。回滚通过切换到已有版本完成，不覆盖历史记录。
+
+`SemanticRepository.load(revision)` 可以从 SQLite 或 PostgreSQL 读取指定版本，再构造内存中的 `SemanticCatalog`。编译器只接收这个快照，不在生成 SQL 的过程中查询目录库。
+
+### 应用与审计库
+
+应用库保存会话、消息、待澄清 Intent、已确认槽位、工具调用、查询运行、答案摘要和审计事件。每次查询运行绑定 `catalog_revision`、路由、当次 `Scope` 摘要、SQL、L4 结果、执行耗时和行数。敏感的权限原文、模型密钥和不必要的完整结果不进入审计日志。
+
+会话恢复依赖持久化的消息和结构化状态。上下文记忆只保存可验证的业务事实和运行轨迹，不把未经确认的模型猜测写成长期事实。
+
+### 向量存储
+
+向量存储是可选组件。向量记录必须关联实体、`catalog_revision`、embedding 模型、内容哈希和时间。向量召回只能为 Agent 提供候选，不能替代精确的指标、维度、码值、关系和权限检查。第一版可以使用精确查找和全文检索，暂不引入向量数据库。
+
+### 运行模式
+
+```text
+开发与离线回归：catalog.sqlite + app.sqlite + business_fixture.sqlite
+集成部署：PostgreSQL catalog/app/audit schema + 独立只读业务数据库
+语义交换：YAML import/export，不作为聊天和发布的主存储
+```
+
+详细表边界和验收条件见 ADR-0020。
+
+---
+
 ## 一、六层，以及每层的"确定性与否"
 
 | 层 | 模块 | 输入 | 输出 | 是否调模型 | 失败方式 |
