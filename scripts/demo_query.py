@@ -7,14 +7,15 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
+from app.engine.audit import SqliteAuditStore
 from app.engine.clarify.session import ClarificationService, SessionError, SQLiteSessionStore
 from app.engine.compiler import CompileError
 from app.engine.execution import ExecutionError, SQLiteExecutor
 from app.engine.query import QueryService, QueryValidationError
 from app.engine.scope import RowPolicy, Scope
-from app.engine.semantic.bank_mini import TABLE, TABLE_COLUMNS, semantic_catalog
+from app.engine.semantic.bank_mini import TABLE
+from app.engine.semantic.loading import LoadingError, load_runtime_catalogs
 from app.engine.understanding import ExtractionError
-from app.engine.validation.catalog import Catalog
 from app.llm.protocol import LLMError
 from app.llm.replay import ReplayLLM
 from scripts.demo_session import DEFAULT_CASES_DIR
@@ -57,22 +58,26 @@ async def run(args: argparse.Namespace):
     executor = SQLiteExecutor(business, max_rows=args.max_rows)
     session.parent.mkdir(parents=True, exist_ok=True)
     llm = ReplayLLM(cassette, inner=None, strict=True)
+    # 目录与版本号一次取齐，不再手写第三份物理目录、也不再硬编码 revision。
+    catalogs = load_runtime_catalogs(args.catalog_db)
+    audit = SqliteAuditStore(args.audit_db)
     service = QueryService(
         ClarificationService(store=SQLiteSessionStore(session), llm=llm),
-        semantic_catalog(),
-        Catalog.from_mapping({"main": {TABLE: TABLE_COLUMNS}}),
+        catalogs.semantic,
+        catalogs.physical,
         executor,
+        audit,
     )
     scope = demo_scope(args.scope)
     if args.command == "start":
         return await service.start(
-            text, owner_key="local-query", catalog_revision="bank-mini-v1", scope=scope
+            text, owner_key="local-query", catalog_revision=catalogs.revision, scope=scope
         )
     return await service.reply(
         args.session_id,
         text,
         owner_key="local-query",
-        catalog_revision="bank-mini-v1",
+        catalog_revision=catalogs.revision,
         expected_version=args.expected_version,
         scope=scope,
     )
@@ -85,6 +90,8 @@ def main(argv: list[str] | None = None) -> int:
         part = sub.add_parser(command)
         part.add_argument("--business-db", type=Path, default=DEFAULT_DB)
         part.add_argument("--session-db", type=Path, default=Path("build/query_sessions.db"))
+        part.add_argument("--catalog-db", type=Path, default=Path("build/catalog.sqlite"))
+        part.add_argument("--audit-db", type=Path, default=Path("build/app.sqlite"))
         part.add_argument("--scope", choices=("all", "B001", "B002", "none"), default="all")
         part.add_argument("--max-rows", type=int, default=100)
         if command == "start":
@@ -101,6 +108,7 @@ def main(argv: list[str] | None = None) -> int:
         ExecutionError,
         ExtractionError,
         LLMError,
+        LoadingError,
         QueryValidationError,
         SessionError,
     ) as exc:

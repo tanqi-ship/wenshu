@@ -49,7 +49,7 @@
 | **M5.3** | 抽取提示词重构（`intent-extraction-v7`）+ 片段/月份评测口径修正 + 真实模型复测 | ✅ 两次全对：抽取 20/20、执行 9/9（run `20261128T054726Z-4d3ea6e`、`20261128T054855Z-4d3ea6e`）；见第九节 |
 | **M5.4** | 盲测集 v1（38 题，未参与提示词迭代）+ 运行器 `--extraction-cases` | ✅ 全对 89.5%（34/38）、零不稳定；4 题失败 2 个是契约口径、1 个真缺口、1 个预期歧义（见第九节） |
 | **M5.5** | 收口 L1 和路由 A | ✅ 四项已实现并回归：年份继承、指标别名、分类后缀剥离、单时点全局 Top N（ADR-0021/0022/0023/0024）；提示词未改 |
-| **M6** | 自研最小语义核心：物理目录、指标/维度/关系/码值、校验、版本和发布 | 🔄 批次 1–4 已实现：`catalog.sqlite` + 不可变 revision（ADR-0025）；YAML 工件双向（ADR-0026）；物理目录与只读采集（ADR-0027）；草稿/发布门禁/回滚状态机（ADR-0028）；仅剩批次 5 的会话与查询接线 |
+| **M6** | 自研最小语义核心：物理目录、指标/维度/关系/码值、校验、版本和发布 | ✅ 五批全部完成：不可变 revision（ADR-0025）、YAML 工件双向（0026）、物理目录与只读采集（0027）、草稿/发布门禁/回滚（0028）、审计与运行时加载（0029） |
 | **M7a** | 聊天入口、会话管理、上下文记忆、审计和最小 HTTP 接口 | ⏳ 未开始 |
 | **M7b** | 语义配置页面、版本发布页面、编译器回归和自由 SQL 对照 | ⏳ 未开始 |
 | **M8** | L2 确定性路由、Tools、ReAct agent 和工具回放 | ⏳ 未开始 |
@@ -72,7 +72,7 @@
 - 真实模型：DeepSeek `deepseek-flash`（关闭思考）在 30 条规范问法上，`intent-extraction-v7` 两次全量运行均为抽取 60/60、执行 27/27、零不稳定（run `20261128T054726Z-4d3ea6e`、`20261128T054855Z-4d3ea6e`）；未参与提示词迭代的盲测集 v1（38 题）全对 89.5%、尝试 89.5%、零不稳定（run `20261128T061407Z-e3e8468`）。v2 基线与归因见第九节。
 - 评测口径：unresolved 片段允许至多 4 字的边界词差异；“YYYY年M月”在明确报表请求时为 month，否则 unresolved。
 - 当前路由 A 和离线测试使用本地演示语义与 SQLite，可独立运行。
-- 已完成目录与语义库、应用与审计库、业务数据库和可选向量存储的持久化设计。批次 1 已建立 `catalog.sqlite`（本地 `build/`，不提交）：`SqliteSemanticRepository.publish/load` 按不可变 revision 整份写入与读回 `SemanticCatalog`，与 `bank_mini.semantic_catalog()` 逐字段含顺序等价（ADR-0025）。批次 2 已接通单文件 YAML 工件：`catalog_document.py` 做目录↔文档的纯函数转换（严格键集、顺序用列表、不写哈希），`scripts/catalog_yaml.py` 做 import/export，PyYAML 不进入 `app/`（ADR-0026）。批次 3 已建立物理目录（`data_source` / `physical_table` / `physical_column` / `physical_key` / `relation_evidence`，**不绑 revision**）：`load_catalog` 产出的校验目录与 `validation_catalog()` 逐表逐列等价（6 表 / 34 列），`scan_sqlite` 能从真实库只读采集表/列/主键，`scan_uniqueness` 只做聚合观测。键与关系证据已可存取，并由批次 4 的发布门禁消费（ADR-0027）。批次 4 已建立治理状态机：`semantic_draft` / `semantic_validation_run` / `semantic_publication` / `semantic_rollback` / `semantic_state`，`validate_catalog` 是纯函数且一次报全部问题（指标来源、别名歧义、非法关系、高风险基数）；校验失败不写 revision、不改当前版本，回滚只切指针不删数据，已用真实执行结果验证复现（ADR-0028）。YAML 导入已接上同一套门禁。尚未创建 `app.sqlite`，`QueryService` 也还未读 `current_revision`。
+- 已完成目录与语义库、应用与审计库、业务数据库和可选向量存储的持久化设计。批次 1 已建立 `catalog.sqlite`（本地 `build/`，不提交）：`SqliteSemanticRepository.publish/load` 按不可变 revision 整份写入与读回 `SemanticCatalog`，与 `bank_mini.semantic_catalog()` 逐字段含顺序等价（ADR-0025）。批次 2 已接通单文件 YAML 工件：`catalog_document.py` 做目录↔文档的纯函数转换（严格键集、顺序用列表、不写哈希），`scripts/catalog_yaml.py` 做 import/export，PyYAML 不进入 `app/`（ADR-0026）。批次 3 已建立物理目录（`data_source` / `physical_table` / `physical_column` / `physical_key` / `relation_evidence`，**不绑 revision**）：`load_catalog` 产出的校验目录与 `validation_catalog()` 逐表逐列等价（6 表 / 34 列），`scan_sqlite` 能从真实库只读采集表/列/主键，`scan_uniqueness` 只做聚合观测。键与关系证据已可存取，并由批次 4 的发布门禁消费（ADR-0027）。批次 4 已建立治理状态机：`semantic_draft` / `semantic_validation_run` / `semantic_publication` / `semantic_rollback` / `semantic_state`，`validate_catalog` 是纯函数且一次报全部问题（指标来源、别名歧义、非法关系、高风险基数）；校验失败不写 revision、不改当前版本，回滚只切指针不删数据，已用真实执行结果验证复现（ADR-0028）。YAML 导入已接上同一套门禁。批次 5 已建立 `app.sqlite` 的 `query_run` / `audit_event`，并新增 `semantic/loading.py`：`demo_query` 现在从治理层一次取齐 revision/语义/物理目录，不再硬编码版本、也不再手写第三份物理目录。审计**只存摘要与计数**，不存权限原文、SQL 原文和结果数据（有字节级测试盯着），且被拒绝与校验失败的运行也留痕（ADR-0029）。`bank_mini` 保持纯 fixture，23 个测试文件零改动；`evaluate_real` 仍走 fixture，接线留待人工复测。
 
 **现在还不能做什么**
 
@@ -87,7 +87,7 @@
 
 1. 盲测记录里的“报表固定粒度缺口”经核对不是缺口：维度集合必须等于报表粒度是 ADR-0010 的刻意契约，`test_filtering_a_dimension_does_not_allow_dropping_it` 正在钉它。真实缺陷在下游：`query.py::_finish` 只处理 `UNKNOWN_METRIC` 和 `scope/*`，其余 `intent` 类编译失败（`REPORT_GRAIN_MISMATCH`、`MULTI_POINT_WITHOUT_COMPARISON`、`TIME_UNRESOLVED`、`TOPN_*`）会抛裸异常。把这一族映射成澄清或友好拒答属于 L2 路由职责（M8）。
 2. M5.5 四项的 `eval/blind/` 三个契约回归集已就绪，真实模型复测仍是人工步骤；全局 Top N 不需要新题集（抽取层早已产出正确 Intent）。
-3. M6 批次 5（最后一批）：把 `catalog_revision` 接线到 `QueryService` 与会话，建 `app.sqlite` 的 `query_run` / `audit_event`，并把 `bank_mini` 改为薄封装（33 个调用点签名不变）。检查点：会话重启可恢复、查询绑定版本、版本或内容摘要变化仍触发 `restart_required`（既有测试保持）。拆分与检查点见 `ROADMAP.md` 的 M6 小节。
+3. M6 已收口，下一步进 **M7a**：聊天入口、会话管理、上下文记忆、审计和最小 HTTP 接口。开工前先盘点：会话与审计存储已就绪（`SQLiteSessionStore` 的 CAS/版本检查、`app.sqlite` 的 query_run/audit_event），缺的是 HTTP 边界与聊天入口；`fastapi`/`pydantic` 已在依赖清单里预留。另需先定：把 `intent` 类编译失败（`REPORT_GRAIN_MISMATCH` 等）映射成澄清还是友好拒答，属 L2 路由职责（M8），不要顺手在 M7a 里改。
 
 保留 v7 评测产物。复用 BL 题定位问题或迭代时，保留原历史口径，并用新盲测集衡量泛化。
 
@@ -164,6 +164,7 @@ uv run python -m scripts.build_catalog_db   # 建 catalog.sqlite + 灌入演示�
 uv run python -m scripts.catalog_yaml export --revision bank-mini-v1 --out build/catalog.yaml  # YAML 工件导出（默认不覆盖）
 uv run python -m scripts.catalog_yaml import --file build/catalog.yaml [--db PATH] [--revision 新版本]
 uv run python -m scripts.build_physical_catalog   # 装载演示域物理目录 + 校验与 validation_catalog() 等价（--check-only 只校不写）
+uv run python -m scripts.bootstrap_demo   # 一次准备齐演示环境：物理目录 → 草稿 → 发布并切当前版本（demo_query 的前提）
 uv run python -m scripts.evaluate_real --case EX-001 --repeats 1   # 人工，需要真实密钥；eval/real/ 不提交
 ```
 

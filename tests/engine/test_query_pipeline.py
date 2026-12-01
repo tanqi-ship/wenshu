@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
+from app.engine.audit import SqliteAuditStore
 from app.engine.clarify.session import ClarificationService, MemorySessionStore, SessionError
 from app.engine.execution import ExecutionError, QueryRows
 from app.engine.query import QueryRejection, QueryService, QueryValidationError
@@ -15,6 +16,7 @@ from app.engine.scope import Scope
 from app.engine.semantic.bank_mini import TABLE, TABLE_COLUMNS, semantic_catalog
 from app.engine.validation.catalog import Catalog
 from app.llm.replay import ReplayLLM
+from scripts.bootstrap_demo import bootstrap
 from scripts.demo_query import AQ_001_CASSETTE, AQ_001_QUESTION
 from scripts.seed_sqlite_business import seed_business
 
@@ -136,13 +138,20 @@ def payload(completed):
     return json.loads(completed.stdout)
 
 
+def catalog_args(tmp_path):
+    """CLI 现在走真实目录库，测试必须自建而不是依赖仓库里的 build/ 产物。"""
+    catalog = tmp_path / "catalog.sqlite"
+    assert bootstrap(catalog) == 0
+    return ("--catalog-db", catalog, "--audit-db", tmp_path / "app.sqlite")
+
+
 def test_aq001_full_and_row_scoped(tmp_path):
     cases = yaml.safe_load(Path("eval/cases/asset_quality.yaml").read_text(encoding="utf-8"))
     expected = next(case for case in cases if case["id"] == "AQ-001")
     assert expected["question"] == AQ_001_QUESTION
     business = tmp_path / "business.db"
     seed_business(business)
-    args = ("--business-db", business, "--session-db", tmp_path / "state.db")
+    args = ("--business-db", business, "--session-db", tmp_path / "state.db", *catalog_args(tmp_path))
     all_rows = payload(cli("start", *args))
     assert all_rows["session"]["rounds_used"] == 0
     assert all_rows["result"] == {
@@ -153,13 +162,25 @@ def test_aq001_full_and_row_scoped(tmp_path):
     assert payload(cli("start", *args, "--scope", "B001"))["result"]["rows"] == [[12_660_000]]
     denied = cli("start", *args, "--scope", "none")
     assert denied.returncode == 0 and json.loads(denied.stdout)["code"] == "OUT_OF_SCOPE"
+    # 审计里绑定的必须是治理层实际发布的版本，而不是硬编码字符串；
+    # 被拒绝的那次也要留痕。
+    runs = SqliteAuditStore(tmp_path / "app.sqlite").runs()
+    assert [record.run.status for record in runs] == ["answered", "answered", "rejected"]
+    assert {record.run.catalog_revision for record in runs} == {"bank-mini-v1"}
 
 
 def test_cli_returns_business_rejection_without_internal_details(tmp_path):
     business = tmp_path / "business.db"
     seed_business(business)
     result = cli(
-        "start", "--case", "EX-009", "--business-db", business, "--session-db", tmp_path / "state.db"
+        "start",
+        "--case",
+        "EX-009",
+        "--business-db",
+        business,
+        "--session-db",
+        tmp_path / "state.db",
+        *catalog_args(tmp_path),
     )
     assert result.returncode == 0
     payload = json.loads(result.stdout)
@@ -171,7 +192,13 @@ def test_cli_returns_business_rejection_without_internal_details(tmp_path):
 
 def test_cross_process_reply_uses_current_scope(tmp_path):
     business = tmp_path / "business.db"
-    args = ("--business-db", business, "--session-db", tmp_path / "state.db")
+    args = (
+        "--business-db",
+        business,
+        "--session-db",
+        tmp_path / "state.db",
+        *catalog_args(tmp_path),
+    )
     start = payload(cli("start", *args, "--case", "SS-002", "--scope", "B002"))
     assert start["status"] == "awaiting_slot"
     assert not business.exists()

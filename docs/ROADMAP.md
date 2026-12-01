@@ -394,7 +394,10 @@ demo_ask 与 trace_compile 可运行。独立样本 B001=100，代码前缀误�
 | 2 | 严格 YAML import/export | DB→YAML→DB 往返后目录仍等价；未知键/坏类型拒绝（沿用 `_reject_unknown_keys` 纪律） | ✅ 2026-12-01，ADR-0026 |
 | 3 | 物理目录（data_source / table / column / key / relation_evidence），校验 `Catalog` 由它构建 | 现有全部 L4 测试无退化；`catalog_from_db` 与 `validation_catalog()` 等价；两份目录保持逻辑分离 | ✅ 2026-12-01，ADR-0027 |
 | 4 | 草稿 + 确定性语义校验 + 发布/回滚状态机 | 无效草稿发布失败**且当前版本不变**；回滚后同业务库同 Scope 复现旧结果；指定 revision 可重建同一 catalog | ✅ 2026-12-01，ADR-0028 |
-| 5 | `catalog_revision` 接线到 `QueryService`，`app.sqlite` 的 query_run / audit_event | 会话重启可恢复；查询绑定版本；版本或内容摘要变化仍触发 `restart_required`（既有测试保持）；`bank_mini` 改为薄封装且 33 个调用点签名不变 | ⏳ |
+| 5 | `catalog_revision` 接线到 `QueryService`，`app.sqlite` 的 query_run / audit_event | 会话重启可恢复；查询绑定版本；版本或内容摘要变化仍触发 `restart_required`（既有测试保持）；`bank_mini` 改为薄封装且 33 个调用点签名不变 | ✅ 2026-12-01，ADR-0029 |
+
+**M6 五批全部完成。** `bank_mini` 的处理方式经用户确认调整为“保持纯内存 fixture + 新增 `loading.py` 运行时路径”，
+23 个测试文件零改动；运行时目录由 `load_runtime_catalogs` 一次取齐并绑定同一版本。`evaluate_real` 仍走 fixture，接线留待人工复测。
 
 关键约束：编译器与校验器不直接查持久化表，只读内存中的不可变 `SemanticCatalog`（ADR-0020 第 6 条）——
 所以 M6 换的是**来源**，L1–L5 一行不用改（已验证：`app/` 内部零依赖 `bank_mini`）。

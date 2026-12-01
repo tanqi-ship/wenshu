@@ -1212,6 +1212,47 @@ BL-015/BL-016 和 EX-019 的抽取早就正确：模型输出 `top_n` 且不填 
 
 ---
 
+## ADR-0029：审计只存摘要，运行时目录一次取齐
+
+**状态**：已接受并实现（2026-12-01，M6 批次 5；bank_mini 处理方式由用户确认）。对应代码：`app/engine/audit.py`、`app/engine/semantic/loading.py`、`scripts/bootstrap_demo.py`。
+
+### 决策
+
+**1. 审计不存三样东西：Scope 原文、SQL 原文、结果数据。**只存 `scope_digest`、`sql_digest`、`row_count`、`truncated`。
+关键理由：SQL 的 `WHERE` 里带权限谓词（`org_no IN ('B001')`），**存 SQL 原文等于把权限原文抄进审计库**，直接违反 ADR-0020 第 4 条的最小留存。
+摘要不可逆，所以审计能回答"哪个版本、哪份权限、多少行"，但反推不出权限值与业务数据。有字节级测试直接读库文件确认这一点。
+
+**2. 失败也留痕。**`rejected` / `validation_failed` / `compile_failed` / `execution_failed` 都写记录，校验失败还存问题码。
+只记成功的审计等于没有审计。
+
+**3. `scope_digest` 排序后再哈希。**同一份权限不论登记顺序如何都得到同一摘要，否则审计里会出现"看起来换了权限、其实没换"的假变化。
+
+**4. `QueryService` 加可选 `audit` 字段，不传则行为完全一致。**既有构造与测试零改动；审计写入失败不静默吞掉。
+
+**5. 运行时目录一次取齐三份。**`load_runtime_catalogs` 返回 `revision` / `semantic` / `physical` 绑定的同一版本。
+分开取会出现"版本号说是 v2、目录其实是 v1"的错配，审计里绑定的版本号就失去意义。加载发生在构造服务时，不在编译过程中，ADR-0020 第 6 条仍成立。
+
+**6. 没有当前发布版本就报错，不退回 fixture。**静默降级会让"以为在查已发布口径、其实在查硬编码演示数据"成为可能。
+底层三种错误（治理/仓储/物理）统一包成 `LoadingError`，调用方只接一种。
+
+**7. `bank_mini` 保持纯内存 fixture，新增 `loading.py` 作为运行时路径。**23 个测试文件零改动、仍自包含且快。
+`demo_query` 改走加载器，顺带消掉两个存量问题：第三份手写物理目录（`{"main": {TABLE: TABLE_COLUMNS}}`，与 `validation_catalog()` 的 `public`/6 表不一致），
+以及硬编码的 `catalog_revision="bank-mini-v1"`。
+
+**8. `bootstrap_demo` 串起三步，顺序是先物理后发布。**`build_catalog_db` 与 `build_physical_catalog` 都不切当前版本，
+而加载器要求有当前版本，所以需要一个把"物理目录 → 草稿 → 发布"串起来的入口。发布门禁要核对来源与基数，物理目录没装载时必然失败——那是 fail-closed。
+
+### 边界与翻案条件
+
+- **`evaluate_real` 仍走 fixture。**它是需要密钥的人工步骤，本轮无法验证改动；接线留到下次真实模型复测时一并做。
+- 审计不存 SQL 原文，因此无法从审计库直接复查具体语句。需要时由受控环境另行记录，并先修订最小留存口径。
+- `app.sqlite` 与 `catalog.sqlite` 分文件，避免审计写入与语义发布互相阻塞。
+- `tool_call` / `answer` 表属 M8（Agent 轨迹）；本轮只建 `query_run` 与 `audit_event`。
+- 会话存储本轮未改，"重启可恢复"与 `restart_required` 由既有测试保持（全量回归零退化）。
+- 回归参考：`tests/engine/test_audit.py`（18 项）、`tests/engine/test_loading.py`（6 项），以及 `test_query_pipeline.py` 的 CLI 用例（现已自建目录库并断言审计绑定真实发布版本）。
+
+---
+
 ## 待决事项（尚未形成 ADR）
 
 | 议题 | 卡在哪 |

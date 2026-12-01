@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from time import monotonic
 from typing import TYPE_CHECKING, Literal
 
+from app.engine.audit import QueryRun, SqliteAuditStore, scope_digest, sql_digest
 from app.engine.compiler import compile_sql
 from app.engine.compiler.errors import (
     COLUMN_NOT_IN_SCOPE,
@@ -14,6 +16,7 @@ from app.engine.compiler.errors import (
     UNKNOWN_METRIC,
     CompileError,
 )
+from app.engine.execution import ExecutionError
 from app.engine.validation import validate_sql
 
 if TYPE_CHECKING:
@@ -51,6 +54,9 @@ class QueryService:
     semantic: SemanticCatalog
     physical: Catalog
     executor: SQLiteExecutor
+    #: 可选审计存储。不传则行为与以前完全一致；传了则每次运行都留痕，
+    #: 包括被拒绝和校验失败的——只记成功的审计等于没有审计。
+    audit: SqliteAuditStore | None = None
 
     async def start(
         self, question: str, *, owner_key: str, catalog_revision: str, scope: Scope
@@ -58,7 +64,7 @@ class QueryService:
         session = await self.clarification.start(
             question, self.semantic, owner_key=owner_key, catalog_revision=catalog_revision
         )
-        return await self._finish(session, scope)
+        return await self._finish(session, scope, owner_key=owner_key, catalog_revision=catalog_revision)
 
     async def reply(
         self,
@@ -78,10 +84,15 @@ class QueryService:
             catalog_revision=catalog_revision,
             expected_version=expected_version,
         )
-        return await self._finish(session, scope)
+        return await self._finish(session, scope, owner_key=owner_key, catalog_revision=catalog_revision)
 
     async def _finish(
-        self, session: SessionResult, scope: Scope
+        self,
+        session: SessionResult,
+        scope: Scope,
+        *,
+        owner_key: str,
+        catalog_revision: str,
     ) -> SessionResult | QueryAnswer | QueryRejection:
         if session.status != "slots_complete" or session.intent is None:
             return session
@@ -92,6 +103,7 @@ class QueryService:
             sql = compile_sql(session.intent, self.semantic, scope=scope, dialect="sqlite")
         except CompileError as exc:
             if (exc.stage, exc.code) == ("symbol_table", UNKNOWN_METRIC):
+                self._record(session, owner_key, catalog_revision, scope, "rejected", note="UNANSWERABLE")
                 return QueryRejection(
                     "UNANSWERABLE", "当前不支持查询该指标。", session.session_id, session.version
                 )
@@ -100,14 +112,89 @@ class QueryService:
                 TABLE_NOT_IN_SCOPE,
                 COLUMN_NOT_IN_SCOPE,
             ):
+                self._record(session, owner_key, catalog_revision, scope, "rejected", note="OUT_OF_SCOPE")
                 return QueryRejection(
                     "OUT_OF_SCOPE", "当前权限无法完成该查询。", session.session_id, session.version
                 )
+            self._record(session, owner_key, catalog_revision, scope, "compile_failed", note=exc.code)
             raise
         validation = validate_sql(
             sql, catalog=self.physical, scope=scope, intent=session.intent, dialect="sqlite"
         )
         if validation.problems:
+            self._record(
+                session,
+                owner_key,
+                catalog_revision,
+                scope,
+                "validation_failed",
+                sql=sql,
+                codes=tuple(problem.code for problem in validation.problems),
+            )
             raise QueryValidationError(tuple(validation.problems))
-        result = await asyncio.to_thread(self.executor.execute, sql)
+        started = monotonic()
+        try:
+            result = await asyncio.to_thread(self.executor.execute, sql)
+        except ExecutionError as exc:
+            self._record(
+                session,
+                owner_key,
+                catalog_revision,
+                scope,
+                "execution_failed",
+                sql=sql,
+                note=exc.code,
+                elapsed_ms=_elapsed_ms(started),
+            )
+            raise
+        self._record(
+            session,
+            owner_key,
+            catalog_revision,
+            scope,
+            "answered",
+            sql=sql,
+            row_count=len(result.rows),
+            truncated=result.truncated,
+            elapsed_ms=_elapsed_ms(started),
+        )
         return QueryAnswer(session, result)
+
+    def _record(
+        self,
+        session: SessionResult,
+        owner_key: str,
+        catalog_revision: str,
+        scope: Scope,
+        status: str,
+        *,
+        sql: str = "",
+        codes: tuple[str, ...] = (),
+        row_count: int = 0,
+        truncated: bool = False,
+        elapsed_ms: int = 0,
+        note: str = "",
+    ) -> None:
+        """写审计。只存摘要与计数，不存权限原文、SQL 原文和结果数据。"""
+        if self.audit is None:
+            return
+        self.audit.record(
+            QueryRun(
+                session_id=session.session_id,
+                owner_key=owner_key,
+                catalog_revision=catalog_revision,
+                scope_digest=scope_digest(scope),
+                status=status,
+                validation_codes=codes,
+                sql_digest=sql_digest(sql) if sql else "",
+                row_count=row_count,
+                truncated=truncated,
+                elapsed_ms=elapsed_ms,
+                note=note,
+            )
+        )
+
+
+def _elapsed_ms(started: float) -> int:
+    """只读执行耗时。用 monotonic 而不是 perf_counter：与 ``execution.py`` 的超时计时一致。"""
+    return max(0, int((monotonic() - started) * 1000))
