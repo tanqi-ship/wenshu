@@ -85,10 +85,18 @@ PyYAML 不进入 `app/`，因此运行时依赖未变。
 `physical_column`、`physical_key`、`relation_evidence`，**不绑 revision**：它描述业务库当前的客观结构，
 而语义 revision 描述对它的解释。`load_catalog(source_id)` 产出校验用的 `Catalog`，与 `validation_catalog()` 等价；
 `scan_sqlite` 从真实库只读采集表/列/主键，`scan_uniqueness` 只做聚合观测连接列是否唯一。
-键与关系证据本轮只存不校验，消费方是批次 4 的发布门禁（核对 `cardinality` 声明与扩行风险）。
+键与关系证据由批次 4 的发布门禁消费（核对 `cardinality` 声明与扩行风险）。
 注意一个既有事实：minimal SQLite 只有 2 张表，而校验目录覆盖演示域 6 张；黄金集与离线评测只编译+校验、不执行，
 所以演示域装载与语义层同源，真实采集另用 minimal 库验证。
-发布与回滚状态机尚未实现。
+
+**治理状态机（批次 4，ADR-0028）**：`semantic/governance.py` 保存 `semantic_draft`、
+`semantic_validation_run`、`semantic_publication`、`semantic_rollback`、`semantic_state`（当前版本指针）。
+草稿复用批次 2 的文档格式；`validate_catalog` 是**纯函数**，一次报出全部问题，四类检查对应
+指标来源、别名歧义、非法关系、高风险基数。公式用编译器的 `parse_metric_formula` 展开后核对列，
+基数核对靠批次 3 的观测证据与单列唯一键，两者都没就拒绝发布。
+发布先写不可变 revision 再切指针（顺序就是失败安全保证）；回滚只切指针、不删数据，
+且目标必须是曾经发布过的版本。YAML 导入已接上同一套门禁。
+`QueryService` 读 `current_revision` 的接线属于批次 5。
 
 ### 应用与审计库
 

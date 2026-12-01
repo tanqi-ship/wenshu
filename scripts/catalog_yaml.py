@@ -7,8 +7,10 @@ YAML 只在这一层出现：目录 ↔ 文档的转换是 ``semantic/catalog_do
 
 * **导出默认不覆盖已有文件**。YAML 是审查、备份和回滚的工件，被人工改过的文件
   不能被一次例行导出静默冲掉；确实要覆盖就显式 ``--force``。
-* **导入不接受"改掉已有版本"**。目标 revision 已存在且内容不同时 ``publish``
-  会拒绝，此时用 ``--revision`` 发一个新版本——这正是不可变语义该有的表现。
+* **导入走治理门禁**。YAML 先存成草稿，经确定性校验通过才发布并切当前版本
+  （ADR-0020 第 5 条）。目标 revision 已存在且内容不同时 ``publish`` 会拒绝，
+  此时用 ``--revision`` 发一个新版本——这正是不可变语义该有的表现。
+  导入前需先装载物理目录（``scripts.build_physical_catalog``），否则无法核对指标来源。
 
 用法::
 
@@ -26,6 +28,8 @@ import sys
 from pathlib import Path
 
 from app.engine.semantic.catalog_document import DocumentError, from_document, to_document
+from app.engine.semantic.governance import GovernanceError, SemanticGovernance
+from app.engine.semantic.physical import SqlitePhysicalRepository
 from app.engine.semantic.repository import RepositoryError, SqliteSemanticRepository
 
 DEFAULT_DB = Path("build/catalog.sqlite")
@@ -64,7 +68,13 @@ def export_catalog(db: Path, revision: str, out: Path, *, force: bool = False) -
     return 0
 
 
-def import_catalog(db: Path, source_file: Path, revision: str | None = None) -> int:
+def import_catalog(
+    db: Path,
+    source_file: Path,
+    revision: str | None = None,
+    *,
+    source_id: str = "demo-domain",
+) -> int:
     yaml = _yaml()
     try:
         payload = yaml.safe_load(source_file.read_text(encoding="utf-8"))
@@ -73,9 +83,16 @@ def import_catalog(db: Path, source_file: Path, revision: str | None = None) -> 
         return 1
     document = from_document(payload)
     target = revision or document.revision
-    repository = SqliteSemanticRepository(db)
-    digest = repository.publish(target, document.catalog, source=document.source, note=document.note)
-    loaded = repository.load(target)
+    # 走治理流程而不是直接 publish：ADR-0020 第 5 条要求 YAML 导入经过同一套
+    # 确定性校验，不能绕过草稿、发布和回滚状态。物理目录未装载时校验会失败，
+    # 这是想要的：没有名字目录就无法核对指标来源与关系。
+    governance = SemanticGovernance(
+        SqliteSemanticRepository(db), SqlitePhysicalRepository(db), source_id=source_id
+    )
+    draft_id = f"import:{target}"
+    governance.save_draft(draft_id, document.catalog, note=document.note)
+    digest = governance.publish_draft(draft_id, target, note=document.note)
+    loaded = governance.repository.load(target)
     if loaded != document.catalog:
         print("导入后读回的目录与工件不一致，停止。", file=sys.stderr)
         return 1
@@ -83,6 +100,7 @@ def import_catalog(db: Path, source_file: Path, revision: str | None = None) -> 
         f"已导入 {source_file} 为 revision={target}  content_hash={digest[:16]}："
         f"{len(loaded.metrics)} 指标 / {len(loaded.dimensions)} 维度 / "
         f"{len(loaded.relations)} 关系 / {len(loaded.reports)} 报表。"
+        f"当前版本：{governance.current_revision()}。"
     )
     return 0
 
@@ -111,7 +129,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "export":
             return export_catalog(args.db, args.revision, args.out, force=args.force)
         return import_catalog(args.db, args.file, args.revision)
-    except (DocumentError, RepositoryError, OSError) as exc:
+    except (DocumentError, RepositoryError, GovernanceError, OSError) as exc:
         print(f"操作失败：{exc}", file=sys.stderr)
         return 1
 

@@ -30,6 +30,7 @@ from app.engine.semantic.physical import (
     DataSource,
     PhysicalCatalogError,
     PhysicalColumn,
+    PhysicalKey,
     PhysicalTable,
     SqlitePhysicalRepository,
 )
@@ -57,6 +58,24 @@ def demo_tables() -> tuple[PhysicalTable, ...]:
     )
 
 
+def demo_keys() -> tuple[PhysicalKey, ...]:
+    """演示域的唯一键。
+
+    ``dim_org.org_no`` 唯一是维表的结构事实，也是发布门禁核对
+    ``many_to_one`` 声明的依据（ADR-0027：观测优先，其次单列唯一键）。
+    事实表不声明单列唯一键：它的连接列本来就重复，谎报唯一会放过扩行。
+    """
+    return (
+        PhysicalKey(
+            table=ORG_TABLE,
+            key_name="uq_org_no",
+            kind="unique",
+            columns=("org_no",),
+            schema_name=SCHEMA,
+        ),
+    )
+
+
 def build(db: Path, *, check_only: bool = False) -> int:
     repository = SqlitePhysicalRepository(db)
     repository.initialize()
@@ -70,7 +89,7 @@ def build(db: Path, *, check_only: bool = False) -> int:
                 default_schema=SCHEMA,
             )
         )
-        repository.save_tables(SOURCE_ID, demo_tables())
+        repository.save_tables(SOURCE_ID, demo_tables(), keys=demo_keys())
     produced = repository.load_catalog(SOURCE_ID)
     reference = validation_catalog()
     if produced != reference:
