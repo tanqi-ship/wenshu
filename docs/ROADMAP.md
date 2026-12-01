@@ -458,6 +458,25 @@ demo_ask 与 trace_compile 可运行。独立样本 B001=100，代码前缀误�
 
 **验收**：从页面提交、校验、发布一项语义改动，聊天页以新版本出数，回滚可复现旧结果。对照报告分别记录正确性、覆盖和权限结果，作为 ADR-0017 后续决策的证据。
 
+本轮只做**配置页闭环**（已定）；自由 SQL 对照实验基线另开一轮，不与配置页混在一批。
+
+**批次 1：治理权限、版本差异与治理端点（✅ 已完成，见 ADR-0033）**
+
+- ✅ `Principal.can_govern`：治理权限与查询权限分开，演示域只有总行能治理。已识别但无权 403，未识别 401；读侧（目录/版本/差异/草稿）同样要治理权限。
+- ✅ **权限在 middleware 里先拦**：FastAPI 先校验 body 再进路由，只在路由查权限会让未授权者用非法 body 得到 400 而非 403（泄露参数形状）。参数化测试盖住九个端点。
+- ✅ `app/engine/semantic/diff.py`：逐命名空间比文档，**顺序变化单独报**；relations 用连接四元组标识；重复标识一律报错。**交叉验证：diff 说语义相同当且仅当 content_hash 相同**。
+- ✅ `app/api/governance.py`：目录/版本列表/差异/草稿 CRUD/校验/发布/回滚 九个端点，治理逻辑全部复用 M6，只新增 `load_draft_document`。
+- ✅ **发布/回滚后换整个 `QueryService` 实例**（只换 semantic），查询侧读 `app.state`；旧会话由澄清层自己给 `restart_required`，治理端点不改会话。
+- ✅ 错误契约补全：`REVISION_IMMUTABLE` 409、`CONTENT_MISMATCH` 500（库损坏）、`VALIDATION_FAILED` 422 带问题清单、`ApiError.path` 供页面定位。
+- ✅ **端到端验收（HTTP 层）**：提交草稿 → 校验 → 发布后聊天侧金额真的翻倍 → 回滚复现旧值 → 旧会话续轮得 restart_required；发布失败时当前版本不动。
+- 检查点：✅ 新增 49 项（`test_diff.py` 17 + `test_api_governance.py` 30 + principal 2）；全量 1935 passed，ruff 全绿。
+
+**批次 2：语义配置页与浏览器验收**
+
+- 文档式编辑（已定）：页面展示当前版本文档，用户编辑后提交，走 `from_document` 严格校验 + `validate_draft`，问题清单按 `path` 定位回文本。复用批次 2 全部校验，不为五类资产各写一套 CRUD UI。
+- 版本列表与差异展示、发布与回滚按钮；只对有 `can_govern` 的调用方显示治理入口。
+- 浏览器验收：从页面改一项口径 → 校验 → 发布 → 聊天页以新版本出数 → 回滚复现旧结果。
+
 ---
 
 ## M8 · 确定性分流、Tools 与 ReAct

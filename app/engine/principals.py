@@ -36,6 +36,9 @@ class Principal:
     display_name: str
     #: 当次权限事实。由服务端持有，永不回传给客户端。
     scope: Scope
+    #: 能不能改语义口径（草稿/校验/发布/回滚）。**与查询权限分开**：
+    #: 分行能查自己的数，但不能改动影响所有人的口径。默认 False。
+    can_govern: bool = False
 
 
 class PrincipalRegistry:
@@ -47,6 +50,8 @@ class PrincipalRegistry:
         for item in principals:
             if not item.principal_id.strip() or not item.owner_key.strip():
                 raise PrincipalError("PRINCIPAL_INVALID", "principal_id 与 owner_key 不能为空。")
+            if type(item.can_govern) is not bool:
+                raise PrincipalError("PRINCIPAL_INVALID", "can_govern 必须是布尔值。")
             if item.principal_id in entries:
                 raise PrincipalError("PRINCIPAL_INVALID", f"principal {item.principal_id} 重复。")
             if item.owner_key in owners:
@@ -67,10 +72,17 @@ class PrincipalRegistry:
             raise PrincipalError("UNKNOWN_PRINCIPAL", "未识别的调用方。")
         return item
 
-    def public_view(self) -> tuple[dict[str, str], ...]:
-        """给界面用的最小信息：只有标识与显示名，**不含 Scope**。"""
+    def public_view(self) -> tuple[dict[str, object], ...]:
+        """给界面用的最小信息：标识、显示名与能否治理，**不含 Scope**。
+
+        can_govern 只用于决定要不要显示治理入口；真正的拦截在每个治理端点里做。
+        """
         return tuple(
-            {"principal_id": item.principal_id, "display_name": item.display_name}
+            {
+                "principal_id": item.principal_id,
+                "display_name": item.display_name,
+                "can_govern": item.can_govern,
+            }
             for item in sorted(self._entries.values(), key=lambda p: p.principal_id)
         )
 
@@ -82,7 +94,7 @@ def demo_principals(table: str) -> PrincipalRegistry:
     """
     return PrincipalRegistry(
         [
-            Principal("head-office", "head-office", "总行（全行可见）", Scope.of([table])),
+            Principal("head-office", "head-office", "总行（全行可见）", Scope.of([table]), can_govern=True),
             Principal(
                 "branch-b001",
                 "branch-b001",

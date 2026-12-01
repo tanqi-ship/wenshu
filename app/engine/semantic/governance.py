@@ -430,6 +430,15 @@ class SemanticGovernance:
             _fail("DRAFT_NOT_FOUND", f"没有这份草稿：{draft_id}。")
         return from_document(json.loads(row["document"])).catalog
 
+    def load_draft_document(self, draft_id: str) -> dict[str, object]:
+        """读回草稿的原始文档（含备注）。配置页要看到提交时的样子，而不是重建一份。"""
+        self.initialize()
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT document FROM semantic_draft WHERE draft_id = ?", (draft_id,)).fetchone()
+        if row is None:
+            _fail("DRAFT_NOT_FOUND", f"没有这份草稿：{draft_id}。")
+        return json.loads(row["document"])
+
     def drafts(self) -> tuple[str, ...]:
         self.initialize()
         with closing(self._connect()) as db:

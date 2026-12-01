@@ -18,6 +18,10 @@ from app.engine.compiler.errors import CompileError
 from app.engine.execution import ExecutionError
 from app.engine.principals import PrincipalError
 from app.engine.query import QueryValidationError
+from app.engine.semantic.catalog_document import DocumentError
+from app.engine.semantic.diff import DiffError
+from app.engine.semantic.governance import GovernanceError
+from app.engine.semantic.repository import RepositoryError
 from app.llm.protocol import LLMError
 
 #: 错误码 → HTTP 状态码。码取自各层实际抛出的值，不猜。
@@ -49,6 +53,32 @@ _STATUS: dict[str, int] = {
     "EXECUTION_INVALID_CONFIG": 500,
     # 模型侧（L1）。ReplayMiss 的消息带着 prompt 片段与业务目录，绝不能回传。
     "MODEL_UNAVAILABLE": 503,
+    # 语义治理（M7b）。查询权限与治理权限分开，无权治理是 403 而不是 401。
+    "GOVERNANCE_FORBIDDEN": 403,
+    "DRAFT_INVALID": 400,
+    "DRAFT_NOT_FOUND": 404,
+    "VALIDATION_FAILED": 422,
+    "VALIDATION_RUN_MISSING": 409,
+    "NO_CURRENT_REVISION": 409,
+    "ROLLBACK_NO_OP": 409,
+    "REVISION_NOT_PUBLISHED": 404,
+    "REVISION_NOT_FOUND": 404,
+    "REVISION_INVALID": 400,
+    "REVISION_EMPTY": 400,
+    # 不可变 revision：同名不同内容，要发新 revision。
+    "REVISION_IMMUTABLE": 409,
+    # 读回内容与发布时不一致：目录库损坏，不是客户端错误。
+    "CONTENT_MISMATCH": 500,
+    "ASSET_INVALID": 422,
+    "ASSET_REJECTED": 422,
+    "ROW_INVALID": 422,
+    # 文档与差异
+    "DOCUMENT_INVALID": 400,
+    "DOCUMENT_UNKNOWN_KEY": 400,
+    "DOCUMENT_MISSING_KEY": 400,
+    "DOCUMENT_VERSION_UNSUPPORTED": 400,
+    "DIFF_INVALID": 400,
+    "DIFF_DUPLICATE_KEY": 400,
 }
 
 #: 4xx 输入类错误的文案可以直接用异常消息（都是参数校验，不含 SQL 与权限值）。
@@ -65,6 +95,28 @@ _SAFE_MESSAGE_CODES = frozenset(
         "SESSION_VERSION_CONFLICT",
         "SESSION_CLOSED",
         "UNKNOWN_PRINCIPAL",
+        "GOVERNANCE_FORBIDDEN",
+        "DRAFT_INVALID",
+        "DRAFT_NOT_FOUND",
+        "ROLLBACK_NO_OP",
+        "REVISION_NOT_PUBLISHED",
+        "REVISION_NOT_FOUND",
+        "REVISION_INVALID",
+        "REVISION_EMPTY",
+        "REVISION_IMMUTABLE",
+        "NO_CURRENT_REVISION",
+    }
+)
+
+#: 文档校验错误的文案对提交者本人有用（要定位到字段），且不涉及权限与 SQL。
+_SAFE_MESSAGE_CODES |= frozenset(
+    {
+        "DOCUMENT_INVALID",
+        "DOCUMENT_UNKNOWN_KEY",
+        "DOCUMENT_MISSING_KEY",
+        "DOCUMENT_VERSION_UNSUPPORTED",
+        "DIFF_INVALID",
+        "DIFF_DUPLICATE_KEY",
     }
 )
 
@@ -77,6 +129,12 @@ _FIXED_MESSAGES: dict[str, str] = {
     "EXECUTION_FAILED": "查询执行失败。",
     "EXECUTION_INVALID_CONFIG": "执行配置无效。",
     "MODEL_UNAVAILABLE": "模型调用失败。",
+    "VALIDATION_FAILED": "草稿未通过发布前校验。",
+    "VALIDATION_RUN_MISSING": "找不到本次校验通过的运行记录。",
+    "ASSET_INVALID": "语义资产内容非法。",
+    "CONTENT_MISMATCH": "目录库读回的内容与发布时不一致。",
+    "ASSET_REJECTED": "语义资产被拒。",
+    "ROW_INVALID": "语义资产行数据非法。",
     "CHAT_STORAGE_ERROR": "会话存储读写失败。",
     "SESSION_STORAGE_ERROR": "会话存储读写失败。",
     "SCHEMA_VERSION_UNSUPPORTED": "本地库版本不受支持。",
@@ -91,11 +149,15 @@ class ApiError:
     code: str
     message: str
     stage: str = ""
+    #: 文档校验错误的字段路径，供配置页定位。
+    path: str = ""
 
     def body(self) -> dict[str, object]:
         error: dict[str, object] = {"code": self.code, "message": self.message}
         if self.stage:
             error["stage"] = self.stage
+        if self.path:
+            error["path"] = self.path
         return {"error": error}
 
 
@@ -108,11 +170,21 @@ def translate(exc: Exception) -> ApiError:
     if isinstance(exc, LLMError):
         return ApiError(503, "MODEL_UNAVAILABLE", _FIXED_MESSAGES["MODEL_UNAVAILABLE"])
     code = getattr(exc, "code", "")
-    if not isinstance(exc, (ChatError, SessionError, PrincipalError, ExecutionError)) or not code:
+    known = (
+        ChatError,
+        SessionError,
+        PrincipalError,
+        ExecutionError,
+        GovernanceError,
+        RepositoryError,
+        DocumentError,
+        DiffError,
+    )
+    if not isinstance(exc, known) or not code:
         return ApiError(500, "INTERNAL_ERROR", _FIXED_MESSAGES["INTERNAL_ERROR"])
     status = _STATUS.get(code, 500)
     if code in _SAFE_MESSAGE_CODES:
         message = str(exc)
     else:
         message = _FIXED_MESSAGES.get(code, _FIXED_MESSAGES["INTERNAL_ERROR"])
-    return ApiError(status, code, message)
+    return ApiError(status, code, message, path=getattr(exc, "path", ""))

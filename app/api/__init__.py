@@ -21,6 +21,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from app.api.errors import ApiError, translate
+from app.api.governance import register_governance_routes
 from app.engine.chat import ChatError, ChatThread, SqliteChatStore, title_from
 from app.engine.clarify.session import SessionResult
 from app.engine.clarify.session.errors import SessionError
@@ -28,6 +29,10 @@ from app.engine.compiler.errors import CompileError
 from app.engine.execution import ExecutionError
 from app.engine.principals import PrincipalError, PrincipalRegistry
 from app.engine.query import QueryAnswer, QueryRejection, QueryService, QueryValidationError
+from app.engine.semantic.catalog_document import DocumentError
+from app.engine.semantic.diff import DiffError
+from app.engine.semantic.governance import GovernanceError, SemanticGovernance
+from app.engine.semantic.repository import RepositoryError
 from app.llm.protocol import LLMError
 
 #: 问数服务的三种产出：澄清中/停止、出数、业务拒答。
@@ -88,8 +93,13 @@ def create_app(
     chat: SqliteChatStore,
     principals: PrincipalRegistry,
     catalog_revision: str,
+    governance: SemanticGovernance | None = None,
 ) -> FastAPI:
     app = FastAPI(title="wenshu", docs_url=None, redoc_url=None)
+    # 查询侧读 app.state 而不是闭包：发布/回滚后要换掉整个服务实例，
+    # 才能让新会话用新口径。换的是实例，不是让编译器去查库（ADR-0020 第 6 条）。
+    app.state.service = service
+    app.state.revision = catalog_revision
 
     async def _handle(request: Request, exc: Exception) -> JSONResponse:
         error: ApiError = translate(exc)
@@ -103,6 +113,10 @@ def create_app(
         CompileError,
         QueryValidationError,
         LLMError,
+        GovernanceError,
+        RepositoryError,
+        DocumentError,
+        DiffError,
     ):
         app.add_exception_handler(exc_type, _handle)
 
@@ -163,7 +177,7 @@ def create_app(
         不返回 Intent：它带着业务过滤值，而页面只需要状态与追问文案。
         """
         principal = principals.resolve(x_principal)
-        session = service.clarification.show(session_id, owner_key=principal.owner_key)
+        session = app.state.service.clarification.show(session_id, owner_key=principal.owner_key)
         clarification = session.clarification
         return {
             "session_id": session.session_id,
@@ -185,6 +199,8 @@ def create_app(
     async def ask(payload: AskRequest, x_principal: PrincipalHeader = "") -> AskResponse:
         principal = principals.resolve(x_principal)
         owner = principal.owner_key
+        service = app.state.service
+        revision = app.state.revision
         reply_mode = bool(payload.session_id)
         if reply_mode:
             if not payload.thread_id:
@@ -212,7 +228,7 @@ def create_app(
                 payload.session_id,
                 payload.answer,
                 owner_key=owner,
-                catalog_revision=catalog_revision,
+                catalog_revision=revision,
                 expected_version=payload.expected_version,
                 scope=principal.scope,
             )
@@ -221,7 +237,7 @@ def create_app(
             outcome = await service.start(
                 payload.question,
                 owner_key=owner,
-                catalog_revision=catalog_revision,
+                catalog_revision=revision,
                 scope=principal.scope,
             )
 
@@ -229,7 +245,7 @@ def create_app(
         chat.append(
             owner, thread.thread_id, role="user", kind="question", content=text, session_id=session_id
         )
-        response = _respond(outcome, thread.thread_id, catalog_revision)
+        response = _respond(outcome, thread.thread_id, revision)
         chat.append(
             owner,
             thread.thread_id,
@@ -240,6 +256,9 @@ def create_app(
             run_id=_last_run_id(service, session_id) if response.kind == "answer" else 0,
         )
         return response
+
+    if governance is not None:
+        register_governance_routes(app, governance=governance, principals=principals)
 
     return app
 

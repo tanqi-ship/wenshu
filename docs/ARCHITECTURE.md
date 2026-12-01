@@ -143,6 +143,34 @@ principal 是服务端固定映射，**不是认证**；`scripts/serve.py` 默�
 **留存**：聊天消息与审计只存摘要（状态、行数、耗时、摘要哈希），数据行只在当次响应返回。
 聊天线程与澄清会话分两层：一个线程容纳多次提问，每次提问一个现有澄清会话。详见 ADR-0029～0032。
 
+### 语义治理端点（M7b 批次 1 已实现）
+
+`app/api/governance.py` 把 M6 的治理层暴露成 HTTP，不新写治理逻辑：
+
+| 端点 | 作用 |
+|---|---|
+| `GET /api/catalog?revision=` | 读一个版本的整份文档（缺省为当前版本） |
+| `GET /api/revisions` | 已发布版本列表与元信息，标出当前版本 |
+| `GET /api/diff?before=&after=` | 逐命名空间差异，顺序变化单独报 |
+| `GET`/`POST /api/drafts`、`GET /api/drafts/{id}` | 草稿列表 / 提交 / 读回原始文档 |
+| `POST /api/drafts/{id}/validate` | 确定性校验，返回问题清单（不抛异常） |
+| `POST /api/drafts/{id}/publish` | 校验通过才发布并切当前版本 |
+| `POST /api/rollback` | 切回一个曾经发布过的版本 |
+
+**治理权限与查询权限分开**：`Principal.can_govern` 默认 False。上表全部端点（含读侧）
+都要求治理权限，已识别但无权返 403，未识别返 401。**权限在 middleware 里先拦**：
+FastAPI 先校验请求体再进路由，只在路由里查权限会让未授权者用非法 body 得到 400，
+把参数形状泄出去。
+
+**版本差异**：`semantic/diff.py` 比文档而不比对象，`relations` 用连接四元组作标识。
+顺序变化单独报 `reordered`，因为遍历顺序决定别名命中与列排布；元信息不算语义变化。
+判据与 `content_hash` 一致：语义相同当且仅当哈希相同。
+
+**换版机制**：发布/回滚后用 `dataclasses.replace` 换掉整个 `QueryService` 实例（只换
+`semantic`），查询侧读 `app.state`。换的是实例，不是让编译器查库，ADR-0020 第 6 条不变；
+物理目录不随 revision 换（ADR-0027）。旧会话续轮时由澄清层自己给出 `restart_required`，
+治理端点不改会话。详见 ADR-0033。
+
 ---
 
 ## 一、六层，以及每层的"确定性与否"

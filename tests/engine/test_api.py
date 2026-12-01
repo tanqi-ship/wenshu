@@ -101,7 +101,8 @@ def test_public_view_never_exposes_scope() -> None:
         "branch-b002",
         "no-access",
     }
-    assert all(set(item) == {"principal_id", "display_name"} for item in view)
+    assert all(set(item) == {"principal_id", "display_name", "can_govern"} for item in view)
+    assert [item["principal_id"] for item in view if item["can_govern"]] == ["head-office"]
 
 
 @pytest.mark.parametrize(
@@ -111,6 +112,7 @@ def test_public_view_never_exposes_scope() -> None:
         [Principal("a", "shared", "A", Scope()), Principal("b", "shared", "B", Scope())],
         [Principal("a", "own-a", "A", Scope()), Principal("a", "own-b", "A2", Scope())],
         [Principal("  ", "own", "A", Scope())],
+        [Principal("a", "own", "A", Scope(), can_govern="yes")],
     ],
 )
 def test_invalid_registry_is_rejected(entries) -> None:
@@ -125,6 +127,15 @@ def test_demo_branch_scopes_carry_row_policies() -> None:
     policy = registry.resolve("branch-b001").scope.row_policies[0]
     assert (policy.column, policy.values) == ("org_no", ("B001",))
     assert registry.resolve("no-access").scope.tables == frozenset()
+
+
+def test_query_scope_does_not_imply_governance() -> None:
+    """能查全行不等于能改口径：两个权限必须分开。"""
+    registry = demo_principals(TABLE)
+    head = registry.resolve("head-office")
+    assert head.scope.tables and head.can_govern
+    for name in ("branch-b001", "branch-b002", "no-access"):
+        assert not registry.resolve(name).can_govern
 
 
 # --- 错误契约 ---------------------------------------------------------------
