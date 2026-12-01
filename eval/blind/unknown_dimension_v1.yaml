@@ -1,0 +1,56 @@
+# 未登记维度契约回归用例 v1（M5.5，2026-12-01）。
+#
+# 规则：
+#   - 覆盖“按 X 分类”把 X 交还 dimensions、“按 X 口径”保持澄清的新契约；
+#     BL-028 保留旧契约历史记录，不改。
+#   - 题面与预期在运行前写死，不参与提示词迭代；v7 提示词未改。
+#   - compile: true 的预期 Intent 在运行前用编译器 + L4 离线核对过。
+#   - 与盲测集结构相同（无 cassette），供 `evaluate_real --extraction-cases` 使用；
+#     不进 tests/fixtures，不进 CI。
+
+cases:
+  # ---- 正例：分类后缀剥离后交还维度名 ----
+  - id: UD-001
+    question: 2026年4月末按行业分类的贷款余额
+    why_hard: BL-028 形态；“行业”是未登记维度名，“分类”只是后缀
+    expected:
+      metric: 贷款余额
+      time: {grain: month_end, points: ['2026-04-30']}
+      dimensions: [行业]
+    compile_error: UNKNOWN_DIMENSION
+  - id: UD-002
+    question: 2026年4月末按客户经理分类的贷款余额
+    why_hard: 未登记维度名带“分类”后缀
+    expected:
+      metric: 贷款余额
+      time: {grain: month_end, points: ['2026-04-30']}
+      dimensions: [客户经理]
+    compile_error: UNKNOWN_DIMENSION
+  - id: UD-003
+    question: 2026年4月末按产品分类的贷款余额
+    why_hard: 已登记维度带“分类”后缀，剥离后应正常出数
+    expected:
+      metric: 贷款余额
+      time: {grain: month_end, points: ['2026-04-30']}
+      dimensions: [产品]
+    compile: true
+  - id: UD-004
+    question: 2026年4月末贷款余额是多少，按客户经理分
+    why_hard: BL-029 形态；“按…分”回归参考
+    expected:
+      metric: 贷款余额
+      time: {grain: month_end, points: ['2026-04-30']}
+      dimensions: [客户经理]
+    compile_error: UNKNOWN_DIMENSION
+
+  # ---- 边界：口径澄清 / 多候选不猜 ----
+  - id: UD-005
+    question: 按管户口径查询2026年4月末各机构贷款余额
+    why_hard: EX-015 契约；“管户口径”不是维度名，不能剥离
+    expected_error: EXTRACTION_UNRESOLVED
+    expected_fragments: ['管户口径']
+  - id: UD-006
+    question: 2026年4月末按行业和地区分类的贷款余额
+    why_hard: 两个候选维度，不能擅自取一个
+    expected_error: EXTRACTION_UNRESOLVED
+    expected_fragments: ['按行业和地区分类']

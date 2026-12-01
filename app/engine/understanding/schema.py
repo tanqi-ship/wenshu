@@ -1,4 +1,4 @@
-"""严格 JSON/schema 边界；除同句无歧义年份继承外，不修复、不补日期、不选择最相近实体。"""
+"""严格 JSON/schema 边界；除年份继承与分类后缀剥离外，不修复、不补日期、不选择最相近实体。"""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from dataclasses import replace
 from datetime import date
 
 from app.engine.semantic.models import Intent, intent_from_mapping
+from app.engine.understanding.dimension_suffix import strip_classification_suffix
 from app.engine.understanding.errors import ExtractionError
 from app.engine.understanding.inheritance import inherit_month_end_fragment
 
@@ -184,6 +185,7 @@ def parse_intent(text: str, *, question: str) -> Intent:
         fail("MULTI_METRIC_UNSUPPORTED", "首版不支持多个不同指标短语。", "metrics")
     if unresolved:
         data = inherit_month_end_fragment(question, data)
+        data = strip_classification_suffix(data)
         unresolved = strings(data.get("unresolved"), "unresolved")
         if data.get("time") is not None:
             # 继承只追加合法月末点，仍按原边界复核一次。

@@ -152,6 +152,7 @@ uv run python -m scripts.evaluate_real                            # 全量
 - 盲测集一旦被用来改提示词，就不再是盲测；下一轮要换新题。
 - 年份继承契约回归集：`eval/blind/year_inheritance_v1.yaml`（10 条，2026-12-01，ADR-0021），结构与盲测集相同；用于真实模型复测年份继承行为，不进 CI。
 - 指标别名契约回归集：`eval/blind/metric_alias_v1.yaml`（5 条，2026-12-01，ADR-0022）；正例已用编译器 + L4 离线核对，负例覆盖多候选澄清与未登记拒答。
+- 未登记维度契约回归集：`eval/blind/unknown_dimension_v1.yaml`（6 条，2026-12-01，ADR-0023）；正例已用编译器 + L4 离线核对，包含口径澄清与多候选不猜。
 - 各轮实际结果见 `docs/CONTEXT.md`。对已用于改进提示词或契约的题保留原始结果，后续作为回归样本使用。
 
 ### 6.3 双路由与语义发布验收（规划）
