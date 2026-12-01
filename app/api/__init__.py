@@ -1,0 +1,305 @@
+"""最小 HTTP 边界（M7a 批次 2）。
+
+`create_app` 是工厂，依赖全部显式注入，没有全局单例：测试可以直接构造一份带临时
+库的应用，不需要环境变量或 lifespan 副作用。
+
+权限边界：调用方只带 `X-Principal` 头，`Scope` 由服务端 `PrincipalRegistry` 查表得到。
+请求体里**没有** Scope 字段，客户端无法自称权限。
+
+响应边界：结果数据行只在当次响应里返回；写进聊天消息的只有状态与行数，不含列名、
+SQL 原文和权限值（ADR-0029 / ADR-0030）。
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Any
+from uuid import uuid4
+
+from fastapi import FastAPI, Header, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+
+from app.api.errors import ApiError, translate
+from app.engine.chat import ChatError, ChatThread, SqliteChatStore, title_from
+from app.engine.clarify.session import SessionResult
+from app.engine.clarify.session.errors import SessionError
+from app.engine.compiler.errors import CompileError
+from app.engine.execution import ExecutionError
+from app.engine.principals import PrincipalError, PrincipalRegistry
+from app.engine.query import QueryAnswer, QueryRejection, QueryService, QueryValidationError
+
+#: 问数服务的三种产出：澄清中/停止、出数、业务拒答。
+Outcome = SessionResult | QueryAnswer | QueryRejection
+
+
+#: 调用方标识从头里取。请求体里没有 Scope 字段，客户端无法自称权限。
+PrincipalHeader = Annotated[str, Header()]
+
+
+class AskRequest(BaseModel):
+    """新提问与补答共用一个入口，两种模式互斥。
+
+    新提问：`question`（`thread_id` 可缺省，服务端新建线程）。
+    补答：`thread_id` + `session_id` + `answer` + `expected_version`。
+    """
+
+    thread_id: str = ""
+    question: str = ""
+    session_id: str = ""
+    answer: str = ""
+    expected_version: int | None = None
+
+
+class ThreadRequest(BaseModel):
+    title: str = ""
+
+
+class ClarificationOut(BaseModel):
+    reason: str
+    question: str
+    slot: str | None = None
+
+
+class ResultOut(BaseModel):
+    columns: list[str]
+    rows: list[list[Any]]
+    truncated: bool
+
+
+class AskResponse(BaseModel):
+    thread_id: str
+    session_id: str
+    version: int
+    status: str
+    kind: str
+    message: str
+    catalog_revision: str
+    rounds_used: int
+    max_rounds: int
+    clarification: ClarificationOut | None = None
+    result: ResultOut | None = None
+
+
+def create_app(
+    *,
+    service: QueryService,
+    chat: SqliteChatStore,
+    principals: PrincipalRegistry,
+    catalog_revision: str,
+) -> FastAPI:
+    app = FastAPI(title="wenshu", docs_url=None, redoc_url=None)
+
+    async def _handle(request: Request, exc: Exception) -> JSONResponse:
+        error: ApiError = translate(exc)
+        return JSONResponse(status_code=error.status, content=error.body())
+
+    for exc_type in (
+        ChatError,
+        SessionError,
+        PrincipalError,
+        ExecutionError,
+        CompileError,
+        QueryValidationError,
+    ):
+        app.add_exception_handler(exc_type, _handle)
+
+    @app.exception_handler(RequestValidationError)
+    async def _invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
+        # 统一成自己的错误体，不让 FastAPI 的默认 422 格式漏出去。
+        return JSONResponse(
+            status_code=400,
+            content={"error": {"code": "INPUT_INVALID", "message": "请求参数无效。"}},
+        )
+
+    @app.exception_handler(Exception)
+    async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
+        return JSONResponse(status_code=500, content=translate(exc).body())
+
+    @app.get("/api/principals")
+    def list_principals() -> dict[str, Any]:
+        """只给标识与显示名，不含 Scope。"""
+        return {"principals": list(principals.public_view())}
+
+    @app.post("/api/threads")
+    def create_thread(payload: ThreadRequest, x_principal: PrincipalHeader = "") -> dict[str, Any]:
+        principal = principals.resolve(x_principal)
+        thread = chat.create_thread(
+            principal.owner_key, str(uuid4()), title=payload.title.strip() or "新会话"
+        )
+        return _thread_out(thread)
+
+    @app.get("/api/threads")
+    def list_threads(x_principal: PrincipalHeader = "") -> dict[str, Any]:
+        principal = principals.resolve(x_principal)
+        return {"threads": [_thread_out(t) for t in chat.threads(principal.owner_key)]}
+
+    @app.get("/api/threads/{thread_id}/messages")
+    def list_messages(thread_id: str, x_principal: PrincipalHeader = "") -> dict[str, Any]:
+        principal = principals.resolve(x_principal)
+        thread = chat.get_thread(principal.owner_key, thread_id)
+        messages = chat.messages(principal.owner_key, thread_id)
+        return {
+            "thread": _thread_out(thread),
+            "messages": [
+                {
+                    "seq": m.seq,
+                    "role": m.role,
+                    "kind": m.kind,
+                    "content": m.content,
+                    "session_id": m.session_id,
+                    "created_at": m.created_at,
+                }
+                for m in messages
+            ],
+        }
+
+    @app.post("/api/ask", response_model=AskResponse)
+    async def ask(payload: AskRequest, x_principal: PrincipalHeader = "") -> AskResponse:
+        principal = principals.resolve(x_principal)
+        owner = principal.owner_key
+        reply_mode = bool(payload.session_id)
+        if reply_mode:
+            if not payload.thread_id:
+                raise ChatError("INPUT_INVALID", "补答必须带 thread_id。")
+            if payload.expected_version is None:
+                raise ChatError("INPUT_INVALID", "补答必须带 expected_version。")
+            if not payload.answer.strip():
+                raise ChatError("INPUT_INVALID", "补答内容不能为空。")
+            thread = chat.get_thread(owner, payload.thread_id)
+            # 会话必须属于本线程，否则可以把 A 线程的补答写进 B 线程，对话串线。
+            known = {m.session_id for m in chat.messages(owner, thread.thread_id) if m.session_id}
+            if payload.session_id not in known:
+                raise ChatError("NOT_FOUND", "会话不存在。")
+        else:
+            if not payload.question.strip():
+                raise ChatError("INPUT_INVALID", "问题不能为空。")
+            if payload.thread_id:
+                thread = chat.get_thread(owner, payload.thread_id)
+            else:
+                thread = chat.create_thread(owner, str(uuid4()), title=title_from(payload.question))
+
+        if reply_mode:
+            text = payload.answer
+            outcome = await service.reply(
+                payload.session_id,
+                payload.answer,
+                owner_key=owner,
+                catalog_revision=catalog_revision,
+                expected_version=payload.expected_version,
+                scope=principal.scope,
+            )
+        else:
+            text = payload.question
+            outcome = await service.start(
+                payload.question,
+                owner_key=owner,
+                catalog_revision=catalog_revision,
+                scope=principal.scope,
+            )
+
+        session_id = _session_id(outcome)
+        chat.append(
+            owner, thread.thread_id, role="user", kind="question", content=text, session_id=session_id
+        )
+        response = _respond(outcome, thread.thread_id, catalog_revision)
+        chat.append(
+            owner,
+            thread.thread_id,
+            role="assistant",
+            kind=response.kind,
+            content=response.message,
+            session_id=session_id,
+            run_id=_last_run_id(service, session_id) if response.kind == "answer" else 0,
+        )
+        return response
+
+    return app
+
+
+def _thread_out(thread: ChatThread) -> dict[str, Any]:
+    return {
+        "thread_id": thread.thread_id,
+        "title": thread.title,
+        "created_at": thread.created_at,
+        "updated_at": thread.updated_at,
+    }
+
+
+def _session_id(outcome: Outcome) -> str:
+    """QueryAnswer 把会话包在 `.session` 里，另两种直接带 session_id。"""
+    if isinstance(outcome, QueryAnswer):
+        return outcome.session.session_id
+    return outcome.session_id
+
+
+def _last_run_id(service: QueryService, session_id: str) -> int:
+    """从审计取本次运行的 run_id，把消息与审计记录精确连起来。"""
+    if service.audit is None:
+        return 0
+    return max((r.run_id for r in service.audit.runs(session_id=session_id)), default=0)
+
+
+def _respond(outcome: Outcome, thread_id: str, revision: str) -> AskResponse:
+    if isinstance(outcome, QueryAnswer):
+        rows = outcome.result
+        summary = f"{len(rows.rows)} 行" + ("（已截断）" if rows.truncated else "")
+        return AskResponse(
+            thread_id=thread_id,
+            session_id=outcome.session.session_id,
+            version=outcome.session.version,
+            status="answered",
+            kind="answer",
+            message=summary,
+            catalog_revision=revision,
+            rounds_used=outcome.session.rounds_used,
+            max_rounds=outcome.session.max_rounds,
+            result=ResultOut(
+                columns=list(rows.columns), rows=[list(row) for row in rows.rows], truncated=rows.truncated
+            ),
+        )
+    if isinstance(outcome, QueryRejection):
+        return AskResponse(
+            thread_id=thread_id,
+            session_id=outcome.session_id,
+            version=outcome.version,
+            status="rejected",
+            kind="rejection",
+            message=outcome.message,
+            catalog_revision=revision,
+            rounds_used=0,
+            max_rounds=0,
+        )
+    return _from_session(outcome, thread_id, revision)
+
+
+def _from_session(session: SessionResult, thread_id: str, revision: str) -> AskResponse:
+    clarification = session.clarification
+    if clarification is not None:
+        return AskResponse(
+            thread_id=thread_id,
+            session_id=session.session_id,
+            version=session.version,
+            status=session.status,
+            kind="clarification",
+            message=clarification.question,
+            catalog_revision=revision,
+            rounds_used=session.rounds_used,
+            max_rounds=session.max_rounds,
+            clarification=ClarificationOut(
+                reason=clarification.reason,
+                question=clarification.question,
+                slot=clarification.slot,
+            ),
+        )
+    return AskResponse(
+        thread_id=thread_id,
+        session_id=session.session_id,
+        version=session.version,
+        status=session.status,
+        kind="error",
+        message=session.note or "本次提问已停止。",
+        catalog_revision=revision,
+        rounds_used=session.rounds_used,
+        max_rounds=session.max_rounds,
+    )

@@ -424,11 +424,16 @@ demo_ask 与 trace_compile 可运行。独立样本 B001=100，代码前缀误�
 - ✅ 顺手修了一个跨批次缺陷：审计与聊天共用 `app.sqlite` 的 `meta` 表，原本两边都写 `schema_version`，现改为带模块前缀的 key 并有共存测试。
 - 检查点：✅ 新增 25 项（`test_chat.py`）；全量 1837 passed，既有 1812 项零退化。本批只交付存储层，HTTP 与聊天页在批次 2/3。
 
-**批次 2：principal → Scope 与 HTTP 边界**
+**批次 2：principal → Scope 与 HTTP 边界（✅ 已完成，见 ADR-0031）**
 
-- 服务端固定 principal 映射（已定）：请求带 principal 标识，服务端查表得到当次 `Scope`；**浏览器不得直传 Scope**。
-- `POST /ask`、会话新建/列表/切换/恢复、澄清补答；统一 HTTP 错误契约（存储/澄清/编译/校验/执行 各层错误码 → 状态码）。
-- 权限负例：未知 principal、跨 owner 访问会话、无权指标/表/行策略；“消息不存数据行”的端到端字节级断言。
+- ✅ `app/engine/principals.py`：服务端固定 principal 映射，请求只带 `X-Principal` 头，`AskRequest` 里**没有 Scope 字段**。owner_key 唯一性在构造时校验；`public_view()` 不含 Scope。不做登录/RBAC，**不是公网身份边界**。
+- ✅ `app/api/`：`create_app` 工厂（依赖显式注入、无全局单例）+ `POST /api/ask`、线程新建/列表/消息历史、`GET /api/principals`。新提问与补答共用一个入口，补答走现有 `QueryService.reply` 与 CAS。
+- ✅ 统一错误契约：401/404/409/400/422/503/504/500 按各层**实际抛出的码**映射；业务拒答走 200；422 不回传 SQL 原文与 `problem.render()`；未识别异常一律 500 + 通用文案。
+- ✅ 权限负例：未知/缺失 principal、跨 principal 拿他人线程（与不存在同码同体）、无可见表 principal 被拒、**客户端在请求体里伪造 Scope 无效**、分行行策略真的改变金额。
+- ✅ 最小留存字节级断言：`app.sqlite` 里不含物理列名、权限值和 SELECT；列名与数据行只在当次响应里返回。
+- ✅ 补答隔离：`session_id` 必须属于该线程，否则可以把 A 线程的补答写进 B 线程；不属于时报 404。
+- 检查点：✅ 新增 34 项（`test_api.py`）；全量 1871 passed，既有 1837 项零退化。
+- ⚠️ 未完成：跨请求补答的**正例**尚无 HTTP 级测试（已测参数缺失、跨线程会话、版本冲突三个负例），留到批次 3 浏览器验收一并做。`intent` 类编译失败只透传 422，映射成澄清/拒答属 M8。
 
 **批次 3：最小聊天页与浏览器验收**
 
