@@ -161,7 +161,7 @@ def test_elapsed_ms_round_trips_and_negative_is_rejected(store) -> None:
 def test_schema_version_mismatch_is_rejected(store) -> None:
     store.initialize()
     with sqlite3.connect(store.path) as db:
-        db.execute("UPDATE meta SET value = '99' WHERE key = 'schema_version'")
+        db.execute("UPDATE meta SET value = '99' WHERE key = 'audit_schema_version'")
     with pytest.raises(AuditError) as error:
         store.initialize()
     assert error.value.code == "SCHEMA_VERSION_UNSUPPORTED"

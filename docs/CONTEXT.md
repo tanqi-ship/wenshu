@@ -82,12 +82,14 @@
 - 真实模型基线只覆盖 30 条规范问法、单模型单版本；不能当作真实用户准确率或生产可用。
 - `retrieval/` 和 `coverage/` 目前是占位。可答性分类在 `engine/query.py`，澄清会话在 `engine/clarify/session/`。
 - `demo_ask` 仍是固定问题 → 固定 Intent 临时桩；没有偷偷换为模型入口。
+- M7a 聊天存储（批次 1，ADR-0030）：`app/engine/chat.py` 提供聊天线程与消息，与澄清会话**分两层**（一个线程多次提问，每次提问一个现有澄清会话），澄清状态机与 CAS 一行未改。消息只存问题原文、澄清问句和结果摘要，**不存结果数据行**；跨 owner 访问与“不存在”同码同文案。
 
 **下一步**
 
 1. 盲测记录里的“报表固定粒度缺口”经核对不是缺口：维度集合必须等于报表粒度是 ADR-0010 的刻意契约，`test_filtering_a_dimension_does_not_allow_dropping_it` 正在钉它。真实缺陷在下游：`query.py::_finish` 只处理 `UNKNOWN_METRIC` 和 `scope/*`，其余 `intent` 类编译失败（`REPORT_GRAIN_MISMATCH`、`MULTI_POINT_WITHOUT_COMPARISON`、`TIME_UNRESOLVED`、`TOPN_*`）会抛裸异常。把这一族映射成澄清或友好拒答属于 L2 路由职责（M8）。
 2. M5.5 四项的 `eval/blind/` 三个契约回归集已就绪，真实模型复测仍是人工步骤；全局 Top N 不需要新题集（抽取层早已产出正确 Intent）。
-3. M6 已收口，下一步进 **M7a**：聊天入口、会话管理、上下文记忆、审计和最小 HTTP 接口。开工前先盘点：会话与审计存储已就绪（`SQLiteSessionStore` 的 CAS/版本检查、`app.sqlite` 的 query_run/audit_event），缺的是 HTTP 边界与聊天入口；`fastapi`/`pydantic` 已在依赖清单里预留。另需先定：把 `intent` 类编译失败（`REPORT_GRAIN_MISMATCH` 等）映射成澄清还是友好拒答，属 L2 路由职责（M8），不要顺手在 M7a 里改。
+3. M7a 批次 1（聊天存储）已收口，下一步是 **M7a 批次 2**：服务端固定 principal → Scope 映射（已定，**浏览器不得直传 Scope**）、`POST /ask` 与会话 CRUD、统一 HTTP 错误契约、权限负例。依赖已就绪（`fastapi`/`uvicorn`/`pydantic`/`httpx` 均已锁版本在主依赖里），HTTP 代码为零。开工前先看 `app/config.py` 现有配置方式，定 principal 映射放哪。之后批次 3 做单文件聊天页与浏览器验收。
+4. 不要顺手在 M7a 里改的事：把 `intent` 类编译失败（`REPORT_GRAIN_MISMATCH`、`TIME_UNRESOLVED`、`TOPN_*`）映射成澄清还是友好拒答，属 L2 路由职责（M8）。目前 `query.py::_finish` 只把 `UNKNOWN_METRIC` 与 `scope/*` 映射成拒答，其余会抛裸异常。
 
 保留 v7 评测产物。复用 BL 题定位问题或迭代时，保留原历史口径，并用新盲测集衡量泛化。
 

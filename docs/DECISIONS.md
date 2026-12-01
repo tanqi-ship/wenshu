@@ -1249,7 +1249,35 @@ BL-015/BL-016 和 EX-019 的抽取早就正确：模型输出 `top_n` 且不填 
 - `app.sqlite` 与 `catalog.sqlite` 分文件，避免审计写入与语义发布互相阻塞。
 - `tool_call` / `answer` 表属 M8（Agent 轨迹）；本轮只建 `query_run` 与 `audit_event`。
 - 会话存储本轮未改，"重启可恢复"与 `restart_required` 由既有测试保持（全量回归零退化）。
-- 回归参考：`tests/engine/test_audit.py`（18 项）、`tests/engine/test_loading.py`（6 项），以及 `test_query_pipeline.py` 的 CLI 用例（现已自建目录库并断言审计绑定真实发布版本）。
+- 回归参考：`tests/engine/test_audit.py`（19 项）、`tests/engine/test_loading.py`（6 项），以及 `test_query_pipeline.py` 的 CLI 用例（现已自建目录库并断言审计绑定真实发布版本）。
+
+## ADR-0030：聊天线程与澄清会话分两层，消息不存结果数据行
+
+- 状态：已接受（M7a 批次 1）
+- 背景：现有 `SessionState` 是“单问题”模型——只有 `original_question` 与补答后的
+  `accepted_question`，状态机终点是 `slots_complete`，描述的是一次提问的澄清生命周期。
+  聊天页需要在一个线程里连续问多个问题，两个结构不同。`SessionStore` 只有
+  `create`/`get`/`compare_and_swap`，没有列表，表也没有时间戳与标题。
+- 决策：
+  1. **两层**。新增 `chat_thread` 与 `chat_message`，一个线程容纳多次提问，每次提问在线程下
+     创建一个现有澄清会话。澄清状态机、codec、CAS 和已有测试一行不改。
+  2. **消息不存结果数据行**。只存问题原文、澄清问句和结果摘要（状态、行数、列名），
+     数据行只在当次响应里返回。理由与 ADR-0029 相同：把业务数值写进本地库等于把权限内的
+     明细复制一份到不受 Scope 约束的地方。重开会话能恢复对话轨迹与“出了多少行”，
+     要再看数据就重新提问。
+  3. **跨 owner 与不存在不可区分**。线程按 `owner_key` 隔离，`get`/`messages`/`append`/`rename`
+     对两种情况返回同一错误码与同一文案，否则可以探测他人会话是否存在。
+  4. **活跃排序用全局单调的 `message_id`，不用时间戳**。Windows 上 `datetime.now()` 的实际
+     精度约 1ms，微秒位看上去有值但两次调用可能完全相同，拿它排序会退化成按 thread_id
+     而不是真实活跃度，并产生不稳定测试。时间戳只用于展示。
+  5. **共用文件的 schema 版本 key 带模块前缀**。`app.sqlite` 里审计与聊天共用 `meta` 表，
+     因此用 `audit_schema_version` 与 `chat_schema_version`。原本两边都写 `schema_version`，
+     恰好都是 1 才没暴露，任一方升到 2 就会互相误判。`catalog.sqlite` 不受影响：
+     语义仓储把版本存在 `semantic_revision` 的列里，不用 `meta` 表。
+  6. **消息关联 `session_id` 与 `run_id`**，把“对话 - 澄清 - 出数”串成一条可查的链。
+- 后果：批次 1 只交付存储层，HTTP 边界与 principal → Scope 解析在批次 2，聊天页与浏览器
+  验收在批次 3。消息内容的最小留存由调用方保证，存储层只校验角色/类型/非空；
+  “不存数据行”的端到端断言在批次 2 的 HTTP 层做。聊天库与审计库可以是同一个文件。
 
 ---
 

@@ -30,6 +30,8 @@ if TYPE_CHECKING:
     from app.engine.scope import Scope
 
 SCHEMA_VERSION = 1
+# 共用 app.sqlite 时 meta 表也共用，版本 key 必须带模块前缀，否则与聊天存储互相误判。
+_META_KEY = "audit_schema_version"
 
 _DDL = (
     """
@@ -152,11 +154,11 @@ class SqliteAuditStore:
         with closing(self._connect()) as db, db:
             for statement in _DDL:
                 db.execute(statement)
-            row = db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+            row = db.execute("SELECT value FROM meta WHERE key = ?", (_META_KEY,)).fetchone()
             if row is None:
                 db.execute(
-                    "INSERT INTO meta (key, value) VALUES ('schema_version', ?)",
-                    (str(SCHEMA_VERSION),),
+                    "INSERT INTO meta (key, value) VALUES (?, ?)",
+                    (_META_KEY, str(SCHEMA_VERSION)),
                 )
             elif row[0] != str(SCHEMA_VERSION):
                 _fail(
