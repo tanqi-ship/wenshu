@@ -18,6 +18,7 @@ from app.engine.compiler.errors import CompileError
 from app.engine.execution import ExecutionError
 from app.engine.principals import PrincipalError
 from app.engine.query import QueryValidationError
+from app.llm.protocol import LLMError
 
 #: 错误码 → HTTP 状态码。码取自各层实际抛出的值，不猜。
 _STATUS: dict[str, int] = {
@@ -46,6 +47,8 @@ _STATUS: dict[str, int] = {
     "EXECUTION_DENIED": 500,
     "EXECUTION_FAILED": 500,
     "EXECUTION_INVALID_CONFIG": 500,
+    # 模型侧（L1）。ReplayMiss 的消息带着 prompt 片段与业务目录，绝不能回传。
+    "MODEL_UNAVAILABLE": 503,
 }
 
 #: 4xx 输入类错误的文案可以直接用异常消息（都是参数校验，不含 SQL 与权限值）。
@@ -73,6 +76,7 @@ _FIXED_MESSAGES: dict[str, str] = {
     "EXECUTION_DENIED": "查询被执行层拒绝。",
     "EXECUTION_FAILED": "查询执行失败。",
     "EXECUTION_INVALID_CONFIG": "执行配置无效。",
+    "MODEL_UNAVAILABLE": "模型调用失败。",
     "CHAT_STORAGE_ERROR": "会话存储读写失败。",
     "SESSION_STORAGE_ERROR": "会话存储读写失败。",
     "SCHEMA_VERSION_UNSUPPORTED": "本地库版本不受支持。",
@@ -101,6 +105,8 @@ def translate(exc: Exception) -> ApiError:
         return ApiError(422, "COMPILE_FAILED", _FIXED_MESSAGES["COMPILE_FAILED"], stage=exc.stage)
     if isinstance(exc, QueryValidationError):
         return ApiError(422, "QUERY_VALIDATION_FAILED", _FIXED_MESSAGES["QUERY_VALIDATION_FAILED"])
+    if isinstance(exc, LLMError):
+        return ApiError(503, "MODEL_UNAVAILABLE", _FIXED_MESSAGES["MODEL_UNAVAILABLE"])
     code = getattr(exc, "code", "")
     if not isinstance(exc, (ChatError, SessionError, PrincipalError, ExecutionError)) or not code:
         return ApiError(500, "INTERNAL_ERROR", _FIXED_MESSAGES["INTERNAL_ERROR"])

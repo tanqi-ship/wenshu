@@ -83,15 +83,16 @@
 - `retrieval/` 和 `coverage/` 目前是占位。可答性分类在 `engine/query.py`，澄清会话在 `engine/clarify/session/`。
 - `demo_ask` 仍是固定问题 → 固定 Intent 临时桩；没有偷偷换为模型入口。
 - M7a 聊天存储（批次 1，ADR-0030）：`app/engine/chat.py` 提供聊天线程与消息，与澄清会话**分两层**（一个线程多次提问，每次提问一个现有澄清会话），澄清状态机与 CAS 一行未改。消息只存问题原文、澄清问句和结果摘要，**不存结果数据行**；跨 owner 访问与“不存在”同码同文案。
-- M7a HTTP 边界（批次 2，ADR-0031）：`app/api/` 提供 `POST /api/ask`、线程新建/列表/消息历史和 `GET /api/principals`；`app/engine/principals.py` 把 `X-Principal` 头映射成当次 `Scope`，**请求体里没有 Scope 字段**，客户端伪造权限无效。业务拒答走 200，编译/校验失败走 422 且不回传 SQL 原文。还没有聊天页和启动脚本，也没有认证（不是公网身份边界）。
+- M7a HTTP 边界（批次 2，ADR-0031）：`app/api/` 提供 `POST /api/ask`、线程新建/列表/消息历史和 `GET /api/principals`；`app/engine/principals.py` 把 `X-Principal` 头映射成当次 `Scope`，**请求体里没有 Scope 字段**，客户端伪造权限无效。业务拒答走 200，编译/校验失败走 422 且不回传 SQL 原文。聊天页与启动脚本见批次 3；没有认证（不是公网身份边界）。
+- M7a 聊天页与演示服务（批次 3，ADR-0032）：`app/api/static/index.html` 是单文件 HTML + 原生 `fetch`，无前端构建链；`uv run python -m scripts.serve` 启动后默认只监听 127.0.0.1、走回放演示（不调真实模型、不需密钥）。**浏览器人工验收已走完七步并全部符合预期**：提问出数、澄清、跨请求补答出数、刷新后恢复历史、调用方隔离、未录问题报错。页面无自动化浏览器测试，改页面后需重新人工走一遍。
 
 **下一步**
 
 1. 盲测记录里的“报表固定粒度缺口”经核对不是缺口：维度集合必须等于报表粒度是 ADR-0010 的刻意契约，`test_filtering_a_dimension_does_not_allow_dropping_it` 正在钉它。真实缺陷在下游：`query.py::_finish` 只处理 `UNKNOWN_METRIC` 和 `scope/*`，其余 `intent` 类编译失败（`REPORT_GRAIN_MISMATCH`、`MULTI_POINT_WITHOUT_COMPARISON`、`TIME_UNRESOLVED`、`TOPN_*`）会抛裸异常。把这一族映射成澄清或友好拒答属于 L2 路由职责（M8）。
 2. M5.5 四项的 `eval/blind/` 三个契约回归集已就绪，真实模型复测仍是人工步骤；全局 Top N 不需要新题集（抽取层早已产出正确 Intent）。
-3. M7a 批次 1/2 已收口（聊天存储 + principal → Scope + HTTP 边界），下一步是 **M7a 批次 3**：单文件 HTML + 原生 `fetch` 聊天页（FastAPI 直接返回，不引入前端构建链）、启动脚本，以及浏览器验收：提问 → 跨请求补答 → 出数、重开会话可恢复。
-4. 批次 3 要补的测试缺口：跨请求补答的**正例**尚无 HTTP 级测试（批次 2 只测了参数缺失、跨线程会话、版本冲突三个负例）。AQ-001 的 cassette 直接 `slots_complete`，不产生澄清，所以正例需要挑一个能补答且在 minimal 库上跑得通的澄清案例。
-5. 不要顺手在 M7a 里改的事：把 `intent` 类编译失败（`REPORT_GRAIN_MISMATCH`、`TIME_UNRESOLVED`、`TOPN_*`）映射成澄清还是友好拒答，属 L2 路由职责（M8）。目前 `query.py::_finish` 只把 `UNKNOWN_METRIC` 与 `scope/*` 映射成拒答，其余抛裸异常，HTTP 层把它们透传成 422。
+3. **M7a 三批全部收口**（聊天存储 → principal → Scope 与 HTTP 边界 → 聊天页与浏览器验收），澄清状态机、CAS、编译器与校验器全程一行未改。下一步进 **M7b**：语义配置页（指标、维度、表关系、别名、码值）接入 M6 的草稿校验、版本差异、发布与回滚；自由 SQL 对照单独交付。开工前先盘点治理层已有哪些可直接复用的接口（`save_draft`/`validate_draft`/`publish_draft`/`rollback`/`publications`），以及版本差异该比什么。
+4. 页面类改动的验收约定：聊天页没有自动化浏览器测试（不引入浏览器驱动依赖），人工验收不进 CI。改页面后必须重新人工走一遍七步，不能拿 HTTP 等价测试当作渲染验证。
+5. 不要顺手改的事：把 `intent` 类编译失败（`REPORT_GRAIN_MISMATCH`、`TIME_UNRESOLVED`、`TOPN_*`）映射成澄清还是友好拒答，属 L2 路由职责（M8）。目前 `query.py::_finish` 只把 `UNKNOWN_METRIC` 与 `scope/*` 映射成拒答，其余抛裸异常，HTTP 层把它们透传成 422。
 
 保留 v7 评测产物。复用 BL 题定位问题或迭代时，保留原历史口径，并用新盲测集衡量泛化。
 
@@ -169,6 +170,7 @@ uv run python -m scripts.catalog_yaml export --revision bank-mini-v1 --out build
 uv run python -m scripts.catalog_yaml import --file build/catalog.yaml [--db PATH] [--revision 新版本]
 uv run python -m scripts.build_physical_catalog   # 装载演示域物理目录 + 校验与 validation_catalog() 等价（--check-only 只校不写）
 uv run python -m scripts.bootstrap_demo   # 一次准备齐演示环境：物理目录 → 草稿 → 发布并切当前版本（demo_query 的前提）
+uv run python -m scripts.serve   # 启动聊天页与 HTTP 服务（127.0.0.1:8000，回放演示，只答固定题目）
 uv run python -m scripts.evaluate_real --case EX-001 --repeats 1   # 人工，需要真实密钥；eval/real/ 不提交
 ```
 

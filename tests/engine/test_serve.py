@@ -1,0 +1,220 @@
+"""启动脚本与聊天页（M7a 批次 3）。
+
+重点：回放链能覆盖多份 cassette 而不写脏它们、页面与演示提示可用、
+重开线程后能取回版本继续补答（浏览器验收的 HTTP 等价路径）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.engine.audit import SqliteAuditStore
+from app.engine.chat import SqliteChatStore
+from app.engine.semantic.bank_mini import semantic_catalog
+from app.engine.understanding.context import build_messages
+from app.llm.protocol import Message
+from app.llm.replay import ReplayMiss
+from scripts.demo_query import AQ_001_QUESTION
+from scripts.serve import (
+    DEFAULT_CASSETTES,
+    SS002_ANSWER,
+    SS002_QUESTION,
+    CassetteChain,
+    build_app,
+)
+
+HEAD = {"X-Principal": "head-office"}
+B001 = {"X-Principal": "branch-b001"}
+
+
+@pytest.fixture
+def env(tmp_path):
+    paths = {
+        "catalog_db": tmp_path / "catalog.sqlite",
+        "app_db": tmp_path / "app.sqlite",
+        "session_db": tmp_path / "session.sqlite",
+        "business_db": tmp_path / "business.sqlite",
+    }
+    app = build_app(**paths)
+    return SimpleNamespace(client=TestClient(app), app=app, **paths)
+
+
+# --- 回放链 -----------------------------------------------------------------
+
+
+def test_chain_answers_across_cassettes() -> None:
+    """一次澄清会话的 start 与 reply 分录在不同文件，链要都能命中。"""
+    chain = CassetteChain(DEFAULT_CASSETTES)
+    first = asyncio.run(chain.complete(build_messages(SS002_QUESTION, semantic_catalog())))
+    assert first.text
+    assert first.meta.get("replayed") is True
+
+
+def test_chain_reports_miss_when_nothing_matches() -> None:
+    chain = CassetteChain(DEFAULT_CASSETTES)
+    with pytest.raises(ReplayMiss):
+        asyncio.run(chain.complete([Message(role="user", content="一个没录过的问题")]))
+
+
+def test_empty_chain_is_rejected() -> None:
+    with pytest.raises(ValueError, match="至少需要一份"):
+        CassetteChain([])
+
+
+def test_cassettes_are_not_written_to(env) -> None:
+    before = {path: Path(path).read_bytes() for path in DEFAULT_CASSETTES}
+    env.client.post("/api/ask", json={"question": AQ_001_QUESTION}, headers=HEAD)
+    env.client.post("/api/ask", json={"question": SS002_QUESTION}, headers=HEAD)
+    for path, raw in before.items():
+        assert Path(path).read_bytes() == raw, f"{path} 被回放写脏了"
+
+
+# --- 装配 -------------------------------------------------------------------
+
+
+def test_business_db_is_seeded_when_missing(env) -> None:
+    assert env.business_db.is_file()
+    assert env.catalog_db.is_file()
+    body = env.client.get("/api/demo").json()
+    assert body["mode"] == "replay"
+    assert body["catalog_revision"] == "bank-mini-v1"
+    assert [q["question"] for q in body["questions"]] == [AQ_001_QUESTION, SS002_QUESTION]
+
+
+def test_business_db_must_not_share_file(tmp_path) -> None:
+    shared = tmp_path / "same.sqlite"
+    with pytest.raises(ValueError, match="业务库必须"):
+        build_app(
+            catalog_db=tmp_path / "catalog.sqlite",
+            app_db=shared,
+            session_db=tmp_path / "session.sqlite",
+            business_db=shared,
+        )
+
+
+def test_page_is_served(env) -> None:
+    response = env.client.get("/")
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    text = response.text
+    assert "wenshu" in text
+    assert "X-Principal" in text
+    # 页面不得自带权限配置：Scope 只能由服务端映射。
+    assert "row_policies" not in text
+    assert "current_balnc_cny" not in text
+
+
+def test_repeated_build_is_idempotent(env) -> None:
+    again = build_app(
+        catalog_db=env.catalog_db,
+        app_db=env.app_db,
+        session_db=env.session_db,
+        business_db=env.business_db,
+    )
+    assert TestClient(again).get("/api/demo").json()["catalog_revision"] == "bank-mini-v1"
+
+
+# --- 浏览器验收的 HTTP 等价路径 ---------------------------------------------
+
+
+def test_ask_answers_in_the_served_app(env) -> None:
+    body = env.client.post("/api/ask", json={"question": AQ_001_QUESTION}, headers=HEAD).json()
+    assert body["kind"] == "answer"
+    assert body["result"]["rows"]
+    assert body["catalog_revision"] == "bank-mini-v1"
+
+
+def test_clarify_then_reply_across_requests(env) -> None:
+    first = env.client.post("/api/ask", json={"question": SS002_QUESTION}, headers=HEAD).json()
+    assert first["kind"] == "clarification"
+    assert first["clarification"]["slot"] == "metric"
+    second = env.client.post(
+        "/api/ask",
+        json={
+            "thread_id": first["thread_id"],
+            "session_id": first["session_id"],
+            "answer": SS002_ANSWER,
+            "expected_version": first["version"],
+        },
+        headers=HEAD,
+    ).json()
+    assert second["kind"] == "answer"
+    assert second["result"]["rows"]
+    messages = env.client.get(f"/api/threads/{first['thread_id']}/messages", headers=HEAD).json()["messages"]
+    assert [m["kind"] for m in messages] == ["question", "clarification", "question", "answer"]
+
+
+def test_reopen_thread_and_continue_reply(env) -> None:
+    """重开会话可恢复，且能继续补答：新客户端靠只读会话端点取回 version。"""
+    first = env.client.post("/api/ask", json={"question": SS002_QUESTION}, headers=HEAD).json()
+    reopened = TestClient(env.app)
+    threads = reopened.get("/api/threads", headers=HEAD).json()["threads"]
+    assert [t["thread_id"] for t in threads] == [first["thread_id"]]
+    history = reopened.get(f"/api/threads/{first['thread_id']}/messages", headers=HEAD).json()["messages"]
+    last = history[-1]
+    assert last["kind"] == "clarification"
+    session = reopened.get(f"/api/sessions/{last['session_id']}", headers=HEAD).json()
+    assert session["status"] == "awaiting_slot"
+    assert session["version"] == first["version"]
+    assert "intent" not in session, "会话端点不得带出业务过滤值"
+    done = reopened.post(
+        "/api/ask",
+        json={
+            "thread_id": first["thread_id"],
+            "session_id": session["session_id"],
+            "answer": SS002_ANSWER,
+            "expected_version": session["version"],
+        },
+        headers=HEAD,
+    ).json()
+    assert done["kind"] == "answer"
+    assert done["version"] == session["version"] + 1
+
+
+def test_session_endpoint_is_owner_scoped(env) -> None:
+    body = env.client.post("/api/ask", json={"question": AQ_001_QUESTION}, headers=HEAD).json()
+    mine = env.client.get(f"/api/sessions/{body['session_id']}", headers=HEAD)
+    other = env.client.get(f"/api/sessions/{body['session_id']}", headers=B001)
+    # 用合法但不存在的 UUID：格式非法会先被输入校验拦成 400，与存在性无关。
+    missing = env.client.get(f"/api/sessions/{uuid4()}", headers=B001)
+    assert mine.status_code == 200
+    assert other.status_code == missing.status_code == 404
+    assert other.json() == missing.json()
+    malformed = env.client.get("/api/sessions/nope", headers=B001)
+    assert malformed.status_code == 400
+    assert malformed.json()["error"]["code"] == "SESSION_INPUT_INVALID"
+
+
+def test_branch_principal_sees_only_own_threads(env) -> None:
+    env.client.post("/api/ask", json={"question": AQ_001_QUESTION}, headers=HEAD).json()
+    assert env.client.get("/api/threads", headers=B001).json()["threads"] == []
+
+
+def test_unknown_question_reports_error_without_leaking_prompt(env) -> None:
+    """回放未命中属 L1 技术失败；ReplayMiss 的消息带着 prompt 与业务目录，不能回传。"""
+    client = TestClient(env.app, raise_server_exceptions=False)
+    response = client.post("/api/ask", json={"question": "没录过的问题"}, headers=HEAD)
+    assert response.status_code == 503
+    body = response.json()
+    assert body["error"]["code"] == "MODEL_UNAVAILABLE"
+    text = str(body)
+    assert "Traceback" not in text
+    assert "cassette" not in text.lower()
+    assert "dimensions" not in text, "业务目录不得随错误消息泄出"
+
+
+def test_audit_and_chat_share_the_app_db(env) -> None:
+    env.client.post("/api/ask", json={"question": AQ_001_QUESTION}, headers=HEAD).json()
+    audit = SqliteAuditStore(env.app_db)
+    chat = SqliteChatStore(env.app_db)
+    assert len(audit.runs()) == 1
+    assert len(chat.threads("head-office")) == 1
+    raw = env.app_db.read_bytes()
+    assert b"SELECT" not in raw
+    assert b"current_balnc_cny" not in raw

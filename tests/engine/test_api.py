@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -33,6 +34,12 @@ HEAD = {"X-Principal": "head-office"}
 B001 = {"X-Principal": "branch-b001"}
 B002 = {"X-Principal": "branch-b002"}
 NONE = {"X-Principal": "no-access"}
+
+# SS-002：问“2026年4月末”缺指标，补答“贷款余额”后 slots_complete。
+# 选它而不是 SS-001：SS-001 带渝北机构过滤，会 JOIN minimal 库没有的 dim_org。
+SS002_QUESTION = "2026年4月末"
+SS002_START = Path("tests/cassettes/intent_extraction/EX-018.json")
+SS002_REPLY = Path("tests/cassettes/clarification_session/SS-002-reply-1.json")
 
 
 @pytest.fixture
@@ -63,6 +70,7 @@ def env(tmp_path):
     )
     return SimpleNamespace(
         client=TestClient(app),
+        service=service,
         chat=chat,
         audit=audit,
         app_db=app_db,
@@ -308,3 +316,53 @@ def test_invalid_payload_type_uses_own_error_shape(env) -> None:
     )
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "INPUT_INVALID"
+
+
+def test_cross_request_reply_completes_and_answers(env) -> None:
+    """跨请求补答的正例：两次独立 HTTP 请求，第二次靠 expected_version 接上第一次。"""
+    clarification = env.service.clarification
+    # replay 的 cassette 按步分文件，所以分步换 LLM（与 demo_session 一致）；
+    # 真实模型不需要这一步，被测的是会话与 HTTP 边界。
+    clarification.llm = ReplayLLM(SS002_START, inner=None, strict=True, autosave=False)
+    first = env.client.post("/api/ask", json={"question": SS002_QUESTION}, headers=HEAD).json()
+    assert first["kind"] == "clarification"
+    assert first["status"] == "awaiting_slot"
+    assert first["result"] is None
+    assert first["clarification"]["slot"] == "metric"
+    assert env.audit.runs() == (), "等待澄清不打开业务库，也不写运行审计"
+
+    clarification.llm = ReplayLLM(SS002_REPLY, inner=None, strict=True, autosave=False)
+    second = env.client.post(
+        "/api/ask",
+        json={
+            "thread_id": first["thread_id"],
+            "session_id": first["session_id"],
+            "answer": "贷款余额",
+            "expected_version": first["version"],
+        },
+        headers=HEAD,
+    ).json()
+    assert second["kind"] == "answer"
+    assert second["session_id"] == first["session_id"]
+    assert second["thread_id"] == first["thread_id"]
+    assert second["version"] == first["version"] + 1
+    assert second["result"]["rows"]
+
+    messages = env.chat.messages("head-office", first["thread_id"])
+    assert [m.kind for m in messages] == ["question", "clarification", "question", "answer"]
+    assert {m.session_id for m in messages} == {first["session_id"]}
+    runs = env.audit.runs()
+    assert [r.run.status for r in runs] == ["answered"]
+    assert messages[-1].run_id == runs[0].run_id
+
+
+def test_reopening_a_thread_restores_the_conversation(env) -> None:
+    """重开会话可恢复：新建客户端后从历史消息重建对话，不靠内存状态。"""
+    body = _ask(env).json()
+    reopened = TestClient(env.client.app)
+    listed = reopened.get("/api/threads", headers=HEAD).json()["threads"]
+    assert [t["thread_id"] for t in listed] == [body["thread_id"]]
+    history = reopened.get(f"/api/threads/{body['thread_id']}/messages", headers=HEAD).json()
+    assert [m["kind"] for m in history["messages"]] == ["question", "answer"]
+    assert history["messages"][0]["content"] == AQ_001_QUESTION
+    assert history["thread"]["title"]

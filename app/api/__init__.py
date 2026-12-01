@@ -28,6 +28,7 @@ from app.engine.compiler.errors import CompileError
 from app.engine.execution import ExecutionError
 from app.engine.principals import PrincipalError, PrincipalRegistry
 from app.engine.query import QueryAnswer, QueryRejection, QueryService, QueryValidationError
+from app.llm.protocol import LLMError
 
 #: 问数服务的三种产出：澄清中/停止、出数、业务拒答。
 Outcome = SessionResult | QueryAnswer | QueryRejection
@@ -101,6 +102,7 @@ def create_app(
         ExecutionError,
         CompileError,
         QueryValidationError,
+        LLMError,
     ):
         app.add_exception_handler(exc_type, _handle)
 
@@ -152,6 +154,31 @@ def create_app(
                 }
                 for m in messages
             ],
+        }
+
+    @app.get("/api/sessions/{session_id}")
+    def show_session(session_id: str, x_principal: PrincipalHeader = "") -> dict[str, Any]:
+        """只读会话状态，零模型调用。重开线程后靠它取回 version 才能继续补答。
+
+        不返回 Intent：它带着业务过滤值，而页面只需要状态与追问文案。
+        """
+        principal = principals.resolve(x_principal)
+        session = service.clarification.show(session_id, owner_key=principal.owner_key)
+        clarification = session.clarification
+        return {
+            "session_id": session.session_id,
+            "version": session.version,
+            "status": session.status,
+            "rounds_used": session.rounds_used,
+            "max_rounds": session.max_rounds,
+            "note": session.note,
+            "clarification": None
+            if clarification is None
+            else {
+                "reason": clarification.reason,
+                "question": clarification.question,
+                "slot": clarification.slot,
+            },
         }
 
     @app.post("/api/ask", response_model=AskResponse)

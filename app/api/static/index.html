@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wenshu · 语义问数</title>
+<style>
+  :root {
+    --ink: #16191d; --muted: #6b7280; --line: #e3e6ea; --bg: #f6f7f9;
+    --card: #ffffff; --accent: #1c4e80; --ok: #0f6b5c; --warn: #9a6700; --bad: #a32020;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; height: 100vh; display: flex; flex-direction: column;
+    font: 14px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    color: var(--ink); background: var(--bg);
+  }
+  header {
+    display: flex; align-items: baseline; gap: 12px; padding: 12px 18px;
+    background: var(--card); border-bottom: 1px solid var(--line);
+  }
+  header h1 { margin: 0; font-size: 15px; letter-spacing: .04em; }
+  .tag {
+    font: 11px/1.6 var(--mono); padding: 1px 7px; border-radius: 3px;
+    border: 1px solid var(--line); color: var(--muted); background: var(--bg);
+  }
+  .tag.rev { color: var(--accent); border-color: #c9d8e8; }
+  main { flex: 1; display: flex; min-height: 0; }
+  aside {
+    width: 268px; flex-shrink: 0; padding: 14px; overflow-y: auto;
+    background: var(--card); border-right: 1px solid var(--line);
+  }
+  aside h2 {
+    margin: 18px 0 8px; font-size: 11px; letter-spacing: .1em;
+    color: var(--muted); text-transform: uppercase; font-weight: 600;
+  }
+  aside h2:first-child { margin-top: 0; }
+  select, input, button {
+    font: inherit; color: inherit; border-radius: 4px; border: 1px solid var(--line);
+  }
+  select { width: 100%; padding: 6px 8px; background: var(--card); }
+  .threads { display: flex; flex-direction: column; gap: 4px; }
+  .thread {
+    text-align: left; padding: 7px 9px; background: var(--bg); cursor: pointer;
+    border: 1px solid transparent; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .thread:hover { border-color: var(--line); }
+  .thread.on { background: #eef3f9; border-color: #c9d8e8; color: var(--accent); }
+  .hint { font-size: 12px; color: var(--muted); margin: 6px 0 0; }
+  .demo { display: flex; flex-direction: column; gap: 6px; }
+  .demo button {
+    text-align: left; padding: 7px 9px; background: var(--bg); cursor: pointer; font-size: 13px;
+  }
+  .demo button:hover { border-color: var(--accent); }
+  .demo small { display: block; color: var(--muted); font-size: 11px; }
+  section { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #stream { flex: 1; overflow-y: auto; padding: 18px 22px; }
+  .empty { color: var(--muted); text-align: center; margin-top: 15vh; }
+  .row { display: flex; margin-bottom: 12px; }
+  .row.user { justify-content: flex-end; }
+  .bubble {
+    max-width: 76%; padding: 9px 13px; border-radius: 8px; white-space: pre-wrap;
+    border: 1px solid var(--line); background: var(--card);
+  }
+  .row.user .bubble { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .kind {
+    display: block; font: 10px/1.6 var(--mono); letter-spacing: .08em;
+    text-transform: uppercase; margin-bottom: 2px; color: var(--muted);
+  }
+  .kind.clarification { color: var(--warn); }
+  .kind.answer { color: var(--ok); }
+  .kind.rejection, .kind.error { color: var(--bad); }
+  table { border-collapse: collapse; margin: 8px 0 0; font: 13px var(--mono); }
+  th, td { border: 1px solid var(--line); padding: 4px 10px; text-align: right; }
+  th { background: var(--bg); font-weight: 600; text-align: right; }
+  td:first-child, th:first-child { text-align: left; }
+  .note { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  footer { border-top: 1px solid var(--line); background: var(--card); padding: 12px 22px; }
+  #pending {
+    display: none; align-items: center; gap: 10px; margin-bottom: 9px; padding: 7px 11px;
+    background: #fdf6e3; border: 1px solid #ecd9a0; border-radius: 4px; font-size: 13px;
+  }
+  #pending.on { display: flex; }
+  #pending span { flex: 1; color: var(--warn); }
+  .composer { display: flex; gap: 9px; }
+  .composer input { flex: 1; padding: 9px 12px; background: var(--bg); }
+  .composer input:focus { outline: 2px solid #c9d8e8; background: var(--card); }
+  button.primary {
+    padding: 9px 20px; background: var(--accent); border-color: var(--accent);
+    color: #fff; cursor: pointer;
+  }
+  button.primary:disabled { opacity: .5; cursor: default; }
+  button.ghost { padding: 4px 10px; background: var(--card); cursor: pointer; font-size: 12px; }
+  #status { min-height: 18px; margin-top: 7px; font-size: 12px; color: var(--muted); }
+  #status.bad { color: var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>wenshu · 语义问数</h1>
+  <span class="tag rev" id="revision">版本加载中</span>
+  <span class="tag" id="mode">回放演示</span>
+  <span class="hint">SQL 由编译器生成，模型只负责理解问题</span>
+</header>
+<main>
+  <aside>
+    <h2>调用方</h2>
+    <select id="principal"></select>
+    <p class="hint">权限由服务端映射，页面无法自行指定。</p>
+    <h2>会话</h2>
+    <button class="ghost" id="new">+ 新建会话</button>
+    <div class="threads" id="threads"></div>
+    <h2>演示题目</h2>
+    <div class="demo" id="demo"></div>
+    <p class="hint">回放模式只答这些题目；换问题需要真实模型密钥。</p>
+  </aside>
+  <section>
+    <div id="stream"><p class="empty">问一个数字，或点左侧的演示题目。</p></div>
+    <footer>
+      <div id="pending"><span></span><button class="ghost" id="cancel">取消补答</button></div>
+      <div class="composer">
+        <input id="text" placeholder="例如：2026年4月末全行贷款余额是多少？" autocomplete="off">
+        <button class="primary" id="send">发送</button>
+      </div>
+      <div id="status"></div>
+    </footer>
+  </section>
+</main>
+<script>
+const state = { principal: "", threadId: "", pending: null, busy: false };
+const el = (id) => document.getElementById(id);
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    ...options,
+    headers: { "Content-Type": "application/json", "X-Principal": state.principal, ...(options.headers || {}) },
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = body.error || { code: "HTTP_" + response.status, message: "请求失败。" };
+    throw error;
+  }
+  return body;
+}
+
+function say(text, bad = false) {
+  el("status").textContent = text;
+  el("status").className = bad ? "bad" : "";
+}
+
+function bubble(role, kind, text) {
+  const row = document.createElement("div");
+  row.className = "row " + role;
+  const box = document.createElement("div");
+  box.className = "bubble";
+  if (role !== "user") {
+    const label = document.createElement("span");
+    label.className = "kind " + kind;
+    label.textContent = { clarification: "澄清", answer: "出数", rejection: "拒答", error: "错误" }[kind] || kind;
+    box.appendChild(label);
+  }
+  box.appendChild(document.createTextNode(text));
+  row.appendChild(box);
+  el("stream").appendChild(row);
+  el("stream").scrollTop = el("stream").scrollHeight;
+  return box;
+}
+
+function renderResult(box, result) {
+  const table = document.createElement("table");
+  const head = document.createElement("tr");
+  result.columns.forEach((name) => {
+    const th = document.createElement("th");
+    th.textContent = name;
+    head.appendChild(th);
+  });
+  table.appendChild(head);
+  result.rows.forEach((values) => {
+    const tr = document.createElement("tr");
+    values.forEach((value) => {
+      const td = document.createElement("td");
+      td.textContent = value === null ? "NULL" : String(value);
+      tr.appendChild(td);
+    });
+    table.appendChild(tr);
+  });
+  box.appendChild(table);
+  const note = document.createElement("p");
+  note.className = "note";
+  note.textContent = result.truncated ? "结果已截断。" : "数据行只在这次响应里，不写入本地库。";
+  box.appendChild(note);
+}
+
+function clearStream() {
+  el("stream").replaceChildren();
+}
+
+function setPending(data) {
+  state.pending = data;
+  const bar = el("pending");
+  if (data) {
+    bar.querySelector("span").textContent = "等待补答：" + data.question;
+    bar.classList.add("on");
+    el("text").placeholder = "回答上面的追问…";
+  } else {
+    bar.classList.remove("on");
+    el("text").placeholder = "例如：2026年4月末全行贷款余额是多少？";
+  }
+}
+
+async function loadPrincipals() {
+  const body = await (await fetch("/api/principals")).json();
+  const select = el("principal");
+  select.replaceChildren();
+  body.principals.forEach((item) => {
+    const option = document.createElement("option");
+    option.value = item.principal_id;
+    option.textContent = item.display_name;
+    select.appendChild(option);
+  });
+  state.principal = select.value;
+}
+
+async function loadThreads() {
+  const body = await api("/api/threads");
+  const list = el("threads");
+  list.replaceChildren();
+  body.threads.forEach((thread) => {
+    const button = document.createElement("button");
+    button.className = "thread" + (thread.thread_id === state.threadId ? " on" : "");
+    button.textContent = thread.title;
+    button.title = thread.thread_id;
+    button.onclick = () => openThread(thread.thread_id);
+    list.appendChild(button);
+  });
+  if (!body.threads.length) {
+    const p = document.createElement("p");
+    p.className = "hint";
+    p.textContent = "还没有会话。";
+    list.appendChild(p);
+  }
+}
+
+async function openThread(threadId) {
+  state.threadId = threadId;
+  setPending(null);
+  clearStream();
+  const body = await api("/api/threads/" + threadId + "/messages");
+  body.messages.forEach((message) => {
+    const box = bubble(message.role, message.kind, message.content);
+    if (message.role === "assistant" && message.kind === "answer") {
+      const note = document.createElement("p");
+      note.className = "note";
+      note.textContent = "历史只留摘要；要再看数据请重新提问。";
+      box.appendChild(note);
+    }
+  });
+  await loadThreads();
+  // 重开后若上次停在澄清，取回会话当前版本才能继续补答。
+  const last = body.messages[body.messages.length - 1];
+  if (last && last.kind === "clarification" && last.session_id) {
+    try {
+      const session = await api("/api/sessions/" + last.session_id);
+      if (session.status === "awaiting_slot" || session.status === "awaiting_question") {
+        setPending({ sessionId: session.session_id, version: session.version, question: last.content });
+      }
+    } catch (error) { say(error.message, true); }
+  }
+  say("已恢复会话历史。");
+}
+
+async function send() {
+  const text = el("text").value.trim();
+  if (!text || state.busy) return;
+  state.busy = true;
+  el("send").disabled = true;
+  el("text").value = "";
+  const pending = state.pending;
+  bubble("user", "question", text);
+  const payload = pending
+    ? { thread_id: state.threadId, session_id: pending.sessionId, answer: text, expected_version: pending.version }
+    : { question: text, thread_id: state.threadId };
+  setPending(null);
+  try {
+    const body = await api("/api/ask", { method: "POST", body: JSON.stringify(payload) });
+    state.threadId = body.thread_id;
+    el("revision").textContent = "语义版本 " + body.catalog_revision;
+    const box = bubble("assistant", body.kind, body.message);
+    if (body.result) renderResult(box, body.result);
+    if (body.kind === "clarification") {
+      setPending({ sessionId: body.session_id, version: body.version, question: body.message });
+      say("需要补答，轮次 " + body.rounds_used + "/" + body.max_rounds + "。");
+    } else {
+      say(body.kind === "answer" ? "已出数。" : "本次提问结束。");
+    }
+    await loadThreads();
+  } catch (error) {
+    bubble("assistant", "error", error.message);
+    say(error.code, true);
+    await loadThreads();
+  } finally {
+    state.busy = false;
+    el("send").disabled = false;
+    el("text").focus();
+  }
+}
+
+async function loadDemo() {
+  const body = await (await fetch("/api/demo")).json();
+  el("mode").textContent = body.mode === "replay" ? "回放演示" : body.mode;
+  el("revision").textContent = "语义版本 " + body.catalog_revision;
+  const list = el("demo");
+  body.questions.forEach((item) => {
+    const button = document.createElement("button");
+    button.textContent = item.question;
+    const small = document.createElement("small");
+    small.textContent = item.note;
+    button.appendChild(small);
+    button.onclick = () => { el("text").value = item.question; el("text").focus(); };
+    list.appendChild(button);
+  });
+}
+
+el("send").onclick = send;
+el("text").onkeydown = (event) => { if (event.key === "Enter") send(); };
+el("cancel").onclick = () => { setPending(null); say("已取消补答，下次发送会开始新提问。"); };
+el("new").onclick = () => {
+  state.threadId = "";
+  setPending(null);
+  clearStream();
+  const p = document.createElement("p");
+  p.className = "empty";
+  p.textContent = "新会话：问一个数字。";
+  el("stream").appendChild(p);
+  say("");
+};
+el("principal").onchange = async () => {
+  state.principal = el("principal").value;
+  state.threadId = "";
+  setPending(null);
+  clearStream();
+  await loadThreads();
+  say("已切换调用方，只能看到本人的会话。");
+};
+
+(async function init() {
+  try {
+    await loadPrincipals();
+    await loadDemo();
+    await loadThreads();
+  } catch (error) { say(error.message || "初始化失败。", true); }
+  el("text").focus();
+})();
+</script>
+</body>
+</html>
