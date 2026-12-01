@@ -2,7 +2,7 @@
   "version": 1,
   "model": "synthetic/handwritten-fixture",
   "entries": {
-    "abc5c8b1d39aeb7a": {
+    "470c4093458afc39": {
       "text": "{\"metrics\":[\"贷款余额\"],\"unresolved\":[\"4月末\"]}",
       "model": "synthetic/handwritten-fixture",
       "prompt_tokens": 0,

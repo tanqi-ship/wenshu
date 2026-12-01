@@ -73,7 +73,8 @@ def semantic_catalog() -> SemanticCatalog:
                 formula="SUM(current_balnc_cny)",
                 unit="元",
                 source_tables=(TABLE,),
-                synonyms=("各项贷款余额",),
+                # “贷款”是按业务口径确认的精确别名，不是模型猜的最近实体（ADR-0022）。
+                synonyms=("各项贷款余额", "贷款"),
             ),
             MetricDef(
                 code="npl_ratio",
@@ -85,6 +86,7 @@ def semantic_catalog() -> SemanticCatalog:
                 ),
                 unit="%",
                 source_tables=(TABLE,),
+                synonyms=("不良率",),
             ),
         ],
         dimensions=[

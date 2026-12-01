@@ -1,0 +1,46 @@
+# 指标别名契约回归用例 v1（M5.5，2026-12-01）。
+#
+# 规则：
+#   - 覆盖“贷款”“不良率”按语义层精确别名解析的新契约；BL-030 保留旧契约历史记录，不改。
+#   - 题面与预期在运行前写死，不参与提示词迭代；v7 提示词未改。
+#   - compile: true 的预期 Intent 在运行前用编译器 + L4 离线核对过。
+#   - 与盲测集结构相同（无 cassette），供 `evaluate_real --extraction-cases` 使用；
+#     不进 tests/fixtures，不进 CI。
+
+cases:
+  # ---- 正例：已确认的精确别名 ----
+  - id: MA-001
+    question: 2026年4月末各机构的贷款
+    why_hard: BL-030 形态；“贷款”是语义层登记的精确别名，不再是猜最近实体
+    expected:
+      metric: 贷款余额
+      time: {grain: month_end, points: ['2026-04-30']}
+      dimensions: [机构]
+    compile: true
+  - id: MA-002
+    question: 2026年4月末的不良率是多少
+    why_hard: “不良率”是“不良贷款率”的精确别名
+    expected:
+      metric: 不良贷款率
+      time: {grain: month_end, points: ['2026-04-30']}
+    compile: true
+  - id: MA-003
+    question: 2026年4月末各项贷款余额
+    why_hard: 既有别名不回归
+    expected:
+      metric: 贷款余额
+      time: {grain: month_end, points: ['2026-04-30']}
+    compile: true
+
+  # ---- 边界：多候选澄清 / 未登记指标拒答 ----
+  - id: MA-004
+    question: 2026年4月末各机构的贷款和不良率
+    why_hard: 两个短语都合法，但单次只支持一个指标——多候选澄清
+    expected_error: EXTRACTION_MULTI_METRIC_UNSUPPORTED
+  - id: MA-005
+    question: 2026年4月末的资本充足率
+    why_hard: 未登记指标保留原文，由编译器拒答
+    expected:
+      metric: 资本充足率
+      time: {grain: month_end, points: ['2026-04-30']}
+    compile_error: UNKNOWN_METRIC

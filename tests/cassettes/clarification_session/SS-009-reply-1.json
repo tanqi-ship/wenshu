@@ -2,7 +2,7 @@
   "version": 1,
   "model": "synthetic/handwritten-fixture",
   "entries": {
-    "b6ac977e34eecc97": {
+    "23eaa34f3f37e9e4": {
       "text": "{\"slot\":\"metric\",\"status\":\"filled\",\"value\":[\"贷款迁徙率\"],\"unresolved\":[]}",
       "model": "synthetic/handwritten-fixture",
       "prompt_tokens": 0,

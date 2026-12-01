@@ -163,6 +163,14 @@ def test_namespaces_independent_and_synonyms_order_stable():
     assert build_messages("问题", replace(base, metrics=metrics)) == build_messages("问题", base)
 
 
+def test_confirmed_metric_aliases_sent_to_model():
+    """“贷款”“不良率”已按业务口径登记为精确别名，模型目录必须看得到。"""
+    data = json.loads(build_messages("贷款和不良率", semantic_catalog())[1].content)
+    synonyms = {item["name"]: item["synonyms"] for item in data["catalog"]["metrics"]}
+    assert "贷款" in synonyms["贷款余额"]
+    assert "不良率" in synonyms["不良贷款率"]
+
+
 @pytest.mark.parametrize(
     "changes",
     [

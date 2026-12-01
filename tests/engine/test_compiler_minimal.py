@@ -64,6 +64,21 @@ def test_metric_resolved_by_synonym() -> None:
     assert normalize_sql(by_synonym) == normalize_sql(by_name)
 
 
+@pytest.mark.parametrize(("alias", "name"), [("贷款", "贷款余额"), ("不良率", "不良贷款率")])
+def test_confirmed_short_aliases_resolve_to_same_metric(alias: str, name: str) -> None:
+    """“贷款”/“不良率”是已确认的精确别名；模型原样输出或映射成登记名都出同一 SQL。"""
+    by_alias = compile_sql(
+        Intent(metric=alias, time_range=month_end_range(2026, 4), dimensions=("机构",)),
+        semantic_catalog(),
+    )
+    by_name = compile_sql(
+        Intent(metric=name, time_range=month_end_range(2026, 4), dimensions=("机构",)),
+        semantic_catalog(),
+    )
+    assert normalize_sql(by_alias) == normalize_sql(by_name)
+    assert validate_sql(by_alias, catalog=validation_catalog()).ok
+
+
 def test_formula_without_placeholder_gets_qualified() -> None:
     """不带占位符的历史公式，列名必须被补上表别名。"""
     sql = compile_sql(

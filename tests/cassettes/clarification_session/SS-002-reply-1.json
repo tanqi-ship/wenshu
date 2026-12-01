@@ -2,7 +2,7 @@
   "version": 1,
   "model": "synthetic/handwritten-fixture",
   "entries": {
-    "e9066ce5acd58f4e": {
+    "31f419801571abc9": {
       "text": "{\"slot\":\"metric\",\"status\":\"filled\",\"value\":[\"贷款余额\"],\"unresolved\":[]}",
       "model": "synthetic/handwritten-fixture",
       "prompt_tokens": 0,

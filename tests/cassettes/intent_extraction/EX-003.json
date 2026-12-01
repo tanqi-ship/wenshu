@@ -2,7 +2,7 @@
   "version": 1,
   "model": "synthetic/handwritten-fixture",
   "entries": {
-    "f785cb99d7bf6711": {
+    "dc81679cf4d0ab95": {
       "text": "{\"metrics\":[\"不良贷款余额\"],\"time\":{\"grain\":\"month_end\",\"points\":[\"2026-04-30\"]},\"dimensions\":[\"机构\",\"产品\"],\"unresolved\":[]}",
       "model": "synthetic/handwritten-fixture",
       "prompt_tokens": 0,
