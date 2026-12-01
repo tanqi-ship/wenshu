@@ -1095,6 +1095,38 @@ BL-015/BL-016 和 EX-019 的抽取早就正确：模型输出 `top_n` 且不填 
 
 ---
 
+## ADR-0026：语义 YAML 工件用单文件整份，键集严格匹配
+
+**状态**：已接受并实现（2026-12-01，M6 批次 2；文件形状由用户确认）。对应代码：`app/engine/semantic/catalog_document.py`、`scripts/catalog_yaml.py`。
+
+### 决策
+
+**1. 一个工件就是一个完整目录。**顶层固定为 `schema_version` / `revision` / `source` / `note` 加五类资产（metrics、dimensions、relations、reports、code_map）。
+不按实体拆文件：“一份完整目录 = 一个文件”的原子性最容易保证，往返等价最容易验证；当前演示域约 120 行，审阅性不是瓶颈。
+
+**2. 不写 `content_hash`。**哈希是内容的函数，写进文件只会造出“文件说 X、内容算出 Y”的第三态。
+版本标识（`revision`）才是需要落进工件的东西，哈希由 `publish()` 现算。实测往返后哈希与直接发布完全相同（`22d2be5f…`），这本身就是无损的证据。
+
+**3. 键集必须完全匹配。**少一个键不按 dataclass 默认值补，多一个键不忽略。
+理由：默认值一改，旧工件的语义会跟着变；而 `dimensions` 写成 `dimension` 会让“导入成功但少了维度”成为静默事故。字段集漂移由一条交叉断言盯住（文档键集 == dataclass 字段集）。
+
+**4. 顺序用列表表达。**同义词、码值、level、报表分区全部是 `list` 而非映射：别名命中哪一条、报表列怎么排，都取决于登记顺序。
+
+**5. PyYAML 留在脚本层。**`catalog_document.py` 只处理 dict/list/标量，YAML 序列化在 `scripts/catalog_yaml.py`。
+`app/` 因此不新增运行时依赖，测试可以直接喂字典（与 `scripts/golden.py::cases_from_payload` 同一路子）。
+其中有个容易忽略的点：YAML 的 plain scalar 会把折行折叠成单空格，含连续空格或换行的公式必须靠引号样式保真——这一点有专项测试盯着，不靠运气。
+
+**6. 两个保守默认。**导出不覆盖已存在文件（需要 `--force`）：工件可能被人工改过，不能被例行导出静默冲掉。导入不修改已有版本：目标 `revision` 已存在且内容不同时 `publish` 直接拒绝，要发新版本就显式 `--revision`。
+
+### 边界与翻案条件
+
+- 单文件在域显著变大后可能过长。届时按“单文件为主存储、分文件为导出视图”扩展，不直接改主格式。
+- `DOCUMENT_VERSION` 与目录库的 `SCHEMA_VERSION` 独立演进：前者是工件格式，后者是表结构。任一升级都需要同时处理旧件。
+- 导入只能写新 revision，不能改已有版本；草稿、校验运行与发布记录仍属批次 4，本轮 artifact 不携带这些状态。
+- 回归参考：`tests/engine/test_catalog_document.py`（27 项，含字段集交叉断言与公式空白往返）。
+
+---
+
 ## 待决事项（尚未形成 ADR）
 
 | 议题 | 卡在哪 |

@@ -49,7 +49,7 @@
 | **M5.3** | 抽取提示词重构（`intent-extraction-v7`）+ 片段/月份评测口径修正 + 真实模型复测 | ✅ 两次全对：抽取 20/20、执行 9/9（run `20261128T054726Z-4d3ea6e`、`20261128T054855Z-4d3ea6e`）；见第九节 |
 | **M5.4** | 盲测集 v1（38 题，未参与提示词迭代）+ 运行器 `--extraction-cases` | ✅ 全对 89.5%（34/38）、零不稳定；4 题失败 2 个是契约口径、1 个真缺口、1 个预期歧义（见第九节） |
 | **M5.5** | 收口 L1 和路由 A | ✅ 四项已实现并回归：年份继承、指标别名、分类后缀剥离、单时点全局 Top N（ADR-0021/0022/0023/0024）；提示词未改 |
-| **M6** | 自研最小语义核心：物理目录、指标/维度/关系/码值、校验、版本和发布 | 🔄 批次 1 已实现：`catalog.sqlite` + 不可变 revision + 与 `bank_mini` 等价加载（ADR-0025）；物理目录、YAML 双向、发布/回滚、会话接线待做 |
+| **M6** | 自研最小语义核心：物理目录、指标/维度/关系/码值、校验、版本和发布 | 🔄 批次 1–2 已实现：`catalog.sqlite` + 不可变 revision + 等价加载（ADR-0025）；单文件 YAML 工件双向（ADR-0026）；物理目录、发布/回滚、会话接线待做 |
 | **M7a** | 聊天入口、会话管理、上下文记忆、审计和最小 HTTP 接口 | ⏳ 未开始 |
 | **M7b** | 语义配置页面、版本发布页面、编译器回归和自由 SQL 对照 | ⏳ 未开始 |
 | **M8** | L2 确定性路由、Tools、ReAct agent 和工具回放 | ⏳ 未开始 |
@@ -72,7 +72,7 @@
 - 真实模型：DeepSeek `deepseek-flash`（关闭思考）在 30 条规范问法上，`intent-extraction-v7` 两次全量运行均为抽取 60/60、执行 27/27、零不稳定（run `20261128T054726Z-4d3ea6e`、`20261128T054855Z-4d3ea6e`）；未参与提示词迭代的盲测集 v1（38 题）全对 89.5%、尝试 89.5%、零不稳定（run `20261128T061407Z-e3e8468`）。v2 基线与归因见第九节。
 - 评测口径：unresolved 片段允许至多 4 字的边界词差异；“YYYY年M月”在明确报表请求时为 month，否则 unresolved。
 - 当前路由 A 和离线测试使用本地演示语义与 SQLite，可独立运行。
-- 已完成目录与语义库、应用与审计库、业务数据库和可选向量存储的持久化设计。批次 1 已建立 `catalog.sqlite`（本地 `build/`，不提交）：`SqliteSemanticRepository.publish/load` 按不可变 revision 整份写入与读回 `SemanticCatalog`，与 `bank_mini.semantic_catalog()` 逐字段含顺序等价（ADR-0025）。尚未创建 `app.sqlite`，也还没有发布/回滚状态机。
+- 已完成目录与语义库、应用与审计库、业务数据库和可选向量存储的持久化设计。批次 1 已建立 `catalog.sqlite`（本地 `build/`，不提交）：`SqliteSemanticRepository.publish/load` 按不可变 revision 整份写入与读回 `SemanticCatalog`，与 `bank_mini.semantic_catalog()` 逐字段含顺序等价（ADR-0025）。批次 2 已接通单文件 YAML 工件：`catalog_document.py` 做目录↔文档的纯函数转换（严格键集、顺序用列表、不写哈希），`scripts/catalog_yaml.py` 做 import/export，PyYAML 不进入 `app/`（ADR-0026）。尚未创建 `app.sqlite`，也还没有发布/回滚状态机。
 
 **现在还不能做什么**
 
@@ -87,7 +87,7 @@
 
 1. 盲测记录里的“报表固定粒度缺口”经核对不是缺口：维度集合必须等于报表粒度是 ADR-0010 的刻意契约，`test_filtering_a_dimension_does_not_allow_dropping_it` 正在钉它。真实缺陷在下游：`query.py::_finish` 只处理 `UNKNOWN_METRIC` 和 `scope/*`，其余 `intent` 类编译失败（`REPORT_GRAIN_MISMATCH`、`MULTI_POINT_WITHOUT_COMPARISON`、`TIME_UNRESOLVED`、`TOPN_*`）会抛裸异常。把这一族映射成澄清或友好拒答属于 L2 路由职责（M8）。
 2. M5.5 四项的 `eval/blind/` 三个契约回归集已就绪，真实模型复测仍是人工步骤；全局 Top N 不需要新题集（抽取层早已产出正确 Intent）。
-3. M6 批次 2：严格 YAML import/export（DB→YAML→DB 往返后目录仍等价）。批次 3 建物理目录，批次 4 做发布/回滚状态机，批次 5 把 `catalog_revision` 接线到 `QueryService`。拆分与检查点见 `ROADMAP.md` 的 M6 小节。
+3. M6 批次 3：物理目录（data_source / table / column / key / relation_evidence），让校验用的 `Catalog` 由它构建。批次 4 做发布/回滚状态机，批次 5 把 `catalog_revision` 接线到 `QueryService`。拆分与检查点见 `ROADMAP.md` 的 M6 小节。
 
 保留 v7 评测产物。复用 BL 题定位问题或迭代时，保留原历史口径，并用新盲测集衡量泛化。
 
@@ -161,6 +161,8 @@ uv run python -m scripts.demo_ask
 uv run python -m scripts.check_golden
 uv run python -m scripts.evaluate       # eval/report.* 是机器产物，不提交
 uv run python -m scripts.build_catalog_db   # 建 catalog.sqlite + 灌入演示语义 + 当场校验等价（--check-only 只校不写）
+uv run python -m scripts.catalog_yaml export --revision bank-mini-v1 --out build/catalog.yaml  # YAML 工件导出（默认不覆盖）
+uv run python -m scripts.catalog_yaml import --file build/catalog.yaml [--db PATH] [--revision 新版本]
 uv run python -m scripts.evaluate_real --case EX-001 --repeats 1   # 人工，需要真实密钥；eval/real/ 不提交
 ```
 

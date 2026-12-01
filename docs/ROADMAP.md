@@ -391,7 +391,7 @@ demo_ask 与 trace_compile 可运行。独立样本 B001=100，代码前缀误�
 | 批 | 内容 | 检查点（红了就是做错了） | 状态 |
 |---|---|---|---|
 | 1 | `catalog.sqlite` 语义资产表 + `SqliteSemanticRepository.publish/load` | 建库幂等可重跑；`load(revision)` 与 `bank_mini.semantic_catalog()` 整份相等**且逐命名空间比顺序**；同一 Intent 编译出同一 SQL；写入中途失败不留半份 revision；篡改行被内容哈希抓住 | ✅ 2026-12-01，ADR-0025 |
-| 2 | 严格 YAML import/export | DB→YAML→DB 往返后目录仍等价；未知键/坏类型拒绝（沿用 `_reject_unknown_keys` 纪律） | ⏳ |
+| 2 | 严格 YAML import/export | DB→YAML→DB 往返后目录仍等价；未知键/坏类型拒绝（沿用 `_reject_unknown_keys` 纪律） | ✅ 2026-12-01，ADR-0026 |
 | 3 | 物理目录（data_source / table / column / key / relation_evidence），校验 `Catalog` 由它构建 | 现有全部 L4 测试无退化；`catalog_from_db` 与 `validation_catalog()` 等价；两份目录保持逻辑分离 | ⏳ |
 | 4 | 草稿 + 确定性语义校验 + 发布/回滚状态机 | 无效草稿发布失败**且当前版本不变**；回滚后同业务库同 Scope 复现旧结果；指定 revision 可重建同一 catalog | ⏳ |
 | 5 | `catalog_revision` 接线到 `QueryService`，`app.sqlite` 的 query_run / audit_event | 会话重启可恢复；查询绑定版本；版本或内容摘要变化仍触发 `restart_required`（既有测试保持）；`bank_mini` 改为薄封装且 33 个调用点签名不变 | ⏳ |

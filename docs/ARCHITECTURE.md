@@ -75,7 +75,12 @@ YAML 只承担语义模型的导入导出、fixture、离线回归、审查、�
 与当时的硬编码目录逐字段含顺序等价，编译产物不变。
 两个实现细节：外键**不用** `ON DELETE CASCADE`（被引用的实体删不掉，才能从存储层杜绝半份 revision）；
 这里的内容哈希覆盖遍历顺序，与 `clarify/session` 里那个基于 `business_context` 的会话摘要哈希不是同一回事。
-物理目录表、YAML 双向、发布与回滚状态机尚未实现。
+
+**YAML 工件（批次 2，ADR-0026）**：`semantic/catalog_document.py` 负责目录↔文档的纯函数转换，
+`scripts/catalog_yaml.py` 负责序列化与 CLI。一个工件装整份目录，顶层固定带 `schema_version` / `revision` / `source` / `note`；
+键集必须完全匹配（少字段不按默认值补）、顺序用列表表达、不写内容哈希。
+PyYAML 不进入 `app/`，因此运行时依赖未变。
+物理目录表、发布与回滚状态机尚未实现。
 
 ### 应用与审计库
 
