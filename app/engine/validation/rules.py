@@ -14,7 +14,7 @@
     R-NAME-001  名称字段禁止出现在 GROUP BY             （C-11）
     R-PCT-001   百分比指标的表达式禁止乘 100             （C-07）
     R-COMP-001  多时点对比禁止用子查询查另一时点          （C-05）
-    R-TOPN-001  "每月 Top N" 必须用窗口函数              （C-12）
+    R-TOPN-001  Top N 必须在 SQL 层生效：每月靠分区窗口，全局靠排序截断（C-12）
     R-TBL-001   ETL 明细分支最多 2 张表                  （C-04）
     R-JOIN-001  报表 / UNION 分支禁止 JOIN               （C-06）
     R-RATIO-001 占比整体分母与分层过滤（实现在 ratio.py）
@@ -216,6 +216,47 @@ def monthly_topn_without_window(
     ]
 
 
+def global_topn_not_truncated(
+    statement: exp.Expression,
+    intent: Intent | None,
+) -> list[Problem]:
+    """全局 Top N 必须真的排序并截断到 N 行（与上一条共用 C-12）。
+
+    这里的失败比「每月 Top N 忘了分区」更难发现：少一个 ``LIMIT`` 只是多返几行，
+    少一个 ``ORDER BY`` 则截到哪几条由数据库决定 —— 留在结果里的每个数字本身都是对的。
+    """
+    if intent is None or not intent.needs_global_topn:
+        return []
+    outer = statement if isinstance(statement, exp.Select) else statement.find(exp.Select)
+    if outer is None:
+        return []
+
+    if _limit_count(outer.args.get("limit")) != intent.top_n:
+        return [
+            Problem(
+                code="TOPN_MISSING_LIMIT",
+                rule="C-12",
+                message=(
+                    f"问题是全局 Top {intent.top_n}，但 SQL 没有把结果截断到 {intent.top_n} 行。"
+                    "请在聚合查询上按指标降序排序后用 LIMIT N 截断，"
+                    "不要返回全部主体再交给上层裁剪。"
+                ),
+            )
+        ]
+    if not _has_desc_sort(outer):
+        return [
+            Problem(
+                code="TOPN_MISSING_ORDER",
+                rule="C-12",
+                message=(
+                    f"全局 Top {intent.top_n} 有 LIMIT 但没有降序排序，截到哪几条由数据库决定。"
+                    "请按指标降序排序，并用排名主体编号升序打破并列。"
+                ),
+            )
+        ]
+    return []
+
+
 # ---------------------------------------------------------------------------
 # R-TBL-001 / R-JOIN-001
 # ---------------------------------------------------------------------------
@@ -324,6 +365,27 @@ def _contains_div_of_aggregates(node: exp.Expression | None) -> bool:
         ):
             return True
     return False
+
+
+def _has_desc_sort(select: exp.Select) -> bool:
+    """最外层 ORDER BY 里是否有降序项（Top N 的「取最大 N 个」依赖它）。"""
+    order = select.args.get("order")
+    if order is None:
+        return False
+    return any(bool(item.args.get("desc")) for item in order.expressions)
+
+
+def _limit_count(limit: exp.Expression | None) -> int | None:
+    """取 LIMIT 的常量值；非数字或非字面量一律当不可确定，不当成匹配。"""
+    if not isinstance(limit, exp.Limit):
+        return None
+    node = limit.expression
+    if not isinstance(node, exp.Literal) or not node.is_number:
+        return None
+    try:
+        return int(node.this)
+    except (TypeError, ValueError):
+        return None
 
 
 def _has_rank_window(statement: exp.Expression) -> bool:

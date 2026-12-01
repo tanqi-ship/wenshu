@@ -23,6 +23,7 @@ from app.engine.validation.problems import Problem, ValidationResult
 from app.engine.validation.ratio import share_of_total_invalid
 from app.engine.validation.rules import (
     comparison_uses_subquery,
+    global_topn_not_truncated,
     join_not_allowed,
     monthly_topn_without_window,
     name_field_in_group_by,
@@ -77,6 +78,7 @@ def validate_sql(
     result.extend(name_field_in_group_by(statement, policy))
     result.extend(comparison_uses_subquery(statement, policy))
     result.extend(monthly_topn_without_window(statement, intent))
+    result.extend(global_topn_not_truncated(statement, intent))
     result.extend(table_count_exceeded(statement, intent, policy))
     result.extend(join_not_allowed(statement, intent, policy))
     result.extend(share_of_total_invalid(statement, intent, scope, policy))

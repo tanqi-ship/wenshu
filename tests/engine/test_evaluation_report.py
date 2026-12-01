@@ -4,11 +4,11 @@ import json
 from scripts.evaluate import _render_markdown, build_report
 
 
-def test_golden_report_suite_has_thirty_expected_passes():
+def test_golden_report_suite_all_pass():
     report = asyncio.run(build_report({"golden"}))
     suite = report["suites"][0]
     assert suite["name"] == "golden"
-    assert (suite["total"], suite["passed"], suite["failed"]) == (30, 30, 0)
+    assert (suite["total"], suite["passed"], suite["failed"]) == (31, 31, 0)
     assert report["coverage"] == {
         "total": 10,
         "covered": 8,
@@ -21,7 +21,7 @@ def test_full_report_is_replay_only_and_serializable():
     assert report["model_mode"] == "replay"
     assert report["real_model"] is False
     assert report["external_database"] is False
-    assert sum(suite["total"] for suite in report["suites"]) == 71
+    assert sum(suite["total"] for suite in report["suites"]) == 72
     assert json.loads(json.dumps(report, ensure_ascii=False))["suites"]
 
 

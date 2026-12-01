@@ -32,7 +32,8 @@
 **已实现（M2.4）**：显式报表来源、整月分区与逐分支权限检查、UNION ALL。
 **已实现（M2.5）**：单表月末单维度占比；上下文/权限先过滤、整体窗口后筛展示。
 **已实现（M2.6）**：严格机构登记与 eq/in 过滤，未规范 org 明确拒绝。
-**未实现**：同比 / 环比 / 比率、全局 Top N、多跳关联、
+**已实现（M5.5）**：单时点全局 Top N —— 同层按指标降序、编号列打破并列，再 LIMIT 截断。
+**未实现**：同比 / 环比 / 比率、多时点全局 Top N、多跳关联、
 维度白名单类型检查。
 """
 
@@ -56,7 +57,13 @@ from app.engine.compiler.reports import compile_report
 from app.engine.compiler.share import compile_share
 from app.engine.compiler.sources import SourcePlan, dimension_level, resolve_sources
 from app.engine.compiler.time import build_point_condition, build_time_condition, month_end_range
-from app.engine.compiler.topn import resolve_monthly_topn, wrap_monthly_topn
+from app.engine.compiler.topn import (
+    apply_global_topn,
+    resolve_global_topn,
+    resolve_monthly_topn,
+    resolve_topn_shape,
+    wrap_monthly_topn,
+)
 from app.engine.scope import Scope
 from app.engine.semantic.catalog import SemanticCatalog
 from app.engine.semantic.models import Intent, MetricDef
@@ -99,10 +106,15 @@ def compile_intent(
     sources = resolve_sources(intent, metric, catalog, scope=scope, alias=alias)
     table = sources.primary
 
-    # ② check —— 每月序列与多时点对比是两种形状，先校验再造节点。
-    #    Top N 的时点用于逐月分组；只有对比时点才用于分段聚合。
-    monthly_points = resolve_monthly_topn(intent)
-    points = resolve_comparison_points(intent) if monthly_points is None else ()
+    # ② check —— Top N 有两种形状，先定归属再造节点：
+    #    每月序列逐月分区排名，单时点全局排序截断；两者都是 Top N，但不能互相代替。
+    #    Top N 的时点用于分组或单点筛选；只有对比时点才用于分段聚合。
+    topn_shape = resolve_topn_shape(intent)
+    monthly_points = resolve_monthly_topn(intent) if topn_shape == "monthly" else None
+    global_point = resolve_global_topn(intent) if topn_shape == "global" else None
+    points = (
+        () if monthly_points is not None or global_point is not None else resolve_comparison_points(intent)
+    )
 
     # ③ build —— 造节点
     if monthly_points is not None:
@@ -180,6 +192,13 @@ def compile_intent(
             snapshot_column=policy.snapshot_column,
             group_columns=group_columns[1:],
             metric_alias=metric.code,
+            limit=intent.top_n,
+        )
+    elif global_point is not None:
+        select = apply_global_topn(
+            select,
+            metric_alias=metric.code,
+            group_columns=group_columns,
             limit=intent.top_n,
         )
 

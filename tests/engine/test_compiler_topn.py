@@ -1,4 +1,4 @@
-"""M2.2：每月 Top N 的结构、实际结果和拒绝边界。"""
+"""M2.2 / M5.5：Top N 两种形状的结构、实际结果和拒绝边界。"""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import pytest
 from sqlglot import exp
 
 from app.engine.compiler import CompileError, compile_intent, compile_sql
+from app.engine.compiler.topn import resolve_global_topn, resolve_topn_shape
 from app.engine.scope import RowPolicy, Scope
 from app.engine.semantic.bank_mini import TABLE, semantic_catalog, validation_catalog
 from app.engine.semantic.catalog import SemanticCatalog
@@ -28,6 +29,12 @@ def monthly_intent(**changes: object) -> Intent:
         ),
         **changes,
     )
+
+
+def global_intent(**changes: object) -> Intent:
+    """单时点全局 Top N：与每月版唯一的区别是没有 top_n_grain（显式传入可覆盖）。"""
+    base = monthly_intent(time_range=TimeRange(grain="month_end", points=(date(2026, 4, 30),)))
+    return replace(base, **{"top_n_grain": None, **changes})
 
 
 def test_monthly_topn_has_separate_aggregation_ranking_and_filter() -> None:
@@ -189,7 +196,6 @@ def test_custom_snapshot_column_and_table_alias() -> None:
         ({"top_n": 1.5}, "TOPN_INVALID_N"),
         ({"top_n": "2"}, "TOPN_INVALID_N"),
         ({"top_n": None}, "TOPN_INVALID_N"),
-        ({"top_n_grain": None}, "TOPN_UNSUPPORTED"),
         ({"top_n_grain": "year"}, "TOPN_UNSUPPORTED"),
         ({"comparison": "delta"}, "TOPN_UNSUPPORTED"),
         ({"source_mode": "report"}, "REPORT_SHAPE_UNSUPPORTED"),
@@ -265,3 +271,203 @@ def test_null_ratio_ranks_after_defined_values(snapshots) -> None:
         ("2026-01-31", "B003", 0),
         ("2026-01-31", "B001", None),
     ]
+
+
+# ---------------------------------------------------------------------------
+# M5.5：单时点全局 Top N。没有快照列，也没有窗口函数。
+# ---------------------------------------------------------------------------
+
+
+def execute_global(connection, intent: Intent, *, scope: Scope | None = None):
+    sql = compile_sql(intent, semantic_catalog(), scope=scope)
+    return [(row[0], row[-1]) for row in connection.execute(sql).fetchall()]
+
+
+def test_global_topn_orders_and_truncates_without_window_or_nesting() -> None:
+    statement = compile_intent(global_intent(top_n=3), semantic_catalog())
+    assert len(list(statement.find_all(exp.Select))) == 1
+    assert statement.find(exp.Window) is None
+    assert [p.alias_or_name for p in statement.expressions] == ["org_no", "org_nm", "loan_balance"]
+    assert [c.name for c in statement.args["group"].expressions] == ["org_no"]
+    assert isinstance(statement.expressions[1].this, exp.Max)
+    # 排序列：指标用本层输出别名且不限定到表（限定后会被 L4 判成未知列），
+    # 并列打破列用带表前缀的分组编号。
+    ordered = statement.args["order"].expressions
+    assert [(item.this.sql(), item.this.table, bool(item.args.get("desc"))) for item in ordered] == [
+        ("loan_balance", "", True),
+        ("t1.org_no", "t1", False),
+    ]
+    assert statement.args["limit"].expression.this == "3"
+
+
+def test_global_topn_sql_passes_independent_validation() -> None:
+    intent = global_intent(top_n=3)
+    result = validate_sql(
+        compile_sql(intent, semantic_catalog()),
+        catalog=validation_catalog(),
+        intent=intent,
+        dialect="sqlite",
+    )
+    assert result.ok, result.codes
+
+
+def test_shape_dispatches_on_grain_only() -> None:
+    assert resolve_topn_shape(monthly_intent()) == "monthly"
+    assert resolve_topn_shape(global_intent()) == "global"
+    assert resolve_topn_shape(replace(global_intent(), top_n=None, top_n_grain=None)) == "none"
+    with pytest.raises(CompileError) as error:
+        resolve_topn_shape(replace(monthly_intent(), top_n=None))
+    assert (error.value.stage, error.value.code) == ("intent", "TOPN_INVALID_N")
+    with pytest.raises(CompileError) as error:
+        resolve_topn_shape(global_intent(top_n_grain="week"))
+    assert (error.value.stage, error.value.code) == ("intent", "TOPN_UNSUPPORTED")
+
+
+def test_global_topn_ranks_by_metric_and_breaks_ties_by_code(snapshots) -> None:
+    assert execute_global(snapshots, global_intent(top_n=2)) == [("B003", 50), ("B001", 30)]
+    # 一月 B001 与 B002 同为 100：并列按编号升序，所以取 1 个时只留 B001。
+    jan = TimeRange(grain="month_end", points=(date(2026, 1, 31),))
+    assert execute_global(snapshots, global_intent(top_n=1, time_range=jan)) == [("B001", 100)]
+    assert execute_global(snapshots, global_intent(top_n=2, time_range=jan)) == [
+        ("B001", 100),
+        ("B002", 100),
+    ]
+
+
+def test_global_topn_keeps_mid_month_snapshots_out(snapshots) -> None:
+    """2026-02-15 那笔 100000 不是月末快照，不能被卷进 2 月末的排名。"""
+    feb = TimeRange(grain="month_end", points=(date(2026, 2, 28),))
+    assert execute_global(snapshots, global_intent(top_n=2, time_range=feb)) == [
+        ("B002", 120),
+        ("B003", 80),
+    ]
+
+
+def test_global_topn_applies_scope_before_ranking(snapshots) -> None:
+    scope = Scope.of(
+        [TABLE],
+        row_policies=(RowPolicy(table=TABLE, column="org_no", values=("B002",), operator="eq"),),
+    )
+    # 全行前 2 是 B003/B001；可见范围只到 B002 时必须只返回 B002，不足 N 个也不拿无权行来补。
+    assert execute_global(snapshots, global_intent(top_n=2), scope=scope) == [("B002", 20)]
+    closed = Scope.of([TABLE], row_policies=(RowPolicy(table=TABLE, column="org_no"),))
+    assert execute_global(snapshots, global_intent(top_n=2), scope=closed) == []
+
+
+def test_global_topn_business_filter_stays_inside_aggregation(snapshots) -> None:
+    intent = global_intent(top_n=3, filters=(Filter(dimension="机构", value="渝北支行"),))
+    statement = compile_intent(intent, semantic_catalog())
+    assert statement.args.get("having") is None
+    assert "B001" in statement.args["where"].sql()
+    assert execute_global(snapshots, intent) == [("B001", 30)]
+
+
+def test_global_topn_ranks_products_for_conditional_metric(snapshots) -> None:
+    intent = global_intent(metric="不良贷款余额", dimensions=("产品",), top_n=1)
+    # 4 月末：LP01 只有 B003 那一笔五级分类 30 的 50；LP03 是 20。
+    assert execute_global(snapshots, intent) == [("LP01", 50)]
+
+
+def test_global_topn_beyond_population_and_null_metric(snapshots) -> None:
+    assert len(execute_global(snapshots, global_intent(top_n=10))) == 3
+    # B001 改 0 后分母为 0，不良率变成 NULL；NULL 排在有效值之后。
+    snapshots.execute(f"UPDATE {TABLE} SET current_balnc_cny = 0 WHERE org_no = 'B001'")
+    assert execute_global(snapshots, global_intent(metric="不良贷款率", top_n=3)) == [
+        ("B002", 1),
+        ("B003", 1),
+        ("B001", None),
+    ]
+
+
+def test_global_topn_keeps_custom_snapshot_column_and_alias() -> None:
+    statement = compile_intent(
+        global_intent(top_n=2),
+        semantic_catalog(),
+        alias="loans",
+        policy=ValidationPolicy(snapshot_column="snapshot_dt"),
+    )
+    assert statement.args["where"].this.sql().startswith("loans.snapshot_dt = ")
+    assert [item.this.sql() for item in statement.args["order"].expressions] == [
+        "loan_balance",
+        "loans.org_no",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("changes", "code"),
+    [
+        ({"top_n": 0}, "TOPN_INVALID_N"),
+        ({"top_n": -1}, "TOPN_INVALID_N"),
+        ({"top_n": True}, "TOPN_INVALID_N"),
+        ({"top_n": 1.5}, "TOPN_INVALID_N"),
+        ({"top_n": "2"}, "TOPN_INVALID_N"),
+        ({"comparison": "delta"}, "TOPN_UNSUPPORTED"),
+        ({"source_mode": "report"}, "REPORT_SHAPE_UNSUPPORTED"),
+        ({"dimensions": ()}, "TOPN_DIMENSION_REQUIRED"),
+        ({"time_range": None}, "TIME_UNRESOLVED"),
+        ({"time_range": TimeRange(grain="month_end")}, "TIME_UNRESOLVED"),
+        (
+            {"time_range": TimeRange(grain="month_end", points=(date(2026, 4, 30),), start=date(2026, 1, 1))},
+            "TOPN_TIME_UNSUPPORTED",
+        ),
+        ({"time_range": TimeRange(grain="month", points=(date(2026, 4, 30),))}, "TOPN_TIME_UNSUPPORTED"),
+        (
+            {"time_range": TimeRange(grain="range", start=date(2026, 1, 1), end=date(2026, 4, 30))},
+            "TOPN_TIME_UNSUPPORTED",
+        ),
+        (
+            {"time_range": TimeRange(grain="month_end", points=(date(2026, 3, 31), date(2026, 4, 30)))},
+            "TOPN_TIME_UNSUPPORTED",
+        ),
+    ],
+)
+def test_global_topn_rejects_ambiguous_or_unsupported_shapes(changes, code: str) -> None:
+    with pytest.raises(CompileError) as error:
+        compile_intent(global_intent(**changes), semantic_catalog())
+    assert (error.value.stage, error.value.code) == ("intent", code)
+
+
+def test_global_topn_rejects_report_source_when_checked_directly() -> None:
+    # compile_intent 会先分发到报表分支；这一条直接测 resolve_global_topn 自己的守卫。
+    with pytest.raises(CompileError) as error:
+        resolve_global_topn(global_intent(source_mode="union"))
+    assert (error.value.stage, error.value.code) == ("intent", "TOPN_UNSUPPORTED")
+
+
+@pytest.mark.parametrize(
+    ("suffix", "code"),
+    [
+        ("", "TOPN_MISSING_LIMIT"),
+        (" LIMIT 3", "TOPN_MISSING_ORDER"),
+        (" ORDER BY t1.org_no ASC LIMIT 3", "TOPN_MISSING_ORDER"),
+        (" ORDER BY loan_balance DESC LIMIT 9", "TOPN_MISSING_LIMIT"),
+    ],
+)
+def test_validation_rejects_topn_sql_that_is_not_really_truncated(suffix, code: str) -> None:
+    aggregate = (
+        "SELECT t1.org_no AS org_no, MAX(t1.org_nm) AS org_nm, "
+        "SUM(t1.current_balnc_cny) AS loan_balance "
+        "FROM qa_loan_acc_detail AS t1 "
+        "WHERE t1.etl_dt = '2026-04-30' GROUP BY t1.org_no"
+    )
+    result = validate_sql(
+        aggregate + suffix,
+        catalog=validation_catalog(),
+        intent=global_intent(top_n=3),
+        dialect="sqlite",
+    )
+    assert code in result.codes, (suffix, result.codes)
+
+
+def test_validation_leaves_plain_and_monthly_queries_alone() -> None:
+    plain = replace(global_intent(top_n=3), top_n=None)
+    aggregate_sql = compile_sql(plain, semantic_catalog())
+    assert "LIMIT" not in aggregate_sql.upper()
+    assert validate_sql(aggregate_sql, catalog=validation_catalog(), intent=plain, dialect="sqlite").ok
+    monthly = monthly_intent()
+    assert validate_sql(
+        compile_sql(monthly, semantic_catalog()),
+        catalog=validation_catalog(),
+        intent=monthly,
+        dialect="sqlite",
+    ).ok

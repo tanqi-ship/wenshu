@@ -98,6 +98,11 @@ class Intent:
     def needs_monthly_topn(self) -> bool:
         return self.top_n is not None and (self.top_n_grain or "") == "month"
 
+    @property
+    def needs_global_topn(self) -> bool:
+        """没有排名粒度即全局排名：整个统计时点取前 N，与「每月各取前 N」互斥。"""
+        return self.top_n is not None and self.top_n_grain is None
+
 
 # ---------------------------------------------------------------------------
 # 从配置（YAML / JSON）构造 Intent —— 黄金集与评测集用

@@ -141,7 +141,8 @@ assert result.problems == []
 业务与权限过滤在聚合、排名前生效。多维度时按维度组合排名，指标 NULL 排在有效值后。
 
 **显式边界**：N 必须为正整数、必须指定排名维度与已解析时间；
-全局 Top N、与 comparison 或 report/union 分支混用均拒绝。配置加载不再把小数或布尔 N 静默转成整数。
+与 comparison 或 report/union 分支混用均拒绝。当时把单时点全局 Top N 一并拒绝，
+M5.5 才作为独立形状补上（ADR-0024）；配置加载不再把小数或布尔 N 静默转成整数。
 `TOPN_INVALID_N / TOPN_UNSUPPORTED / TOPN_DIMENSION_REQUIRED / TOPN_TIME_UNSUPPORTED` 属于 `intent`；
 输出列冲突报 `type_check/TOPN_OUTPUT_COLLISION`，时间缺失沿用 `TIME_UNRESOLVED`。
 
@@ -365,7 +366,10 @@ demo_ask 与 trace_compile 可运行。独立样本 B001=100，代码前缀误�
 - ✅ 同句年份继承（2026-12-01，ADR-0021）：确定性后处理，提示词未改；单测 + `eval/blind/year_inheritance_v1.yaml` 10 条独立用例。真实模型复测仍待人工执行。
 - ✅ 指标别名（2026-12-01，ADR-0022）：“贷款”→“贷款余额”、“不良率”→“不良贷款率”在语义层精确登记；编译等价测试 + `eval/blind/metric_alias_v1.yaml` 5 条独立用例。
 - ✅ 带后缀的未知维度（2026-12-01，ADR-0023）：“按 X 分类”的 X 由确定性层交还 dimensions；“按 X 口径”保持澄清；`eval/blind/unknown_dimension_v1.yaml` 6 条独立用例。
-- 单时点全局 Top N 单独交付黄金 SQL、结果测试和权限负例。报表仍遵循 ADR-0010 的固定粒度契约。
+- ✅ 单时点全局 Top N（2026-12-01，ADR-0024）：`top_n_grain` 为空即全局形状，同层排序截断（无窗口/无子查询）；
+  只接受单一月末或日时点，权限与业务过滤在排名前生效。交付 `eval/golden/G-031.sql`（含行级权限）、
+  结果测试、权限负例和 L4 新增的 `TOPN_MISSING_LIMIT / TOPN_MISSING_ORDER`；提示词与 cassette 未改。
+- 报表仍遵循 ADR-0010 的固定粒度契约；报表请求不带 `产品` 维度的 `REPORT_GRAIN_MISMATCH` 尚未处理。
 
 **验收**：既有黄金与离线回归无退化。真实模型验证区分既有可比子集和新增用例，已用于迭代的盲测题转为回归参考。
 

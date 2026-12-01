@@ -102,15 +102,18 @@ async def test_comparison_slots_complete_still_compiler_rejects(comparison):
 
 
 async def test_global_topn_not_converted_to_monthly():
+    """准备层不替模型补排名粒度；编译器按全局形状出数，不会悄悄换成每月。"""
     case = EXTRACTION_CASES["EX-019"]
     result = await prepare_question(
         case["question"], semantic_catalog(), llm=ReplayLLM(case["cassette"], inner=None, strict=True)
     )
     assert result.status == "slots_complete"
-    assert result.extraction.intent.top_n_grain is None
-    with pytest.raises(CompileError) as exc:
-        compile_sql(result.extraction.intent, semantic_catalog())
-    assert exc.value.code == "TOPN_UNSUPPORTED"
+    intent = result.extraction.intent
+    assert intent.top_n_grain is None
+    assert intent.needs_global_topn
+    sql = compile_sql(intent, semantic_catalog())
+    assert "ROW_NUMBER" not in sql.upper()
+    assert "LIMIT 2" in sql
 
 
 @pytest.mark.parametrize("case_id", ["EX-001", "EX-002"])

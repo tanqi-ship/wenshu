@@ -196,7 +196,7 @@ cases:
   - id: EX-019
     extraction_case: EX-019
     provenance: handwritten_fixture
-    why_hard: 全局TopN只表示槽位齐全，不增加编译能力
+    why_hard: 全局TopN不由准备层补粒度，槽位齐全也不等于已经出数
     expected_status: slots_complete
     expected_has_extraction: true
     expected_missing_slots: []

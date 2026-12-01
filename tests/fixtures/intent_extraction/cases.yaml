@@ -167,6 +167,7 @@ cases:
       time: {grain: month_end, points: ['2026-04-30']}
       dimensions: [机构]
       top_n: 2
+    compile: true
   - id: EX-020
     question: 2026年4月末不良贷款率
     cassette: tests/cassettes/intent_extraction/EX-020.json

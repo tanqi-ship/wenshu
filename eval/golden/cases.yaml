@@ -693,3 +693,29 @@
   why_hard: |
     不良率同时需要分类列和余额列；显式列权限缺少余额列时必须拒绝，不能执行不完整分子或分母。
     这是 L3 权限边界，不应被 L4 的 SQL 校验或 L5 的数据库错误替代。
+
+- id: G-031
+  shape: month_end_global_topn
+  intent:
+    metric: 贷款余额
+    time:
+      grain: month_end
+      points: ["2026-04-30"]
+    dimensions: [产品]
+    top_n: 2
+  scope:
+    tables: [qa_loan_acc_detail]
+    row_policies:
+      - table: qa_loan_acc_detail
+        column: org_no
+        operator: in
+        values: ["B001", "B002"]
+  golden: G-031.sql
+  covers: [R-TOPN-001, C-12, R-NAME-001]
+  why_hard: |
+    只有一个统计时点，所以“前 2”就是排序后截断；写成每月版的窗口分区会多出排名列、
+    把单时点当成多组，而两种写法都能跑出 2 行。这条是全局形状在仓库里唯一的端到端对照。
+    ① 行权限必须在排名之前生效：先缩小可见主体再聚合截断。取全行前 2 再丢弃无权行，
+       会少于 2 行甚至 0 行，而留下的每一行数字都看着正常。
+    ② ORDER BY 的指标列写本层输出别名、不带表前缀；写成 t1.loan_balance 会被 L4 判成未知列。
+    ③ 并列由产品编号升序打破，名称只做 MAX 不进 GROUP BY（R-NAME-001）。

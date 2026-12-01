@@ -178,7 +178,7 @@ filters      : Filter(dimension, value, operator)   ← 业务原值或存储码
 comparison   : delta | yoy | mom | rate
 share        : ShareSpec(dimension) | None  # 同一指标按一个业务维度占上下文整体的比例
 top_n        : int | None
-top_n_grain  : "month" 表示"每月 Top N"
+top_n_grain  : "month" 表示"每月 Top N"；空表示单时点全局 Top N
 source_mode  : plain | report | union
 ```
 
@@ -228,7 +228,7 @@ status、原 ExtractionResult 或 None、missing_slots 元组、Clarification �
 - 非目标错误（包括未来未知 ExtractionError）和模型/ReplayMiss 原对象透传，不增加修复或追问生成调用。
 
 slots_complete 分支可由调用方继续尝试 L3/L4；needs_clarification 不编译。
-未知指标/维度/机构、yoy/mom/rate、全局 Top N 和空 Scope 在独立集成测试中仍由原编译器拒绝。
+未知指标/维度/机构、yoy/mom/rate 和空 Scope 在独立集成测试中仍由原编译器拒绝；单时点全局 Top N 已于 M5.5 支持（ADR-0024）。
 准备层不接收 Scope、不写回 org/日期/过滤/来源/对比/排名/占比默认值，不导入编译、校验、coverage、factory 或执行模块。
 旧槽位/预算接口只保留兼容，旧“按最可能口径处理”文案不是新路径的回退授权。
 
@@ -336,7 +336,10 @@ compile_intent(intent, semantic, scope) -> exp.Query
 > 这里只负责造节点。单时点输出 1 列；双时点 `delta` 输出 `cur_balance` / `base_balance` /
 > `delta` 三列，时点条件注入到聚合**参数内部**（见 ADR-0007）。
 
-### 每月 Top N 的装配分支（M2.2）
+### Top N 的两种形状（M2.2 每月 / M5.5 全局）
+
+`compiler/topn.py::resolve_topn_shape` 先看形状归属，再进 `resolve_monthly_topn` 或 `resolve_global_topn` 做各自的校验。
+归属只看 `top_n_grain`，不从时间粒度或维度倒推。
 
 `compiler/topn.py` 在 check 阶段校验 N、排名维度、时间与形状组合，
 将闭区间展开为具体月末列表；显式 points 必须全部是月末且不能与区间混用。
@@ -356,6 +359,14 @@ compile_intent(intent, semantic, scope) -> exp.Query
 多个维度表示对维度组合排名；目前仅支持 plain 分支，每月 Top N 不能与 comparison 混用。
 输出列重名或占用内部排名列 `rn` 时显式报错。
 具体取舍见 ADR-0008，手写黄金 SQL 见 `eval/golden/G-010.sql`。
+
+**单时点全局 Top N**（M5.5，ADR-0024）走另一条装配：复用普通单时点查询的投影与分组，
+只在同一层追加 `ORDER BY <指标输出别名> DESC, <主体编号> ASC` 和 `LIMIT N`，
+不引入窗口函数也不引入子查询。时点必须是**一个**明确的月末或日；
+区间、逐月和多个时点均 `TOPN_TIME_UNSUPPORTED`，避免把多个快照日的存量余额求成一个数。
+指标别名不带表前缀（带前缀会被 L4 名字目录判成未知列），并列由主体编号升序打破。
+L4 侧 `global_topn_not_truncated` 独立重判截断是否真正生效：数量不符报 `TOPN_MISSING_LIMIT`，
+有 LIMIT 但没有降序报 `TOPN_MISSING_ORDER`。黄金 SQL 见 `eval/golden/G-031.sql`（含行级权限）。
 
 ### 受限双表关联（M2.3）
 
