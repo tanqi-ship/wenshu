@@ -1,0 +1,81 @@
+# 年份继承契约回归用例 v1（M5.5，2026-12-01）。
+#
+# 规则：
+#   - 覆盖"无年份月份在同句且年份无歧义时继承明确年份，歧义时澄清"的新契约。
+#   - 题面与预期在运行前写死，不参与提示词迭代；v7 提示词未改。
+#   - compile: true 的预期 Intent 在运行前用编译器 + L4 离线核对过。
+#   - 与盲测集结构相同（无 cassette），供 `evaluate_real --extraction-cases` 使用；
+#     不进 tests/fixtures，不进 CI。
+
+cases:
+  # ---- 正例：无年份月末继承同句唯一明确年份 ----
+  - id: YI-001
+    question: 2026年4月末贷款余额比3月末多了多少
+    why_hard: BL-012 形态；基准“3月末”无年份，继承 2026，按“比”定基准在后
+    expected:
+      metric: 贷款余额
+      time: {grain: month_end, points: ['2026-04-30', '2026-03-31']}
+      comparison: delta
+    compile: true
+  - id: YI-002
+    question: 贷款余额从2026年1月末到3月末增长了多少
+    why_hard: “到”之后的区间终点是当前时点，继承点排在最前
+    expected:
+      metric: 贷款余额
+      time: {grain: month_end, points: ['2026-03-31', '2026-01-31']}
+      comparison: delta
+    compile: true
+  - id: YI-003
+    question: 贷款余额从3月末到2026年4月末增长了多少
+    why_hard: “从”之后的起点是基准时点，继承点追加在末尾
+    expected:
+      metric: 贷款余额
+      time: {grain: month_end, points: ['2026-04-30', '2026-03-31']}
+      comparison: delta
+    compile: true
+  - id: YI-004
+    question: 2026年4月末和3月末贷款余额的差额
+    why_hard: “和”之后的第二个时点是基准，追加在末尾
+    expected:
+      metric: 贷款余额
+      time: {grain: month_end, points: ['2026-04-30', '2026-03-31']}
+      comparison: delta
+    compile: true
+  - id: YI-005
+    question: 3月末和2026年4月末贷款余额的差额
+    why_hard: 先提及的时点是当前，继承点排在最前
+    expected:
+      metric: 贷款余额
+      time: {grain: month_end, points: ['2026-03-31', '2026-04-30']}
+      comparison: delta
+    compile: true
+  - id: YI-006
+    question: 2026年4月末贷款余额比3月底多了多少
+    why_hard: “月底”与“月末”同义，同样继承
+    expected:
+      metric: 贷款余额
+      time: {grain: month_end, points: ['2026-04-30', '2026-03-31']}
+      comparison: delta
+    compile: true
+
+  # ---- 反例：不在契约范围内，保持澄清 ----
+  - id: YI-007
+    question: 2025年12月末到2026年4月末，比3月末多了多少
+    why_hard: 同句两个明确年份，继承年份有歧义
+    expected_error: EXTRACTION_UNRESOLVED
+    expected_fragments: ['3月末']
+  - id: YI-008
+    question: 4月末贷款余额
+    why_hard: 同句没有明确年份，不补系统时钟
+    expected_error: EXTRACTION_UNRESOLVED
+    expected_fragments: ['4月末']
+  - id: YI-009
+    question: 去年4月末贷款余额
+    why_hard: “去年”是相对时间，不是明确年份
+    expected_error: EXTRACTION_UNRESOLVED
+    expected_fragments: ['去年4月末']
+  - id: YI-010
+    question: 2026年4月末和3月的贷款余额
+    why_hard: 不带“末”的月份不在继承范围，仍按原契约澄清
+    expected_error: EXTRACTION_UNRESOLVED
+    expected_fragments: ['3月']
