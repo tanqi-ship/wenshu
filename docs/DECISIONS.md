@@ -1063,6 +1063,38 @@ BL-015/BL-016 和 EX-019 的抽取早就正确：模型输出 `top_n` 且不填 
 
 ---
 
+## ADR-0025：目录库以不可变 revision 为写入单位，不用级联删除
+
+**状态**：已接受并实现（2026-12-01，M6 批次 1；细化 ADR-0020，不改变其结论）。对应代码：`app/engine/semantic/repository.py`、`scripts/build_catalog_db.py`。
+
+### 决策
+
+**1. 发布幂等，但只允许同内容重跑。**同一 revision + 同一内容重复 `publish` 是 no-op 并返回原哈希；同 revision + 不同内容拒绝 `REVISION_IMMUTABLE`。
+不选“一律拒绝”：建库脚本必须能安全重跑（AGENTS.md 要求数据库改动覆盖重复执行）；不选“覆盖”：那会摧毁发布与回滚的唯一前提。
+
+**2. 外键不用 `ON DELETE CASCADE`。**被引用的指标/维度删不掉，才能从存储层杜绝“半份 revision”。
+级联删除会让“删一个维度”静默带走它的码值与报表维度绑定，留下一份能加载、能编译、但口径不对的目录——这恰好是 ADR-0020 要靠不可变防住的事故类型。清理整份版本按子表到父表顺序显式删；回滚本身不删数据，只是切换读哪个 revision。
+
+**3. 两种内容哈希分开。**`repository.catalog_content_hash()` 覆盖全部语义资产**含遍历顺序**（同义词顺序变则哈希变），用于发布/回滚/审计的完整性核对；`clarify/session/service.py::_digest()` 基于 `business_context`，已排序且受 prompt 长度上限约束，用于会话重启判定。两者不互相替代。
+
+**4. 读取不因为“曾写进去过”而免检。**`load()` 走 `SemanticCatalog.build()`，报表引用、严格维度码值等目录自身校验再跑一次；此外比对内容哈希，不匹配报 `CONTENT_MISMATCH`。库被绕过发布流程直接改过时，会报错而不是静默返回错目录。
+
+**5. 空目录不可发布。**`SemanticCatalog` 没有指标也没有维度时拒绝 `REVISION_EMPTY`；拿它问数只会得 `UNKNOWN_METRIC`，而从记录里查不出“这个版本为什么什么都查不出来”。
+
+### 当前边界（批次 1 刻意不做）
+
+- 只有 `publish` / `load` / `revisions` / `describe`；草稿、校验运行、发布与回滚记录属于批次 4。
+- 写入源仍只有 `bank_mini`；L1–L5 仍从 `bank_mini` 直接取目录，接线到 `QueryService` 与会话属于批次 5。
+- 物理目录（表/列/键/关系证据）属于批次 3；校验用的名字目录仍是独立一份。
+- `schema_version` 不匹配时报 `SCHEMA_VERSION_UNSUPPORTED` 而不是猜测升级；真正的结构迁移脚本在表形状变动时补。
+- 依赖清单本轮不动：`psycopg` 被 `scripts/seed_fixture.py` 真实使用，`oracledb` 对应 CI 的 nightly marker，`fastapi`/`pydantic` 是 M7a 预留。
+
+### 翻案条件
+
+若离线回归需要同时加载多个版本的目录比对结果，再把 `load()` 扩展为可返回带版本元信息的结构；若单 SQLite 文件无法满足并发，按 ADR-0020 换 PostgreSQL 实现而不改 `SemanticCatalog` 契约。
+
+---
+
 ## 待决事项（尚未形成 ADR）
 
 | 议题 | 卡在哪 |

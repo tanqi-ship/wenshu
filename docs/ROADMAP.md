@@ -383,6 +383,22 @@ demo_ask 与 trace_compile 可运行。独立样本 B001=100，代码前缀误�
 4. 在单一演示业务库上建立物理目录。登记指标公式、来源、单位、粒度和可加总性，维度和口径，精确别名和码值，单跳关系和报表粒度。
 5. 实现草稿、确定性语义校验、发布和回滚。校验检查来源绑定、同名歧义、关系方向、基数、JOIN 扩行风险和影响范围。
 
+### 实施批次与检查点（2026-12-01 确认）
+
+原则：批次 1–3 是**搬迁**，唯一判据是与现有硬编码目录等价；批次 4–5 才是**治理**。
+先搬迁后治理，因为等价性红了容易归因，而状态机的错很难。
+
+| 批 | 内容 | 检查点（红了就是做错了） | 状态 |
+|---|---|---|---|
+| 1 | `catalog.sqlite` 语义资产表 + `SqliteSemanticRepository.publish/load` | 建库幂等可重跑；`load(revision)` 与 `bank_mini.semantic_catalog()` 整份相等**且逐命名空间比顺序**；同一 Intent 编译出同一 SQL；写入中途失败不留半份 revision；篡改行被内容哈希抓住 | ✅ 2026-12-01，ADR-0025 |
+| 2 | 严格 YAML import/export | DB→YAML→DB 往返后目录仍等价；未知键/坏类型拒绝（沿用 `_reject_unknown_keys` 纪律） | ⏳ |
+| 3 | 物理目录（data_source / table / column / key / relation_evidence），校验 `Catalog` 由它构建 | 现有全部 L4 测试无退化；`catalog_from_db` 与 `validation_catalog()` 等价；两份目录保持逻辑分离 | ⏳ |
+| 4 | 草稿 + 确定性语义校验 + 发布/回滚状态机 | 无效草稿发布失败**且当前版本不变**；回滚后同业务库同 Scope 复现旧结果；指定 revision 可重建同一 catalog | ⏳ |
+| 5 | `catalog_revision` 接线到 `QueryService`，`app.sqlite` 的 query_run / audit_event | 会话重启可恢复；查询绑定版本；版本或内容摘要变化仍触发 `restart_required`（既有测试保持）；`bank_mini` 改为薄封装且 33 个调用点签名不变 | ⏳ |
+
+关键约束：编译器与校验器不直接查持久化表，只读内存中的不可变 `SemanticCatalog`（ADR-0020 第 6 条）——
+所以 M6 换的是**来源**，L1–L5 一行不用改（已验证：`app/` 内部零依赖 `bank_mini`）。
+
 **验收**：等价迁移保持既有黄金与离线用例通过。新增一项指标或关系可用本地配置完成发布并在路由 A 出数。无效草稿发布失败且保持原版本。回滚后能在同一业务库和 Scope 下复现旧查询结果。指定 `catalog_revision` 可重建相同 `SemanticCatalog`。
 
 ---

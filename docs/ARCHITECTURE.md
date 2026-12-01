@@ -70,6 +70,13 @@ YAML 只承担语义模型的导入导出、fixture、离线回归、审查、�
 
 `SemanticRepository.load(revision)` 可以从 SQLite 或 PostgreSQL 读取指定版本，再构造内存中的 `SemanticCatalog`。编译器只接收这个快照，不在生成 SQL 的过程中查询目录库。
 
+**已落地（M6 批次 1，ADR-0025）**：`semantic/repository.py` 的 `SqliteSemanticRepository` 已实现这一步——
+按不可变 `revision` 整份写入与读回指标、维度（含 level 与码值）、关系和报表，
+与当时的硬编码目录逐字段含顺序等价，编译产物不变。
+两个实现细节：外键**不用** `ON DELETE CASCADE`（被引用的实体删不掉，才能从存储层杜绝半份 revision）；
+这里的内容哈希覆盖遍历顺序，与 `clarify/session` 里那个基于 `business_context` 的会话摘要哈希不是同一回事。
+物理目录表、YAML 双向、发布与回滚状态机尚未实现。
+
 ### 应用与审计库
 
 应用库保存会话、消息、待澄清 Intent、已确认槽位、工具调用、查询运行、答案摘要和审计事件。每次查询运行绑定 `catalog_revision`、路由、当次 `Scope` 摘要、SQL、L4 结果、执行耗时和行数。敏感的权限原文、模型密钥和不必要的完整结果不进入审计日志。
