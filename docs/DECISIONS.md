@@ -1127,6 +1127,45 @@ BL-015/BL-016 和 EX-019 的抽取早就正确：模型输出 `top_n` 且不填 
 
 ---
 
+## ADR-0027：物理目录不绑 revision，演示域与真实采集分开
+
+**状态**：已接受并实现（2026-12-01，M6 批次 3；不绑 revision 由用户确认）。对应代码：`app/engine/semantic/physical.py`、`scripts/build_physical_catalog.py`。
+
+### 决策
+
+**1. 物理目录不跟着语义 revision 快照。**它描述业务库当前的客观结构，语义 revision 描述对它的解释。
+回滚回到的是旧口径，不是旧物理世界：业务库删了列，旧语义应当报错，而不是靠一份过期快照假装还能出数。
+绑 revision 还会让物理表数量随版本数线性增长。
+
+**2. 演示域装载与真实采集是两件事。**调查发现一个既有事实：`validation_catalog()` 覆盖 6 张表，
+而实际执行的 minimal SQLite **只有 2 张**（没有 `dim_org`）。黄金集与离线评测只编译+校验、不执行，所以这个差异一直没暴露。
+因此“从真实库采集”与“与 `validation_catalog()` 等价”在 minimal 库上不可能同时满足。处理方式：
+演示域物理目录与语义层同源（6 表，保证等价、批次 4 的发布校验不会因缺表而卡住），`scan_sqlite` 另做并用 minimal 库验证。
+**本轮不改 fixture，也不改 ROADMAP 检查点。**
+
+**3. 键与关系证据本轮只存不校验。**`physical_key` / `relation_evidence` 没有消费方，它们服务于批次 4 的发布门禁
+（ADR-0019 要求发布前验证连接方向、基数和扩行风险）。`RelationDef.cardinality` 现在只是声明，`models.py` 自己写着“声明不代替实际数据的唯一约束”——这两张表就是将来兑现那句话的地方。
+`scan_uniqueness` 提供观测能力：只做 `COUNT(*)` 与 `COUNT(DISTINCT)` 聚合，不取业务数据行。
+
+**4. 整份替换，外键不用级联删除。**`save_tables` 在一个事务里清掉旧表/列/键再写新的；中途失败不能留下半份目录。
+键跟表同一个事务：键指向不存在的列比没有键更危险。被引用的表删不掉。
+
+**5. schema 为空时拒绝，不猜。**实现过程中曾写过 `next(iter(seen))[0]` 取默认 schema，而 `seen` 是 **set**：
+迭代顺序受 hash 随机化影响，同一份输入在不同进程里会落到不同 schema 上。已改为必填。
+同理，`load_catalog` 的默认 schema 来自数据源登记，而不是 `from_mapping` 的“第一个出现的 schema”。
+
+**6. 采集只读。**`mode=ro` URI 打开，库不存在就报 `SCAN_DB_UNAVAILABLE` 而不创建；排除 `sqlite_%` 内部表；
+表名拼接进 PRAGMA 时做双引号转义（PRAGMA 不能参数绑定）。
+
+### 边界与翻案条件
+
+- 两份目录仍逻辑分离：本轮只是让物理目录能产出与 `validation_catalog()` 等价的 `Catalog`，**还没接线到 `QueryService`**（批次 5）。
+- 演示域的列是语义层登记过的子集，不是完整 PG fixture 的全部列（后者多很多）。真实多源采集需要时再扩展 `data_source`。
+- `SCHEMA_VERSION` 与语义资产的版本独立演进；本轮五张表一次建全，键与证据的写入路径同批补齐，不留空转的表。
+- 回归参考：`tests/engine/test_physical_catalog.py`（40 项，含等价、L4 无退化、采集只读、唯一性观测、键与证据拒绝矩阵）。
+
+---
+
 ## 待决事项（尚未形成 ADR）
 
 | 议题 | 卡在哪 |

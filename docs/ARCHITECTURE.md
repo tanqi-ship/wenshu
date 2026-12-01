@@ -80,7 +80,15 @@ YAML 只承担语义模型的导入导出、fixture、离线回归、审查、�
 `scripts/catalog_yaml.py` 负责序列化与 CLI。一个工件装整份目录，顶层固定带 `schema_version` / `revision` / `source` / `note`；
 键集必须完全匹配（少字段不按默认值补）、顺序用列表表达、不写内容哈希。
 PyYAML 不进入 `app/`，因此运行时依赖未变。
-物理目录表、发布与回滚状态机尚未实现。
+
+**物理目录（批次 3，ADR-0027）**：`semantic/physical.py` 保存 `data_source`、`physical_table`、
+`physical_column`、`physical_key`、`relation_evidence`，**不绑 revision**：它描述业务库当前的客观结构，
+而语义 revision 描述对它的解释。`load_catalog(source_id)` 产出校验用的 `Catalog`，与 `validation_catalog()` 等价；
+`scan_sqlite` 从真实库只读采集表/列/主键，`scan_uniqueness` 只做聚合观测连接列是否唯一。
+键与关系证据本轮只存不校验，消费方是批次 4 的发布门禁（核对 `cardinality` 声明与扩行风险）。
+注意一个既有事实：minimal SQLite 只有 2 张表，而校验目录覆盖演示域 6 张；黄金集与离线评测只编译+校验、不执行，
+所以演示域装载与语义层同源，真实采集另用 minimal 库验证。
+发布与回滚状态机尚未实现。
 
 ### 应用与审计库
 
