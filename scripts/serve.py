@@ -28,7 +28,7 @@ from app.engine.audit import SqliteAuditStore
 from app.engine.chat import SqliteChatStore
 from app.engine.clarify.session import ClarificationService, SQLiteSessionStore
 from app.engine.execution import SQLiteExecutor
-from app.engine.principals import demo_principals
+from app.engine.principals import PrincipalRegistry, demo_principals
 from app.engine.query import QueryService
 from app.engine.semantic.bank_mini import TABLE
 from app.engine.semantic.governance import SemanticGovernance
@@ -92,6 +92,7 @@ def build_app(
     business_db: Path,
     cassettes: Sequence[Path] = DEFAULT_CASSETTES,
     max_rounds: int = 2,
+    principals: PrincipalRegistry | None = None,
 ) -> FastAPI:
     """装配一份可运行的应用。四个库分文件，业务库只读。"""
     if business_db in (session_db, app_db, catalog_db):
@@ -121,7 +122,7 @@ def build_app(
     app = create_app(
         service=service,
         chat=chat,
-        principals=demo_principals(TABLE),
+        principals=principals or demo_principals(TABLE),
         catalog_revision=catalogs.revision,
         governance=governance,
     )

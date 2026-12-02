@@ -39,6 +39,12 @@ uv run python -m scripts.demo_session start --case SS-001
 uv run python -m scripts.trace_compile
 ```
 
+完整离线演示会初始化临时演示库，在同一聊天线程运行编译器和 Agent，读取审计记录。发布新语义版本后，聊天和独立 MCP 客户端会返回同一新口径的结果。
+
+```powershell
+uv run python -m scripts.demo_full
+```
+
 本地 MCP 演示使用临时演示库，独立客户端会列出工具、查找语义、读取 B001 分行数据并验证权限拒绝。
 
 ```powershell
