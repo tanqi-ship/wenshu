@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from threading import Lock
 from typing import Annotated, Any
 
 from fastapi import FastAPI, Header, Request
@@ -23,6 +24,7 @@ from app.engine.principals import Principal, PrincipalError, PrincipalRegistry
 from app.engine.semantic.catalog_document import from_document, to_document
 from app.engine.semantic.diff import diff_documents
 from app.engine.semantic.governance import GovernanceError, SemanticGovernance
+from app.engine.semantic.repository import catalog_content_hash
 
 PrincipalHeader = Annotated[str, Header()]
 
@@ -39,6 +41,7 @@ class DraftRequest(BaseModel):
 class PublishRequest(BaseModel):
     revision: str
     note: str = ""
+    expected_content_hash: str | None = None
 
 
 class RollbackRequest(BaseModel):
@@ -49,14 +52,20 @@ class RollbackRequest(BaseModel):
 def _reload(app: FastAPI, governance: SemanticGovernance) -> str:
     """换用当前口径。只换 semantic：物理目录独立演进，不随 revision 快照（ADR-0027）。"""
     revision = governance.current_revision()
-    app.state.service = replace(app.state.service, semantic=governance.current_catalog())
-    app.state.revision = revision
+    if revision is None:
+        raise GovernanceError("NO_CURRENT_REVISION", "还没有当前发布版本。")
+    service, _ = app.state.active_query
+    # 问数请求一次取走服务和对应的版本号。
+    app.state.active_query = (replace(service, semantic=governance.repository.load(revision)), revision)
     return revision
 
 
 def register_governance_routes(
     app: FastAPI, *, governance: SemanticGovernance, principals: PrincipalRegistry
 ) -> None:
+    # 单进程内串行治理写入，避免保存、发布校验与运行时换版相互交错。
+    writes = Lock()
+
     def govern(x_principal: str) -> Principal:
         principal = principals.resolve(x_principal)
         if not principal.can_govern:
@@ -104,9 +113,12 @@ def register_governance_routes(
     @app.get("/api/revisions")
     def list_revisions(x_principal: PrincipalHeader = "") -> dict[str, Any]:
         govern(x_principal)
-        current = governance.current_revision()
+        with writes:
+            current = governance.current_revision()
+            published = {entry["revision"] for entry in governance.publications()}
+            revisions = governance.repository.revisions()
         items = []
-        for revision in governance.repository.revisions():
+        for revision in revisions:
             meta = governance.repository.describe(revision)
             items.append(
                 {
@@ -115,6 +127,7 @@ def register_governance_routes(
                     "source": meta["source"],
                     "note": meta["note"],
                     "is_current": revision == current,
+                    "was_published": revision in published,
                 }
             )
         return {"current": current, "revisions": items}
@@ -157,7 +170,8 @@ def register_governance_routes(
                 "DRAFT_INVALID", "文档里的 revision 必须等于 draft_id，避免两份标识不一致。"
             )
         parsed = from_document(payload.document)
-        digest = governance.save_draft(draft_id, parsed.catalog, note=parsed.note)
+        with writes:
+            digest = governance.save_draft(draft_id, parsed.catalog, note=parsed.note)
         return {"draft_id": draft_id, "content_hash": digest}
 
     @app.get("/api/drafts/{draft_id}")
@@ -168,12 +182,20 @@ def register_governance_routes(
     @app.post("/api/drafts/{draft_id}/validate")
     def validate_draft(draft_id: str, x_principal: PrincipalHeader = "") -> dict[str, Any]:
         govern(x_principal)
-        report = governance.validate_draft(draft_id)
+        with writes:
+            report = governance.validate_draft(draft_id)
         return _report_out(report)
 
     @app.post("/api/drafts/{draft_id}/publish")
     def publish_draft(draft_id: str, payload: PublishRequest, x_principal: PrincipalHeader = "") -> Any:
         govern(x_principal)
+        with writes:
+            return publish_and_reload(draft_id, payload)
+
+    def publish_and_reload(draft_id: str, payload: PublishRequest) -> Any:
+        expected = payload.expected_content_hash
+        if expected is not None and catalog_content_hash(governance.load_draft(draft_id)) != expected:
+            raise GovernanceError("DRAFT_CHANGED", "草稿已被其他请求更新，请重新加载后校验。")
         try:
             digest = governance.publish_draft(draft_id, payload.revision, note=payload.note)
         except GovernanceError as exc:
@@ -197,8 +219,9 @@ def register_governance_routes(
     @app.post("/api/rollback")
     def rollback(payload: RollbackRequest, x_principal: PrincipalHeader = "") -> dict[str, Any]:
         govern(x_principal)
-        governance.rollback(payload.to_revision, reason=payload.reason)
-        current = _reload(app, governance)
+        with writes:
+            governance.rollback(payload.to_revision, reason=payload.reason)
+            current = _reload(app, governance)
         return {"current": current, "rolled_back_to": payload.to_revision}
 
 

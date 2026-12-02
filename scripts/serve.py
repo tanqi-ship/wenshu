@@ -1,4 +1,4 @@
-"""启动最小 HTTP 服务与聊天页（M7a 批次 3）。
+"""启动回放演示服务、聊天页和语义治理工作区。
 
 默认是**回放演示**：只回答 cassette 覆盖的问题，不调真实模型，也不需要密钥。
 换一份 cassette 就能换演示题目；接真实模型属人工步骤（需要密钥），与 evaluate_real
@@ -30,10 +30,13 @@ from app.engine.execution import SQLiteExecutor
 from app.engine.principals import demo_principals
 from app.engine.query import QueryService
 from app.engine.semantic.bank_mini import TABLE
+from app.engine.semantic.governance import SemanticGovernance
 from app.engine.semantic.loading import load_runtime_catalogs
+from app.engine.semantic.physical import SqlitePhysicalRepository
+from app.engine.semantic.repository import SqliteSemanticRepository
 from app.llm.protocol import Completion, Message
 from app.llm.replay import ReplayLLM, ReplayMiss
-from scripts.bootstrap_demo import bootstrap
+from scripts.bootstrap_demo import SOURCE_ID, bootstrap
 from scripts.demo_query import AQ_001_CASSETTE, AQ_001_QUESTION
 from scripts.seed_sqlite_business import seed_business
 
@@ -44,7 +47,7 @@ SS002_START = Path("tests/cassettes/intent_extraction/EX-018.json")
 SS002_REPLY = Path("tests/cassettes/clarification_session/SS-002-reply-1.json")
 DEFAULT_CASSETTES = (AQ_001_CASSETTE, SS002_START, SS002_REPLY)
 
-_PAGE = Path(__file__).resolve().parent.parent / "app" / "api" / "static" / "index.html"
+_STATIC = Path(__file__).resolve().parent.parent / "app" / "api" / "static"
 
 
 class CassetteChain:
@@ -94,9 +97,13 @@ def build_app(
         raise ValueError("业务库必须与应用库、会话库、目录库分开。")
     if not business_db.is_file():
         seed_business(business_db)
-    if bootstrap(catalog_db) != 0:
+    governance = SemanticGovernance(
+        SqliteSemanticRepository(catalog_db), SqlitePhysicalRepository(catalog_db), source_id=SOURCE_ID
+    )
+    # 已有版本时保留发布或回滚结果，也保留用户编辑过的种子草稿。
+    if governance.current_revision() is None and bootstrap(catalog_db) != 0:
         raise RuntimeError("语义目录初始化失败。")
-    catalogs = load_runtime_catalogs(catalog_db)
+    catalogs = load_runtime_catalogs(catalog_db, source_id=SOURCE_ID)
     chat = SqliteChatStore(app_db)
     chat.initialize()
     audit = SqliteAuditStore(app_db)
@@ -115,18 +122,23 @@ def build_app(
         chat=chat,
         principals=demo_principals(TABLE),
         catalog_revision=catalogs.revision,
+        governance=governance,
     )
 
     @app.get("/", response_class=HTMLResponse)
     def page() -> str:
-        return _PAGE.read_text(encoding="utf-8")
+        return (_STATIC / "index.html").read_text(encoding="utf-8")
+
+    @app.get("/governance", response_class=HTMLResponse)
+    def governance_page() -> str:
+        return (_STATIC / "governance.html").read_text(encoding="utf-8")
 
     @app.get("/api/demo")
     def demo_hints() -> dict[str, object]:
         """给页面的演示提示：当前是回放模式，只有这些题目能答。"""
         return {
             "mode": "replay",
-            "catalog_revision": catalogs.revision,
+            "catalog_revision": app.state.active_query[1],
             "questions": [
                 {"question": AQ_001_QUESTION, "note": "直接出数"},
                 {"question": SS002_QUESTION, "note": f"先澄清指标，补答「{SS002_ANSWER}」后出数"},

@@ -152,6 +152,7 @@ def test_revisions_marks_the_current_one(env) -> None:
     assert body["current"] == V1
     assert [r["revision"] for r in body["revisions"]] == [V1]
     assert body["revisions"][0]["is_current"] is True
+    assert body["revisions"][0]["was_published"] is True
 
 
 def test_unknown_revision_is_404(env) -> None:
@@ -246,7 +247,7 @@ def test_publish_then_chat_answers_with_the_new_revision(env) -> None:
     assert body["catalog_revision"] == V2
     after = body["result"]["rows"][0][0]
     assert float(after) == pytest.approx(float(before) * 2), "口径必须真的变了"
-    assert env.app.state.revision == V2
+    assert env.app.state.active_query[1] == V2
 
 
 def test_rollback_reproduces_the_old_number(env) -> None:
@@ -311,7 +312,28 @@ def test_republishing_same_revision_with_different_content_is_409(env) -> None:
     assert env.governance.current_revision() == V1
 
 
+def test_changed_draft_cannot_be_published_with_old_hash(env) -> None:
+    document = _doubled_document(env)
+    old_hash = _save(env, document).json()["content_hash"]
+    document["metrics"][0]["formula"] += " * 3"
+    new_hash = _save(env, document).json()["content_hash"]
+    assert old_hash != new_hash
+    url = "/api/drafts/d2/publish"
+    response = env.client.post(url, json={"revision": V2, "expected_content_hash": old_hash}, headers=HEAD)
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "DRAFT_CHANGED"
+    assert env.governance.current_revision() == V1
+    assert V2 not in env.governance.repository.revisions()
+    retry = env.client.post(url, json={"revision": V2, "expected_content_hash": new_hash}, headers=HEAD)
+    assert retry.status_code == 200
+    assert retry.json()["content_hash"] == new_hash
+
+
 def test_rollback_to_never_published_revision_is_404(env) -> None:
+    env.governance.repository.publish("v9", env.governance.current_catalog())
+    versions = env.client.get("/api/revisions", headers=HEAD).json()["revisions"]
+    v9 = next(item for item in versions if item["revision"] == "v9")
+    assert v9["was_published"] is False
     response = env.client.post("/api/rollback", json={"to_revision": "v9"}, headers=HEAD)
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "REVISION_NOT_PUBLISHED"

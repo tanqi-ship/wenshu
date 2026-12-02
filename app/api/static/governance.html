@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wenshu · 语义治理</title>
+<style>
+  :root {
+    --ink: #142f35; --muted: #52686c; --paper: #f4f5ef; --panel: #fffef9;
+    --line: #cbd6d1; --accent: #176452; --soft: #e4eee7; --bad: #a03024;
+    --mono: "IBM Plex Mono", "Cascadia Mono", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; color: var(--ink); background: var(--paper); font: 15px/1.55 "Microsoft YaHei", sans-serif; }
+  header { background: var(--ink); color: white; }
+  .shell { max-width: 1440px; margin: auto; padding-inline: clamp(16px, 4vw, 52px); }
+  .mast { min-height: 58px; display: flex; gap: 16px; align-items: center; justify-content: space-between; }
+  .mast strong { font: 600 16px var(--mono); letter-spacing: .04em; }
+  .mast a { color: #e0f3e9; }
+  .intro { display: flex; justify-content: space-between; align-items: end; gap: 16px; margin: 30px 0 18px; flex-wrap: wrap; }
+  h1, h2, p { margin: 0; }
+  h1 { font-size: clamp(24px, 4vw, 34px); line-height: 1.2; }
+  h2 { font-size: 16px; margin-bottom: 12px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .version { display: inline-flex; align-items: center; gap: 10px; padding: 6px 10px; background: var(--soft); }
+  code, pre { font-family: var(--mono); overflow-wrap: anywhere; }
+  .columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(290px, 350px); gap: 18px; padding-bottom: 30px; }
+  .panel { min-width: 0; padding: 18px; background: var(--panel); border: 1px solid var(--line); }
+  .rail { display: flex; flex-direction: column; gap: 14px; }
+  .bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  label { display: block; font-size: 13px; font-weight: 600; }
+  input, button, select { border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: inherit; font: inherit; padding: 6px 10px; }
+  input, select { min-width: 0; max-width: 100%; }
+  input { width: 19rem; }
+  button { cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { cursor: default; opacity: .48; }
+  .primary { background: var(--accent); border-color: var(--accent); color: white; }
+  .danger { color: var(--bad); }
+  :focus-visible { outline: 2px solid #31816d; outline-offset: 2px; }
+  #document { display: block; width: 100%; min-height: 16rem; height: 40vh; resize: vertical; padding: 12px 14px; margin: 6px 0 12px; font: 13px/1.6 var(--mono); color: var(--ink); background: #f5f8f5; border: 1px solid var(--line); border-left: 4px solid var(--accent); tab-size: 2; }
+  .divider { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+  .field { margin: 10px 0; }
+  .field label { margin-bottom: 3px; }
+  .field select { width: 100%; }
+  #status { padding: 10px 12px; margin-bottom: 14px; color: var(--accent); background: var(--soft); overflow-wrap: anywhere; }
+  #status.bad, #issues { color: var(--bad); background: #fbefea; }
+  #issues { list-style: none; padding: 8px 12px; margin: 10px 0 0; }
+  #issues li { margin: 6px 0; overflow-wrap: anywhere; }
+  #issues button { padding: 0; margin-right: 6px; color: inherit; background: transparent; border: none; text-decoration: underline; }
+  #versions { list-style: none; margin: 0; padding: 0; }
+  #versions li { padding: 9px 0; border-top: 1px solid var(--line); display: grid; gap: 4px; }
+  .record { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  #difference { margin: 10px 0 0; padding: 10px; background: #f5f8f5; border: 1px solid var(--line); white-space: pre-wrap; max-height: 22rem; overflow: auto; }
+  @media (max-width: 800px) { .columns { grid-template-columns: minmax(0, 1fr); } }
+</style>
+</head>
+<body>
+<header><div class="shell mast"><strong>wenshu</strong><a id="back" href="/">← 返回问数</a></div></header>
+<main class="shell">
+  <div class="intro">
+    <h1>语义治理</h1>
+    <div class="version" id="active" hidden><span>当前版本</span><code id="current"></code></div>
+  </div>
+  <p id="status" role="status" aria-live="polite">正在加载语义目录…</p>
+  <div class="columns" id="workspace" hidden>
+    <section class="panel" aria-labelledby="editor-heading">
+      <h2 id="editor-heading">草稿文档</h2>
+      <div class="bar">
+        <button id="clone">从当前版本创建草稿</button>
+        <select id="drafts" aria-label="已保存草稿"></select>
+        <button id="open">加载</button>
+      </div>
+      <div class="field">
+        <label for="document">语义文档 · JSON</label>
+        <p class="muted">文档的 revision 是草稿标识。回放演示可修改 loan_balance 的 formula 并发布，再回聊天页查询贷款余额。</p>
+      </div>
+      <textarea id="document" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+      <div class="bar">
+        <button id="save">保存草稿</button>
+        <button id="validate">保存并校验</button>
+        <span id="draft-state" class="muted" role="status"></span>
+      </div>
+      <ul id="issues" aria-label="校验问题" hidden></ul>
+      <div class="divider">
+        <label for="release">发布版本号</label>
+        <div class="bar">
+          <input id="release" placeholder="例如 bank-mini-v2" autocomplete="off">
+          <button class="primary" id="publish" disabled>发布</button>
+        </div>
+      </div>
+    </section>
+    <aside class="rail">
+      <section class="panel" aria-labelledby="versions-heading">
+        <h2 id="versions-heading">版本记录</h2>
+        <ul id="versions"></ul>
+      </section>
+      <section class="panel" aria-labelledby="diff-heading">
+        <h2 id="diff-heading">版本差异</h2>
+        <div class="field"><label for="before">基准版本</label><select id="before"></select></div>
+        <div class="field"><label for="after">对比版本</label><select id="after"></select></div>
+        <button id="diff">查看差异</button>
+        <pre id="difference" aria-live="polite" hidden></pre>
+      </section>
+    </aside>
+  </div>
+</main>
+<script>
+const el = (id) => document.getElementById(id);
+const principal = new URLSearchParams(location.search).get("principal") || "";
+const editor = el("document");
+const state = { current: "", revisions: [], drafts: [], savedId: "", cleanText: "", validatedHash: "", busy: false };
+const post = (payload) => ({ method: "POST", body: JSON.stringify(payload) });
+const draftPath = (id) => "/api/drafts/" + encodeURIComponent(id);
+
+if (principal) el("back").href = "/?" + new URLSearchParams({ principal });
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    ...options,
+    headers: { "X-Principal": principal, "Content-Type": "application/json" },
+  });
+  const body = await response.json();
+  if (!response.ok) throw body.error || new Error("请求失败。");
+  return body;
+}
+
+function status(message, bad = false) {
+  el("status").textContent = message;
+  el("status").classList.toggle("bad", bad);
+}
+
+function syncControls() {
+  for (const control of el("workspace").querySelectorAll("button, select, input, textarea")) {
+    control.disabled = state.busy;
+  }
+  el("open").disabled ||= !el("drafts").value;
+  el("diff").disabled ||= el("before").value === el("after").value;
+  el("publish").disabled ||= !state.validatedHash || !el("release").value.trim();
+  el("draft-state").textContent = state.validatedHash ? "校验通过" :
+    state.savedId && editor.value === state.cleanText ? "已保存" : "待保存";
+}
+
+async function run(action) {
+  if (state.busy) return;
+  state.busy = true;
+  syncControls();
+  try {
+    await action();
+  } catch (error) {
+    status(error.message || "请求失败。", true);
+    if (error.issues || error.path) showIssues(error.issues || [error]);
+  } finally {
+    state.busy = false;
+    syncControls();
+  }
+}
+
+function setOptions(select, values, selected) {
+  select.replaceChildren(...values.map((value) => new Option(value, value)));
+  if (values.includes(selected)) select.value = selected;
+}
+
+function setDocument(document, savedId = "") {
+  editor.value = JSON.stringify(document, null, 2);
+  state.savedId = savedId;
+  state.cleanText = editor.value;
+  state.validatedHash = "";
+  showIssues([]);
+}
+
+function canReplace() {
+  return editor.value === state.cleanText || confirm("放弃当前未保存的修改？");
+}
+
+async function cloneCurrent() {
+  const { document } = await api("/api/catalog");
+  const suffix = crypto.getRandomValues(new Uint32Array(1))[0].toString(16).padStart(8, "0");
+  document.revision = "draft-" + suffix;
+  document.source = "draft";
+  document.note = "";
+  setDocument(document);
+}
+
+async function loadDrafts(selected = el("drafts").value) {
+  ({ drafts: state.drafts } = await api("/api/drafts"));
+  setOptions(el("drafts"), state.drafts, selected);
+}
+
+async function loadVersions(compareWith = "") {
+  ({ current: state.current, revisions: state.revisions } = await api("/api/revisions"));
+  el("current").textContent = state.current;
+  el("active").hidden = false;
+  const revisions = state.revisions.map((entry) => entry.revision);
+  const previous = state.revisions.find((entry) => entry.was_published && !entry.is_current)?.revision;
+  setOptions(el("before"), revisions, compareWith || previous || state.current);
+  setOptions(el("after"), revisions, state.current);
+  el("difference").hidden = true;
+  el("difference").textContent = "";
+  el("versions").replaceChildren(...state.revisions.map(versionRow));
+}
+
+function versionRow(entry) {
+  const item = document.createElement("li");
+  const row = document.createElement("div");
+  row.className = "record";
+  const version = document.createElement("code");
+  version.textContent = entry.revision;
+  row.append(version);
+  if (entry.is_current || !entry.was_published) {
+    const label = document.createElement("span");
+    label.className = "muted";
+    label.textContent = entry.is_current ? "当前" : "未发布";
+    row.append(label);
+  } else {
+    const button = document.createElement("button");
+    button.className = "danger";
+    button.textContent = "回滚至此";
+    button.setAttribute("aria-label", "回滚至 " + entry.revision);
+    button.onclick = () => {
+      if (!confirm(`将聊天口径从 ${state.current} 切换到 ${entry.revision}？`)) return;
+      run(async () => {
+        const prior = state.current;
+        const result = await api("/api/rollback", post({ to_revision: entry.revision }));
+        el("current").textContent = state.current = result.current;
+        await loadVersions(prior);
+        status(`已回滚至 ${result.current}。`);
+      });
+    };
+    row.append(button);
+  }
+  item.append(row);
+  if (entry.note) {
+    const note = document.createElement("p");
+    note.className = "muted";
+    note.textContent = entry.note;
+    item.append(note);
+  }
+  return item;
+}
+
+function showIssues(issues) {
+  const list = el("issues");
+  list.hidden = !issues.length;
+  list.replaceChildren(...issues.map((issue) => {
+    const item = document.createElement("li");
+    if (issue.path) {
+      const locate = document.createElement("button");
+      locate.textContent = issue.path;
+      locate.onclick = () => locateIssue(issue);
+      item.append(locate);
+    }
+    item.append(document.createTextNode(`${issue.code} · ${issue.message}`));
+    return item;
+  }));
+}
+
+function locateIssue(issue) {
+  const text = editor.value;
+  const data = JSON.parse(text);
+  let path = issue.path.replace(/^document\.?/, "");
+  // 发布校验用业务键，文档校验用下标。转成同一套文档路径来定位。
+  const businessKey = /^(metric|dimension|relation)\[([^\]]+)\]$/.exec(path);
+  if (businessKey) {
+    const [, kind, key] = businessKey;
+    const namespace = kind + "s";
+    const index = kind === "relation" ? Number(key) : data[namespace]?.findIndex((item) => item.code === key);
+    path = `${namespace}[${index}]`;
+    if (issue.code.startsWith("FORMULA_")) path += ".formula";
+  }
+  const spans = new Map();
+  const tokens = [...text.matchAll(/"(?:[^"\\]|\\.)*"|[{}\[\]:,]|[^\s{}\[\]:,"]+/g)];
+  let cursor = 0;
+  function read(field = "") {
+    const token = tokens[cursor++];
+    let end = token.index + token[0].length;
+    if (token[0] === "{" || token[0] === "[") {
+      const object = token[0] === "{";
+      let index = 0;
+      while (tokens[cursor][0] !== (object ? "}" : "]")) {
+        if (tokens[cursor][0] === ",") cursor++;
+        if (object) {
+          const key = JSON.parse(tokens[cursor][0]);
+          cursor += 2;
+          read(field ? `${field}.${key}` : key);
+        } else {
+          read(`${field}[${index++}]`);
+        }
+      }
+      end = tokens[cursor++].index + 1;
+    }
+    spans.set(field, [token.index, end]);
+  }
+  read();
+  while (path && !spans.has(path)) {
+    const parent = Math.max(path.lastIndexOf("."), path.lastIndexOf("["));
+    path = parent < 0 ? "" : path.slice(0, parent);
+  }
+  const [start, end] = spans.get(path);
+  editor.focus();
+  editor.setSelectionRange(start, end);
+  const line = text.slice(0, start).split("\n").length - 1;
+  editor.scrollTop = Math.max(0, line - 2) * parseFloat(getComputedStyle(editor).lineHeight);
+}
+
+async function saveDraft() {
+  showIssues([]);
+  state.validatedHash = "";
+  let document;
+  try { document = JSON.parse(editor.value); }
+  catch (error) { throw new Error(`JSON 解析失败。${error.message}`); }
+  const id = document?.revision;
+  if (typeof id !== "string" || !id || id.trim() !== id) {
+    throw new Error("文档 revision 须为非空文本，且两端不能有空格。");
+  }
+  if (id.includes("/") || id === "." || id === "..") throw new Error("草稿标识不能含 / 或单独使用 . 或 ..。");
+  if (id !== state.savedId && state.drafts.includes(id)) throw new Error("草稿标识已存在。请加载该草稿，或使用新的 revision。");
+  const saved = await api("/api/drafts", post({ draft_id: id, document }));
+  state.savedId = saved.draft_id;
+  state.cleanText = editor.value;
+  await loadDrafts(saved.draft_id);
+  return saved;
+}
+
+el("clone").onclick = () => {
+  if (canReplace()) run(async () => {
+    await cloneCurrent();
+    status("已从当前版本生成草稿。编辑后可保存并校验。");
+  });
+};
+el("open").onclick = () => {
+  if (canReplace()) run(async () => {
+    const draft = await api(draftPath(el("drafts").value));
+    setDocument(draft.document, draft.draft_id);
+    status(`已加载草稿 ${draft.draft_id}。`);
+  });
+};
+el("save").onclick = () => run(async () => {
+  const draft = await saveDraft();
+  status(`已保存草稿 ${draft.draft_id}。`);
+});
+el("validate").onclick = () => run(async () => {
+  const draft = await saveDraft();
+  const report = await api(draftPath(draft.draft_id) + "/validate", post({}));
+  if (report.ok && report.content_hash !== draft.content_hash) throw new Error("草稿已被其他请求更新，请重新加载后校验。");
+  state.validatedHash = report.ok ? report.content_hash : "";
+  status(report.ok ? "草稿校验通过，可以填写版本号并发布。" : "草稿未通过校验。", !report.ok);
+  showIssues(report.issues);
+});
+el("publish").onclick = () => {
+  const revision = el("release").value.trim();
+  if (!confirm(`将草稿 ${state.savedId} 发布为 ${revision} 并切换聊天口径？`)) return;
+  run(async () => {
+    const prior = state.current;
+    const expected = state.validatedHash;
+    state.validatedHash = "";
+    const { current } = await api(draftPath(state.savedId) + "/publish", post({
+      revision, note: JSON.parse(editor.value).note, expected_content_hash: expected,
+    }));
+    el("release").value = "";
+    el("current").textContent = state.current = current;
+    await loadVersions(prior);
+    status(`已发布 ${current}。现在返回问数可查询新口径。`);
+  });
+};
+el("diff").onclick = () => run(async () => {
+  const query = new URLSearchParams({ before: el("before").value, after: el("after").value });
+  const result = await api("/api/diff?" + query);
+  el("difference").textContent = result.lines.join("\n") || "两个版本没有差异。";
+  el("difference").hidden = false;
+});
+for (const id of ["before", "after"]) el(id).onchange = () => {
+  el("difference").hidden = true;
+  syncControls();
+};
+el("drafts").onchange = el("release").oninput = syncControls;
+editor.oninput = () => {
+  state.validatedHash = "";
+  showIssues([]);
+  syncControls();
+};
+
+run(async () => {
+  await Promise.all([loadVersions(), loadDrafts(), cloneCurrent()]);
+  el("workspace").hidden = false;
+  status("已从当前版本生成草稿。编辑后可保存并校验。");
+});
+</script>
+</body>
+</html>

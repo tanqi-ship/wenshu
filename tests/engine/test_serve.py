@@ -110,6 +110,17 @@ def test_page_is_served(env) -> None:
     assert "current_balnc_cny" not in text
 
 
+def test_governance_page_uses_protected_api(env) -> None:
+    page = env.client.get("/governance")
+    assert page.status_code == 200
+    assert "text/html" in page.headers["content-type"]
+    assert "语义治理" in page.text
+    assert "current_balnc_cny" not in page.text
+    assert env.client.get("/api/catalog").status_code == 401
+    assert env.client.get("/api/catalog", headers=B001).status_code == 403
+    assert env.client.get("/api/catalog", headers=HEAD).status_code == 200
+
+
 def test_repeated_build_is_idempotent(env) -> None:
     again = build_app(
         catalog_db=env.catalog_db,
@@ -118,6 +129,58 @@ def test_repeated_build_is_idempotent(env) -> None:
         business_db=env.business_db,
     )
     assert TestClient(again).get("/api/demo").json()["catalog_revision"] == "bank-mini-v1"
+
+
+def test_governance_publish_diff_and_rollback_survive_restart(env) -> None:
+    def ask(client):
+        response = client.post("/api/ask", json={"question": AQ_001_QUESTION}, headers=HEAD)
+        assert response.status_code == 200, response.text
+        body = response.json()
+        return body["catalog_revision"], float(body["result"]["rows"][0][0])
+
+    def restart():
+        return TestClient(
+            build_app(
+                catalog_db=env.catalog_db,
+                app_db=env.app_db,
+                session_db=env.session_db,
+                business_db=env.business_db,
+            )
+        )
+
+    v1, original = ask(env.client)
+    document = env.client.get("/api/catalog", headers=HEAD).json()["document"]
+    document["revision"] = "demo-domain"
+    loan = next(metric for metric in document["metrics"] if metric["code"] == "loan_balance")
+    loan["formula"] += " * 2"
+    draft_url = "/api/drafts/demo-domain"
+    saved = env.client.post(
+        "/api/drafts", json={"draft_id": "demo-domain", "document": document}, headers=HEAD
+    )
+    assert saved.status_code == 200
+    report = env.client.post(f"{draft_url}/validate", headers=HEAD).json()
+    assert report["ok"]
+    v2 = "bank-mini-v2"
+    released = env.client.post(
+        f"{draft_url}/publish",
+        json={"revision": v2, "expected_content_hash": report["content_hash"]},
+        headers=HEAD,
+    )
+    assert released.status_code == 200
+    assert env.client.get("/api/demo").json()["catalog_revision"] == v2
+    assert ask(env.client) == (v2, original * 2)
+    diff = env.client.get("/api/diff", params={"before": v1, "after": v2}, headers=HEAD).json()
+    assert diff["changes"] == [
+        {"namespace": "metrics", "key": "loan_balance", "kind": "changed", "fields": ["formula"]}
+    ]
+    restarted = restart()
+    assert ask(restarted) == (v2, original * 2)
+    assert restarted.get(draft_url, headers=HEAD).json()["document"]["metrics"] == document["metrics"]
+    rolled_back = restarted.post("/api/rollback", json={"to_revision": v1}, headers=HEAD)
+    assert rolled_back.status_code == 200
+    assert restarted.get("/api/demo").json()["catalog_revision"] == v1
+    assert ask(restarted) == (v1, original)
+    assert ask(restart()) == (v1, original)
 
 
 # --- 浏览器验收的 HTTP 等价路径 ---------------------------------------------

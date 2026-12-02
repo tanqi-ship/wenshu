@@ -98,8 +98,7 @@ def create_app(
     app = FastAPI(title="wenshu", docs_url=None, redoc_url=None)
     # 查询侧读 app.state 而不是闭包：发布/回滚后要换掉整个服务实例，
     # 才能让新会话用新口径。换的是实例，不是让编译器去查库（ADR-0020 第 6 条）。
-    app.state.service = service
-    app.state.revision = catalog_revision
+    app.state.active_query = (service, catalog_revision)
 
     async def _handle(request: Request, exc: Exception) -> JSONResponse:
         error: ApiError = translate(exc)
@@ -177,7 +176,8 @@ def create_app(
         不返回 Intent：它带着业务过滤值，而页面只需要状态与追问文案。
         """
         principal = principals.resolve(x_principal)
-        session = app.state.service.clarification.show(session_id, owner_key=principal.owner_key)
+        service, _ = app.state.active_query
+        session = service.clarification.show(session_id, owner_key=principal.owner_key)
         clarification = session.clarification
         return {
             "session_id": session.session_id,
@@ -199,8 +199,7 @@ def create_app(
     async def ask(payload: AskRequest, x_principal: PrincipalHeader = "") -> AskResponse:
         principal = principals.resolve(x_principal)
         owner = principal.owner_key
-        service = app.state.service
-        revision = app.state.revision
+        service, revision = app.state.active_query
         reply_mode = bool(payload.session_id)
         if reply_mode:
             if not payload.thread_id:

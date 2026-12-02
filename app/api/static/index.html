@@ -21,6 +21,7 @@
     background: var(--card); border-bottom: 1px solid var(--line);
   }
   header h1 { margin: 0; font-size: 15px; letter-spacing: .04em; }
+  #governance { margin-inline-start: auto; color: var(--accent); white-space: nowrap; }
   .tag {
     font: 11px/1.6 var(--mono); padding: 1px 7px; border-radius: 3px;
     border: 1px solid var(--line); color: var(--muted); background: var(--bg);
@@ -102,6 +103,7 @@
   <span class="tag rev" id="revision">版本加载中</span>
   <span class="tag" id="mode">回放演示</span>
   <span class="hint">SQL 由编译器生成，模型只负责理解问题</span>
+  <a id="governance" href="/governance" hidden>语义治理 →</a>
 </header>
 <main>
   <aside>
@@ -217,9 +219,20 @@ async function loadPrincipals() {
     const option = document.createElement("option");
     option.value = item.principal_id;
     option.textContent = item.display_name;
+    option.dataset.canGovern = String(item.can_govern);
     select.appendChild(option);
   });
+  const requested = new URLSearchParams(location.search).get("principal");
+  if (body.principals.some((item) => item.principal_id === requested)) select.value = requested;
+  updatePrincipal();
+}
+
+function updatePrincipal() {
+  const select = el("principal");
+  const link = el("governance");
   state.principal = select.value;
+  link.hidden = select.selectedOptions[0]?.dataset.canGovern !== "true";
+  link.href = "/governance?" + new URLSearchParams({ principal: state.principal });
 }
 
 async function loadThreads() {
@@ -336,7 +349,7 @@ el("new").onclick = () => {
   say("");
 };
 el("principal").onchange = async () => {
-  state.principal = el("principal").value;
+  updatePrincipal();
   state.threadId = "";
   setPending(null);
   clearStream();
