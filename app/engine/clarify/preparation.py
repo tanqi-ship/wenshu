@@ -13,7 +13,7 @@ from app.llm.protocol import LLMClient
 
 @dataclass(frozen=True, slots=True)
 class Clarification:
-    reason: Literal["missing_slot", "unresolved", "multi_metric"]
+    reason: Literal["missing_slot", "unresolved", "multi_metric", "restate"]
     question: str
     slot: Literal["metric", "time_range"] | None = None
     fragments: tuple[str, ...] = ()

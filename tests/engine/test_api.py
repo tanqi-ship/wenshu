@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,6 +26,7 @@ from app.engine.query import QueryService, QueryValidationError
 from app.engine.scope import Scope
 from app.engine.semantic.bank_mini import TABLE
 from app.engine.semantic.loading import load_runtime_catalogs
+from app.llm.fake import FakeLLM
 from app.llm.replay import ReplayLLM
 from scripts.bootstrap_demo import bootstrap
 from scripts.demo_query import AQ_001_CASSETTE, AQ_001_QUESTION
@@ -377,3 +379,43 @@ def test_reopening_a_thread_restores_the_conversation(env) -> None:
     assert [m["kind"] for m in history["messages"]] == ["question", "answer"]
     assert history["messages"][0]["content"] == AQ_001_QUESTION
     assert history["thread"]["title"]
+
+
+def test_l2_restatement_can_resume_through_http(env) -> None:
+    initial = {
+        "metrics": ["贷款余额"],
+        "time": {"grain": "month_end", "points": ["2026-04-30"]},
+        "top_n": 2,
+        "unresolved": [],
+    }
+    revised = {key: value for key, value in initial.items() if key != "top_n"}
+    llm = FakeLLM([json.dumps(initial), json.dumps(revised)])
+    env.service.clarification.llm = llm
+    response = _ask(env)
+    assert response.status_code == 200
+    first = response.json()
+    assert (first["kind"], first["status"], first["rounds_used"]) == ("clarification", "awaiting_question", 1)
+    assert first["clarification"]["reason"] == "restate"
+    assert first["clarification"]["slot"] is None
+    assert "排名" in first["message"] and "完整问题" in first["message"]
+    assert len(llm.calls) == 1
+    runs = env.audit.runs(first["session_id"])
+    assert [(entry.run.status, entry.run.note, entry.run.sql_digest) for entry in runs] == [
+        ("clarified", "TOPN_DIMENSION_REQUIRED", "")
+    ]
+
+    stored = env.client.get(f"/api/sessions/{first['session_id']}", headers=HEAD).json()
+    assert stored["version"] == first["version"]
+    assert stored["clarification"]["reason"] == "restate"
+    request = {
+        "thread_id": first["thread_id"],
+        "session_id": first["session_id"],
+        "answer": AQ_001_QUESTION,
+        "expected_version": first["version"],
+    }
+    reply = env.client.post("/api/ask", json=request, headers=HEAD)
+    assert reply.status_code == 200
+    assert reply.json()["kind"] == "answer"
+    assert reply.json()["result"]["rows"] == [[20_210_000]]
+    assert len(llm.calls) == 2
+    assert json.loads(llm.calls[-1].last_user_content)["question"] == AQ_001_QUESTION

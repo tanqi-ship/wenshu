@@ -59,7 +59,7 @@ def _clarification(data):
         return None
     if not isinstance(data, dict) or set(data) != {f.name for f in fields(Clarification)}:
         raise ValueError("澄清字段非法。")
-    if data["reason"] not in ("missing_slot", "unresolved", "multi_metric"):
+    if data["reason"] not in ("missing_slot", "unresolved", "multi_metric", "restate"):
         raise ValueError("未知澄清类型。")
     _text(data["question"], maximum=32768)
     if data["slot"] not in (None, "metric", "time_range"):
@@ -91,6 +91,13 @@ def _clarification(data):
         or data["source_error_code"] != "EXTRACTION_MULTI_METRIC_UNSUPPORTED"
     ):
         raise ValueError("多指标契约非法。")
+    if reason == "restate" and (
+        data["slot"] is not None
+        or data["fragments"]
+        or data["source_error_code"] is not None
+        or data["source_error_path"] is not None
+    ):
+        raise ValueError("重述澄清契约非法。")
     return Clarification(**{**data, "fragments": tuple(data["fragments"])})
 
 
@@ -161,7 +168,7 @@ def _decode(data):
             intent is not None
             or pending is not None
             or clarification is None
-            or clarification.reason not in ("unresolved", "multi_metric")
+            or clarification.reason not in ("unresolved", "multi_metric", "restate")
             or rounds < 1
         ):
             raise ValueError("重述状态不得持有部分Intent。")

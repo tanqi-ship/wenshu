@@ -1,36 +1,56 @@
-"""可答性门禁（M4 实现）。
+"""L2 根据 L3 的结构化失败决定如何继续。"""
 
-回答一个问题：**这次提问，语义层能支撑到什么程度？** 输出不是布尔值，而是三态：
+from dataclasses import dataclass
+from typing import Literal
 
-    全部槽位可落地   -> COMPILE    走编译器
-    部分槽位可落地   -> CLARIFY    只问缺的那一个
-    关键槽位不可落地 -> REFUSE     拒答，且原因可解释
+from app.engine.compiler import errors as codes
 
-## 判据：语义层的显式存在性，不是向量距离
 
-```
-Intent.metric     在 metric 字典里（或其同义词里）吗？   -> 否则 UNKNOWN_METRIC
-Intent.dimensions 每个维度在 dimension 字典里吗？         -> 否则 UNKNOWN_DIMENSION
-Filter.value      在码值表 / 别名表里吗？                -> 否则 UNKNOWN_CODE
-Intent.time_range 能被时间口径表解析吗？                 -> 否则 TIME_UNPARSABLE
-指标来源表        ⊆ Scope.tables 吗？                    -> 否则 OUT_OF_SCOPE
-```
+@dataclass(frozen=True, slots=True)
+class RouteDecision:
+    action: Literal["clarify", "refuse", "agent"]
+    reason: str
+    message: str
 
-这是可解释、可审计、换 embedding 模型不失效的（ADR-0002）。
 
-**明确不采用** auto-ontology 的 `coverage = 命中实体/总实体`（其中"命中"= 向量距离小于阈值）：
-阈值无法向审计解释、换模型即失效。向量检索在本项目里**只负责捞候选，不负责判定**。
+_CLARIFICATIONS = {
+    ("symbol_table", codes.UNKNOWN_DIMENSION): "请确认要按哪个已登记的业务维度查询。",
+    ("symbol_table", codes.UNKNOWN_CODE): "请确认过滤值或机构名称。",
+    ("symbol_table", codes.AMBIGUOUS_CODE): "过滤值有多个匹配，请给出完整名称。",
+    ("intent", codes.TIME_UNRESOLVED): "请给出带年份的统计时点或完整起止日期。",
+    ("intent", codes.TIME_UNSUPPORTED): "请用带年份的日期、月末时点或起止日期指定统计时间。",
+    ("intent", codes.MULTI_POINT_WITHOUT_COMPARISON): "请说明多个时点需要怎样比较。",
+    ("intent", codes.COMPARISON_POINT_COUNT): "请明确对比使用的两个时点。",
+    ("intent", codes.DIMENSION_LEVEL_UNRESOLVED): "请明确要查询的维度层级。",
+    ("intent", codes.TOPN_INVALID_N): "请明确需要排名前多少位。",
+    ("intent", codes.TOPN_DIMENSION_REQUIRED): "请说明按机构、产品还是其他维度排名。",
+    ("intent", codes.TOPN_TIME_UNSUPPORTED): "请明确排名针对单个时点还是逐月统计，并给出对应时间。",
+    ("intent", codes.REPORT_GRAIN_MISMATCH): "请按报表原有维度提问，或说明是否可以按明细口径查询。",
+    ("intent", codes.REPORT_TIME_UNSUPPORTED): "请明确需要查询的报表月份。",
+}
+_UNSUPPORTED = {
+    codes.COMPARISON_UNSUPPORTED: "当前暂不支持这种时点对比。",
+    codes.REPORT_FILTER_UNSUPPORTED: "当前报表仅支持按明确的一个或多个值筛选。",
+    codes.REPORT_SHAPE_UNSUPPORTED: "当前报表暂不支持这种查询组合。",
+    codes.TOPN_UNSUPPORTED: "当前暂不支持这种排名组合。",
+}
 
-## 输入输出
 
-    输入：Intent + SemanticCatalog + Scope
-    输出：Decision(kind=COMPILE|CLARIFY|REFUSE, problems=tuple[Problem, ...])
-
-**与 validation 的关系**：两者都用 `Problem`，但职责不同——
-coverage 判"能不能开始编译"，validation 判"编译结果对不对"。前者的 problem code
-会直接变成给用户的文案（含权限类文案），后者的 code 主要用于评测聚合与重试。
-"""
-
-from __future__ import annotations
-
-__all__: list[str] = []
+def route_compile_failure(error: codes.CompileError) -> RouteDecision | None:
+    """对已登记的业务失败分流。未登记的异常交还调用方。"""
+    stage, code = error.stage, error.code
+    if stage == "scope" and code in {
+        codes.METRIC_OUT_OF_SCOPE,
+        codes.TABLE_NOT_IN_SCOPE,
+        codes.COLUMN_NOT_IN_SCOPE,
+    }:
+        return RouteDecision("refuse", "OUT_OF_SCOPE", "当前权限无法完成该查询。")
+    if (stage, code) == ("symbol_table", codes.UNKNOWN_METRIC):
+        return RouteDecision("refuse", "UNANSWERABLE", "当前不支持查询该指标。")
+    if (stage, code) == ("intent", codes.JOIN_SHAPE_UNSUPPORTED):
+        return RouteDecision("agent", code, "当前暂不支持把跨表维度与这种统计方式组合查询。")
+    if question := _CLARIFICATIONS.get((stage, code)):
+        return RouteDecision("clarify", code, question)
+    if stage == "intent" and (message := _UNSUPPORTED.get(code)):
+        return RouteDecision("refuse", code, message)
+    return None

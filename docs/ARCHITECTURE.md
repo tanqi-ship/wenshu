@@ -179,7 +179,7 @@ FastAPI 先校验请求体再进路由，只在路由里查权限会让未授权
 |---|---|---|---|---|---|
 | **L0** 输入边界 | `engine/semantic`, `Scope` | 配置数据 | `SemanticCatalog`, `Scope` | ❌ | 配置错误（启动时/加载时暴露） |
 | **L1** 理解 | `engine/understanding/` + `llm.protocol` | `question` + 业务目录 | `ExtractionResult(Intent, Completion)` | ✅ **单轮抽取 1 次** | `ExtractionError` / 原模型异常；单轮准备层仅选择性转澄清 |
-| **L2** 门禁 | `clarify/preparation.py` + `query.py`（M4.1） | 已验证抽取结果 + 业务目录 + 当次 Scope | 澄清 / `UNANSWERABLE` / `OUT_OF_SCOPE` / 放行编译 | ❌（判断不额外调用模型） | 技术错误透传，不把槽位齐全当作授权或可答 |
+| **L2** 门禁 | `clarify/preparation.py` + `coverage/` + `query.py` | 已验证抽取结果 + 业务目录 + 当次 Scope + L3 结构化失败 | 澄清 / 拒答 / Agent 候选 / 放行编译 | ❌ | 已登记业务错误按阶段和错误码分流，技术错误继续透传 |
 | **L3** 编译 | `engine/compiler/` | `Intent` + 语义层 + `Scope` | `exp.Query`（Select / Union）→ SQL | ❌ | `CompileError`（**确定性失败**） |
 | **L4** 校验 | `engine/validation/` | SQL 文本 | `Problem[]` | ❌ | `Problem` 列表非空 |
 | **L5** 执行 | `engine/execution.py`（M3.4） | L4 通过的 SQLite SQL | 列名、数据行、截断标记 | ❌ | 固定错误码：不可用、拒绝、超时等 |
@@ -357,16 +357,15 @@ SQLite固定SQL与绑定参数、独立短连接；不跨模型IO持有事务，
 超时不返回部分行，连接和游标退出时关闭。读取上限不是扫描量或字节上限，查询预算不是硬实时保证。
 执行失败不回滚已完成的澄清状态，不自动修 SQL 或重试。
 
-### M4.1 可答性分类（已实现）
+### L2 可答性分流（M8 第一批）
 
-`engine/query.py::_finish` 没有独立的覆盖率打分：会话槽位补齐后直接编译，再把 `CompileError` 映射成两类业务拒绝。
+槽位补齐后，`engine/query.py` 用当次版本和 `Scope` 调用 L3 一次。编译成功交给 L4。编译失败由 `engine/coverage/` 按 `(stage, code)` 确定性分类。
 
-- `symbol_table/UNKNOWN_METRIC` → `UNANSWERABLE`。
-- `scope` 阶段的 `METRIC_OUT_OF_SCOPE` / `TABLE_NOT_IN_SCOPE` / `COLUMN_NOT_IN_SCOPE` → `OUT_OF_SCOPE`。
-- 其他编译错误原样抛出，不归入这两类。
+- 典型澄清包括缺少统计时间、排名主体、报表粒度不匹配。通过原会话的 CAS 写入重述状态，用户提交完整问题后重新走 L1，共用现有追问预算。
+- 未登记指标和已明确不支持的查询组合返回 `UNANSWERABLE`。已登记的权限失败返回 `OUT_OF_SCOPE`。
+- 当前把 `JOIN_SHAPE_UNSUPPORTED` 标记为 Agent 候选，执行路径暂返回 `UNANSWERABLE`。未登记的编译异常保持原失败路径。
 
-拒绝只带固定中文文案、会话 ID 和版本，不携带 SQL、物理表列名或内部错误，也不进入 L4/L5。
-`coverage/` 目录仍只有 COMPILE / CLARIFY / REFUSE 三态的设计说明，没有代码；`retrieval/` 同为占位。
+L2 对外使用固定文案。内部审计记录编译失败原因以及同次语义版本和 `Scope` 摘要。
 
 ### M4.3 / M4.4 离线评测与失败归因（已实现）
 

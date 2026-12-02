@@ -3,7 +3,7 @@
 > **用途**：换会话也不丢背景的交接文档。这里只保留**当前状态、下一步和已知坑**；
 > 里程碑历史与落地细节在 `docs/ROADMAP.md`，架构在 `docs/ARCHITECTURE.md`，决策在 `docs/DECISIONS.md`。
 >
-> **最后更新** 2026-12-02，M7b 真实模型同题对照已完成。
+> **最后更新** 2026-12-02，M8 第一批 L2 确定性分流已接入。
 
 ---
 
@@ -52,7 +52,7 @@
 | **M6** | 自研最小语义核心：物理目录、指标/维度/关系/码值、校验、版本和发布 | ✅ 五批全部完成：不可变 revision（ADR-0025）、YAML 工件双向（0026）、物理目录与只读采集（0027）、草稿/发布门禁/回滚（0028）、审计与运行时加载（0029） |
 | **M7a** | 聊天入口、会话管理、上下文记忆、审计和最小 HTTP 接口 | ✅ 完成 |
 | **M7b** | 语义配置页面、版本发布页面、编译器回归和自由 SQL 对照 | ✅ 配置页已验收，离线与真实模型同题对照均已运行 |
-| **M8** | L2 确定性路由、Tools、ReAct agent 和工具回放 | ⏳ 未开始 |
+| **M8** | L2 确定性路由、Tools、ReAct agent 和工具回放 | 🔄 L2 第一批已完成，工具与循环待接入 |
 | **M9** | MCP Server 和独立运行的完整闭环演示 | ⏳ 未开始 |
 
 **现在能做什么**
@@ -79,7 +79,7 @@
 - Tools、ReAct、双路由分流和 MCP 尚未实现。
 - 真实用户问法的准确率和 Agent 路由效果待验证。
 - 真实模型基线只覆盖 30 条规范问法、单模型单版本；不能当作真实用户准确率或生产可用。
-- `retrieval/` 和 `coverage/` 目前是占位。可答性分类在 `engine/query.py`，澄清会话在 `engine/clarify/session/`。
+- `retrieval/` 目前是占位。L2 编译失败分流在 `engine/coverage/`，澄清会话在 `engine/clarify/session/`。
 - `demo_ask` 仍是固定问题 → 固定 Intent 临时桩；没有偷偷换为模型入口。
 - M7a 聊天存储（批次 1，ADR-0030）：`app/engine/chat.py` 提供聊天线程与消息，与澄清会话**分两层**（一个线程多次提问，每次提问一个现有澄清会话），澄清状态机与 CAS 一行未改。消息只存问题原文、澄清问句和结果摘要，**不存结果数据行**；跨 owner 访问与“不存在”同码同文案。
 - M7a HTTP 边界（批次 2，ADR-0031）：`app/api/` 提供 `POST /api/ask`、线程新建/列表/消息历史和 `GET /api/principals`；`app/engine/principals.py` 把 `X-Principal` 头映射成当次 `Scope`，**请求体里没有 Scope 字段**，客户端伪造权限无效。业务拒答走 200，编译/校验失败走 422 且不回传 SQL 原文。聊天页与启动脚本见批次 3；没有认证（不是公网身份边界）。
@@ -90,11 +90,11 @@
 
 **下一步**
 
-1. 盲测记录里的“报表固定粒度缺口”经核对不是缺口：维度集合必须等于报表粒度是 ADR-0010 的刻意契约，`test_filtering_a_dimension_does_not_allow_dropping_it` 正在钉它。真实缺陷在下游：`query.py::_finish` 只处理 `UNKNOWN_METRIC` 和 `scope/*`，其余 `intent` 类编译失败（`REPORT_GRAIN_MISMATCH`、`MULTI_POINT_WITHOUT_COMPARISON`、`TIME_UNRESOLVED`、`TOPN_*`）会抛裸异常。把这一族映射成澄清或友好拒答属于 L2 路由职责（M8）。
+1. 报表仍按 ADR-0010 的固定粒度查询。L2 遇到已登记的报表粒度、时间或排名问题时，通过原会话请求重述，用户可按报表粒度提问或显式选择明细口径。
 2. M5.5 四项的 `eval/blind/` 三个契约回归集已就绪，真实模型复测仍是人工步骤；全局 Top N 不需要新题集（抽取层早已产出正确 Intent）。
-3. M7b 已收口。下一步进入 **M8**，先实现 L2 确定性分流，再接入结构化工具、ReAct 循环和工具轨迹回放。
+3. M8 第一批已落地。`JOIN_SHAPE_UNSUPPORTED` 是首个 Agent 候选，目前返回 `UNANSWERABLE`。下一批先定义与实现结构化工具，再接入预算约束下的 ReAct 循环和轨迹回放。
 4. 页面改动后，本地用真实浏览器重走对应操作。CI 保留 HTTP 回归，浏览器验收在本地执行。
-5. 不要顺手改的事：把 `intent` 类编译失败（`REPORT_GRAIN_MISMATCH`、`TIME_UNRESOLVED`、`TOPN_*`）映射成澄清还是友好拒答，属 L2 路由职责（M8）。目前 `query.py::_finish` 只把 `UNKNOWN_METRIC` 与 `scope/*` 映射成拒答，其余抛裸异常，HTTP 层把它们透传成 422。
+5. 当前 L2 按 `(stage, code)` 的明确规则处理业务失败，未登记的编译异常继续走 HTTP 错误路径。重述共用会话 CAS 与追问预算，审计记录触发它的错误码。
 
 保留 v7 评测产物。复用 BL 题定位问题或迭代时，保留原历史口径，并用新盲测集衡量泛化。
 

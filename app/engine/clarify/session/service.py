@@ -4,9 +4,9 @@ from dataclasses import replace
 from hashlib import sha256
 from uuid import UUID, uuid4
 
-from app.engine.clarify.preparation import _prepare_extraction, prepare_question
+from app.engine.clarify.preparation import Clarification, _prepare_extraction, prepare_question
 from app.engine.clarify.session.errors import SessionError, fail
-from app.engine.clarify.session.models import SessionState, result_from_state
+from app.engine.clarify.session.models import SessionResult, SessionState, result_from_state
 from app.engine.clarify.session.reply import build_reply_messages, parse_reply
 from app.engine.clarify.session.store import SessionStore
 from app.engine.semantic.catalog import SemanticCatalog
@@ -76,6 +76,21 @@ class ClarificationService:
     def show(self, session_id: str, *, owner_key: str):
         _identity(session_id, owner_key)
         return result_from_state(self.store.get(owner_key, session_id))
+
+    def request_restatement(self, result: SessionResult, *, owner_key: str, question: str) -> SessionResult:
+        """让用户重述未能编译的完整问题，并计入同一会话的追问预算。"""
+        _identity(result.session_id, owner_key)
+        old = self.store.get(owner_key, result.session_id)
+        if old.version != result.version:
+            fail("VERSION_CONFLICT", "会话版本已变化。")
+        if old.status != "slots_complete":
+            fail("STATE_INVALID", "只有槽位补齐时才能请求下游重述。")
+        state = self._ask(
+            replace(old, version=old.version + 1, accepted_intent=None),
+            Clarification(reason="restate", question=question),
+        )
+        self.store.compare_and_swap(state, expected_version=result.version)
+        return result_from_state(state, result.completion)
 
     def _from_prepared(self, state, prepared):
         intent = prepared.extraction.intent if prepared.extraction else None

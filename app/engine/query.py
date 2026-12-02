@@ -9,13 +9,8 @@ from typing import TYPE_CHECKING, Literal
 
 from app.engine.audit import QueryRun, SqliteAuditStore, scope_digest, sql_digest
 from app.engine.compiler import compile_sql
-from app.engine.compiler.errors import (
-    COLUMN_NOT_IN_SCOPE,
-    METRIC_OUT_OF_SCOPE,
-    TABLE_NOT_IN_SCOPE,
-    UNKNOWN_METRIC,
-    CompileError,
-)
+from app.engine.compiler.errors import CompileError
+from app.engine.coverage import route_compile_failure
 from app.engine.execution import ExecutionError
 from app.engine.validation import validate_sql
 
@@ -102,22 +97,21 @@ class QueryService:
         try:
             sql = compile_sql(session.intent, self.semantic, scope=scope, dialect="sqlite")
         except CompileError as exc:
-            if (exc.stage, exc.code) == ("symbol_table", UNKNOWN_METRIC):
-                self._record(session, owner_key, catalog_revision, scope, "rejected", note="UNANSWERABLE")
-                return QueryRejection(
-                    "UNANSWERABLE", "当前不支持查询该指标。", session.session_id, session.version
+            decision = route_compile_failure(exc)
+            if decision is None:
+                self._record(session, owner_key, catalog_revision, scope, "compile_failed", note=exc.code)
+                raise
+            if decision.action == "clarify":
+                outcome = self.clarification.request_restatement(
+                    session, owner_key=owner_key, question=decision.message
                 )
-            if exc.stage == "scope" and exc.code in (
-                METRIC_OUT_OF_SCOPE,
-                TABLE_NOT_IN_SCOPE,
-                COLUMN_NOT_IN_SCOPE,
-            ):
-                self._record(session, owner_key, catalog_revision, scope, "rejected", note="OUT_OF_SCOPE")
-                return QueryRejection(
-                    "OUT_OF_SCOPE", "当前权限无法完成该查询。", session.session_id, session.version
-                )
-            self._record(session, owner_key, catalog_revision, scope, "compile_failed", note=exc.code)
-            raise
+                status = "clarified" if outcome.clarification else "rejected"
+                self._record(outcome, owner_key, catalog_revision, scope, status, note=decision.reason)
+                return outcome
+            # 接通受控 Agent 后，只有 action == "agent" 的请求可分流到该路径。
+            code = "OUT_OF_SCOPE" if decision.reason == "OUT_OF_SCOPE" else "UNANSWERABLE"
+            self._record(session, owner_key, catalog_revision, scope, "rejected", note=decision.reason)
+            return QueryRejection(code, decision.message, session.session_id, session.version)
         validation = validate_sql(
             sql, catalog=self.physical, scope=scope, intent=session.intent, dialect="sqlite"
         )
