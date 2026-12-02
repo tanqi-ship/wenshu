@@ -5,7 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from scripts.evaluate_free_sql import CASES, main, run
+from app.config import Settings
+from app.llm.protocol import Completion, LLMTransportError
+from app.llm.replay import ReplayLLM
+from scripts.evaluate_free_sql import CASES, CASSETTES, main, run
 
 EXAMPLE = CASES.with_name("candidates.example.json")
 
@@ -73,3 +76,75 @@ def test_main_writes_machine_readable_report(capsys) -> None:
     output = capsys.readouterr()
     assert json.loads(output.out)["summary"]["free_sql"]["matched"] == 6
     assert "SELECT SUM" not in output.out
+
+
+SETTINGS = Settings(llm_mode="real", llm_model="test-model", llm_thinking="disabled")
+
+
+async def test_paired_run_calls_same_model_once_per_arm_and_case() -> None:
+    snapshots = ["query_execution/AQ-001.json"] * 2 + [
+        "intent_extraction/EX-002.json",
+        "intent_extraction/EX-008.json",
+        "intent_extraction/EX-009.json",
+        "query_execution/AQ-001.json",
+    ]
+    expected_candidates = list(json.loads(EXAMPLE.read_text(encoding="utf-8")).values())
+    calls = []
+
+    class TestClient:
+        async def complete(self, messages, **options):
+            assert options == {"temperature": 0, "max_tokens": 2048, "timeout_s": 30}
+            user = json.loads(messages[-1].content)
+            attempt, arm = divmod(len(calls), 2)
+            calls.append(user["question"])
+            if arm == 0:
+                replay = ReplayLLM(CASSETTES / snapshots[attempt], inner=None, strict=True, autosave=False)
+                response = await replay.complete(messages, **options)
+                return Completion(response.text, model="test-model")
+            assert calls[-2] == calls[-1]
+            assert user["catalog_revision"] == "bank-mini-v1"
+            assert "metrics" in user and "code_map" in user
+            assert {"expected", "principal", "rows", "scope"}.isdisjoint(user)
+            return Completion(json.dumps(expected_candidates[attempt]), model="test-model")
+
+    report = await run(settings=SETTINGS, client=TestClient())
+    assert report["mode"] == "real_paired"
+    assert report["cassettes_sha256"] == {}
+    assert report["model"]["reported"] == ["test-model"]
+    assert report["model"]["call_count"] == report["model"]["max_calls"] == len(calls) == 12
+    assert report["paired"]["both_matched"] == report["paired"]["comparable_cases"] == 6
+
+
+async def test_transport_failure_limits_calls_and_has_no_comparable_denominator() -> None:
+    class BrokenClient:
+        async def complete(self, messages, **options):
+            raise LLMTransportError("offline test detail")
+
+    report = await run(settings=SETTINGS, client=BrokenClient())
+    assert report["model"]["call_count"] == 5
+    assert report["paired"]["comparable_cases"] == 0
+    assert report["summary"]["compiler"]["evaluated_cases"] == 0
+    assert report["summary"]["free_sql"]["evaluated_cases"] == 0
+    assert report["cases"][2]["compiler"]["stage"] == "transport"
+    assert report["cases"][2]["free_sql"]["stage"] == "budget"
+    assert "offline test detail" not in json.dumps(report)
+
+
+async def test_invalid_model_candidate_is_a_protocol_failure() -> None:
+    class InvalidClient:
+        async def complete(self, messages, **options):
+            return Completion('{"kind":"sql","sql":"SELECT 1","scope":"override"}')
+
+    report = await run(settings=SETTINGS, client=InvalidClient())
+    assert report["cases"][0]["free_sql"]["code"] == "CANDIDATE_INVALID"
+    assert report["paired"]["comparable_cases"] == 6
+
+
+def test_real_cli_requires_a_key_in_current_environment(monkeypatch, capsys) -> None:
+    monkeypatch.setenv("WENSHU_LLM_MODE", "real")
+    monkeypatch.setenv("WENSHU_LLM_MODEL", "test-model")
+    monkeypatch.delenv("WENSHU_LLM_API_KEY", raising=False)
+    assert main(["--real"]) == 2
+    output = capsys.readouterr()
+    assert "WENSHU_LLM_API_KEY" in output.err
+    assert not output.out

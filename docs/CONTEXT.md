@@ -3,7 +3,7 @@
 > **用途**：换会话也不丢背景的交接文档。这里只保留**当前状态、下一步和已知坑**；
 > 里程碑历史与落地细节在 `docs/ROADMAP.md`，架构在 `docs/ARCHITECTURE.md`，决策在 `docs/DECISIONS.md`。
 >
-> **最后更新** 2026-12-02，M7b 自由 SQL 离线对照已验收。
+> **最后更新** 2026-12-02，M7b 自由 SQL 同题对照入口已验证，真实运行待配置密钥。
 
 ---
 
@@ -92,7 +92,7 @@
 
 1. 盲测记录里的“报表固定粒度缺口”经核对不是缺口：维度集合必须等于报表粒度是 ADR-0010 的刻意契约，`test_filtering_a_dimension_does_not_allow_dropping_it` 正在钉它。真实缺陷在下游：`query.py::_finish` 只处理 `UNKNOWN_METRIC` 和 `scope/*`，其余 `intent` 类编译失败（`REPORT_GRAIN_MISMATCH`、`MULTI_POINT_WITHOUT_COMPARISON`、`TIME_UNRESOLVED`、`TOPN_*`）会抛裸异常。把这一族映射成澄清或友好拒答属于 L2 路由职责（M8）。
 2. M5.5 四项的 `eval/blind/` 三个契约回归集已就绪，真实模型复测仍是人工步骤；全局 Top N 不需要新题集（抽取层早已产出正确 Intent）。
-3. M7b 离线对照的 6 个样本已跑通，可用 `scripts.evaluate_free_sql --candidates eval/free_sql/candidates.example.json` 复现。真实模型同题对照需要两组使用同一模型和冻结配置，新增外部模型调用须按 `AGENTS.md` 第 10 节确认。之后进入 M8。
+3. M7b 的 6 个离线样本已跑通，`scripts.evaluate_free_sql --real` 已通过模拟客户端验证。用户已同意使用现有 DeepSeek 配置，当前环境缺少 API 密钥。待用真实模型运行并记下两组结果后进入 M8。
 4. 页面改动后，本地用真实浏览器重走对应操作。CI 保留 HTTP 回归，浏览器验收在本地执行。
 5. 不要顺手改的事：把 `intent` 类编译失败（`REPORT_GRAIN_MISMATCH`、`TIME_UNRESOLVED`、`TOPN_*`）映射成澄清还是友好拒答，属 L2 路由职责（M8）。目前 `query.py::_finish` 只把 `UNKNOWN_METRIC` 与 `scope/*` 映射成拒答，其余抛裸异常，HTTP 层把它们透传成 422。
 

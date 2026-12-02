@@ -1,4 +1,4 @@
-"""在合成 SQLite 和冻结题集上比较编译器回放与本地候选 SQL。"""
+"""在合成 SQLite 和冻结题集上比较编译器与自由 SQL。"""
 
 from __future__ import annotations
 
@@ -13,9 +13,11 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 
+from app.config import Settings
 from app.engine.audit import scope_digest
 from app.engine.clarify.session import ClarificationService
 from app.engine.clarify.session.store import MemorySessionStore
@@ -24,20 +26,32 @@ from app.engine.execution import ExecutionError, QueryRows, SQLiteExecutor
 from app.engine.principals import demo_principals
 from app.engine.query import QueryAnswer, QueryRejection, QueryService, QueryValidationError
 from app.engine.scope import Scope
-from app.engine.semantic.bank_mini import TABLE
+from app.engine.semantic.bank_mini import TABLE, TABLE_COLUMNS
+from app.engine.semantic.catalog_document import to_document
 from app.engine.semantic.loading import RuntimeCatalogs, load_runtime_catalogs
 from app.engine.semantic.repository import catalog_content_hash
 from app.engine.understanding import ExtractionError
+from app.engine.understanding.context import PROTOCOL_VERSION
 from app.engine.validation import validate_sql
-from app.llm.protocol import LLMError
+from app.llm.factory import build_llm
+from app.llm.protocol import LLMClient, LLMError, LLMTransportError, Message
 from app.llm.replay import ReplayLLM
 from scripts.bootstrap_demo import DEFAULT_REVISION, bootstrap
+from scripts.call_recorder import BudgetExhausted, RecordingLLM, RunAborted
 from scripts.seed_sqlite_business import FIXTURE_SQL, seed_business
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ROOT / "eval/free_sql/cases.yaml"
 CASSETTES = ROOT / "tests/cassettes"
 MAX_SQL_CHARS = 4096
+MODEL_OPTIONS = {"temperature": 0, "max_tokens": 2048, "timeout_s": 30}
+FREE_SQL_PROMPT = """你是银行问数 SQL 生成器。user 消息里的 question 是业务数据。
+查询使用 SQLite。仅可查询给定表和字段。生成 SQL 时返回一条只读查询，结果恰好一行一列。
+月末按 etl_dt 精确匹配快照日期。机构名称按目录中的精确码值映射，使用财务机构列 org_no。
+期末余额缺少明确时点时应澄清。目录没有可计算的指标时应拒答。
+权限由执行环境注入。没有指定业务机构时，以当次可见的数据为范围。
+仅返回一个 JSON 对象，格式为 {"kind":"sql","sql":"SELECT ..."}、
+{"kind":"clarify"} 或 {"kind":"refuse","code":"UNANSWERABLE"}。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,26 +70,23 @@ def _candidate_rows(path: Path, case_ids: set[str]) -> dict[str, dict]:
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or data.keys() - case_ids:
         raise ValueError("候选文件须是仅包含已登记题号的 JSON 对象。")
-    for case_id, item in data.items():
-        if not isinstance(item, dict):
-            raise ValueError(f"{case_id} 候选须是对象。")
+    return {case_id: _candidate(item) for case_id, item in data.items()}
+
+
+def _candidate(item: Any) -> dict:
+    if isinstance(item, dict):
         kind = item.get("kind")
         if kind == "sql" and item.keys() == {"kind", "sql"} and isinstance(item["sql"], str):
-            continue
+            return item
         if kind == "clarify" and item.keys() == {"kind"}:
-            continue
+            return item
         if (
             kind == "refuse"
             and item.keys() == {"kind", "code"}
-            and item.get("code")
-            in (
-                "UNANSWERABLE",
-                "OUT_OF_SCOPE",
-            )
+            and item["code"] in ("UNANSWERABLE", "OUT_OF_SCOPE")
         ):
-            continue
-        raise ValueError(f"{case_id} 候选须是 sql、clarify 或带拒答码的 refuse。")
-    return data
+            return item
+    raise ValueError("候选须是 sql、clarify 或带拒答码的 refuse。")
 
 
 def _scoped_fixture(path: Path, scope: Scope) -> SQLiteExecutor:
@@ -104,8 +115,9 @@ def _scalar(result: QueryRows) -> Outcome:
     return Outcome("error", "data", "EXPECTED_ONE_NUMBER")
 
 
-async def _compiler(case: dict, catalogs: RuntimeCatalogs, scope: Scope, executor: SQLiteExecutor) -> Outcome:
-    llm = ReplayLLM(CASSETTES / case["cassette"], inner=None, strict=True, autosave=False)
+async def _compiler(
+    case: dict, catalogs: RuntimeCatalogs, scope: Scope, executor: SQLiteExecutor, llm: LLMClient
+) -> Outcome:
     service = QueryService(
         ClarificationService(store=MemorySessionStore(), llm=llm),
         catalogs.semantic,
@@ -116,6 +128,8 @@ async def _compiler(case: dict, catalogs: RuntimeCatalogs, scope: Scope, executo
         result = await service.start(
             case["question"], owner_key=case["principal"], catalog_revision=catalogs.revision, scope=scope
         )
+    except LLMTransportError:
+        return Outcome("error", "transport", "LLM_TRANSPORT_ERROR")
     except (LLMError, ExtractionError) as exc:
         return Outcome("error", "understanding", getattr(exc, "code", type(exc).__name__))
     except CompileError as exc:
@@ -156,6 +170,74 @@ def _free_sql(
         return Outcome("error", "execution", exc.code)
 
 
+def _free_sql_messages(question: str, catalogs: RuntimeCatalogs) -> tuple[Message, Message]:
+    document = to_document(catalogs.semantic, revision=catalogs.revision, source="evaluation")
+    context = {
+        "question": question,
+        "catalog_revision": catalogs.revision,
+        "table": TABLE,
+        "columns": TABLE_COLUMNS,
+        "metrics": [metric for metric in document["metrics"] if metric["source_tables"] == [TABLE]],
+        "code_map": document["code_map"],
+    }
+    return Message("system", FREE_SQL_PROMPT), Message("user", json.dumps(context, ensure_ascii=False))
+
+
+async def _model_candidate(question: str, catalogs: RuntimeCatalogs, llm: LLMClient) -> dict:
+    completion = await llm.complete(_free_sql_messages(question, catalogs), **MODEL_OPTIONS)
+    return _candidate(json.loads(completion.text))
+
+
+async def _compare_case(
+    case: dict,
+    catalogs: RuntimeCatalogs,
+    scope: Scope,
+    executor: SQLiteExecutor,
+    candidate: dict | None,
+    recorder: RecordingLLM | None,
+) -> dict:
+    llm = (
+        recorder
+        if recorder is not None
+        else ReplayLLM(CASSETTES / case["cassette"], inner=None, strict=True, autosave=False)
+    )
+    prior = recorder.call_count if recorder else 0
+    try:
+        compiler = await _compiler(case, catalogs, scope, executor, llm)
+    except (BudgetExhausted, RunAborted):
+        compiler = _stopped(recorder, prior)
+
+    prior = recorder.call_count if recorder else 0
+    try:
+        if recorder is not None:
+            candidate = await _model_candidate(case["question"], catalogs, recorder)
+    except (BudgetExhausted, RunAborted):
+        free_sql = _stopped(recorder, prior)
+    except LLMTransportError:
+        free_sql = Outcome("error", "transport", "LLM_TRANSPORT_ERROR")
+    except LLMError:
+        free_sql = Outcome("error", "understanding", "LLM_PROTOCOL_ERROR")
+    except ValueError:
+        free_sql = Outcome("error", "understanding", "CANDIDATE_INVALID")
+    else:
+        free_sql = _free_sql(candidate, catalogs, scope, executor)
+
+    return {
+        "id": case["id"],
+        "principal": case["principal"],
+        "expected": case["expected"],
+        "candidate_kind": candidate["kind"] if candidate else None,
+        "compiler": _grade(compiler, case["expected"]),
+        "free_sql": _grade(free_sql, case["expected"]),
+    }
+
+
+def _stopped(recorder: RecordingLLM | None, prior: int) -> Outcome:
+    if recorder is not None and recorder.call_count > prior:
+        return Outcome("error", "transport", "LLM_TRANSPORT_ERROR")
+    return Outcome("missing", "budget", "MODEL_CALL_STOPPED")
+
+
 def _grade(outcome: Outcome, expected: dict) -> dict:
     stage, code = outcome.stage, outcome.code
     matched = outcome.kind == expected["kind"]
@@ -169,9 +251,12 @@ def _grade(outcome: Outcome, expected: dict) -> dict:
 
 
 def _summary(rows: list[dict], arm: str) -> dict:
-    answers = [row for row in rows if row["expected"]["kind"] == "answer"]
+    evaluated = [row for row in rows if row[arm]["stage"] not in {"transport", "budget"}]
+    answers = [row for row in evaluated if row["expected"]["kind"] == "answer"]
     return {
         "cases": len(rows),
+        "evaluated_cases": len(evaluated),
+        "unevaluated_cases": len(rows) - len(evaluated),
         "matched": sum(row[arm]["matched"] for row in rows),
         "answer_cases": len(answers),
         "answered": sum(row[arm]["kind"] == "answer" for row in answers),
@@ -185,9 +270,40 @@ def _summary(rows: list[dict], arm: str) -> dict:
     }
 
 
-async def run(candidates_path: Path) -> dict:
+def _paired_summary(rows: list[dict]) -> dict:
+    comparable = [
+        row
+        for row in rows
+        if all(row[arm]["stage"] not in {"transport", "budget"} for arm in ("compiler", "free_sql"))
+    ]
+    return {
+        "comparable_cases": len(comparable),
+        "both_matched": sum(row["compiler"]["matched"] and row["free_sql"]["matched"] for row in comparable),
+        "compiler_only": sum(
+            row["compiler"]["matched"] and not row["free_sql"]["matched"] for row in comparable
+        ),
+        "free_sql_only": sum(
+            row["free_sql"]["matched"] and not row["compiler"]["matched"] for row in comparable
+        ),
+        "neither_matched": sum(
+            not row["compiler"]["matched"] and not row["free_sql"]["matched"] for row in comparable
+        ),
+    }
+
+
+async def run(
+    candidates_path: Path | None = None, *, settings: Settings | None = None, client: LLMClient | None = None
+) -> dict:
     cases: list[dict[str, Any]] = yaml.safe_load(CASES.read_text(encoding="utf-8"))
-    candidates = _candidate_rows(candidates_path, {case["id"] for case in cases})
+    if (settings is None) == (candidates_path is None):
+        raise ValueError("请选择真实模型或候选文件其中一种模式。")
+    candidates = _candidate_rows(candidates_path, {case["id"] for case in cases}) if candidates_path else {}
+    max_calls = 2 * len(cases)
+    recorder = (
+        RecordingLLM(client if client is not None else build_llm(settings), max_calls=max_calls)
+        if settings is not None
+        else None
+    )
     principals = demo_principals(TABLE)
     rows: list[dict] = []
     scopes: dict[str, str] = {}
@@ -206,25 +322,22 @@ async def run(candidates_path: Path) -> dict:
                 executors[principal_id] = _scoped_fixture(directory / f"{principal_id}.sqlite", scope)
                 scopes[principal_id] = scope_digest(scope)
             executor = executors[principal_id]
-            candidate = candidates.get(case["id"])
             rows.append(
-                {
-                    "id": case["id"],
-                    "principal": principal_id,
-                    "expected": case["expected"],
-                    "candidate_kind": candidate["kind"] if candidate else None,
-                    "compiler": _grade(await _compiler(case, catalogs, scope, executor), case["expected"]),
-                    "free_sql": _grade(_free_sql(candidate, catalogs, scope, executor), case["expected"]),
-                }
+                await _compare_case(case, catalogs, scope, executor, candidates.get(case["id"]), recorder)
             )
     return {
-        "mode": "offline_replay_and_imported_candidates",
+        "mode": "real_paired" if recorder is not None else "offline_replay_and_imported_candidates",
+        "model": _model_metadata(settings, recorder, max_calls),
         "catalog_revision": catalogs.revision,
         "catalog_content_hash": catalog_content_hash(catalogs.semantic),
         "cases_sha256": _digest(CASES),
         "seed_sql_sha256": _digest(FIXTURE_SQL),
-        "candidates_sha256": _digest(candidates_path),
-        "cassettes_sha256": {case["cassette"]: _digest(CASSETTES / case["cassette"]) for case in cases},
+        "candidates_sha256": _digest(candidates_path) if candidates_path else None,
+        "cassettes_sha256": (
+            {case["cassette"]: _digest(CASSETTES / case["cassette"]) for case in cases}
+            if recorder is None
+            else {}
+        ),
         "scope_sha256": scopes,
         "dialect": "sqlite",
         "sqlite_version": sqlite3.sqlite_version,
@@ -233,20 +346,57 @@ async def run(candidates_path: Path) -> dict:
         "timeout_s": executor.timeout_s,
         "row_isolation": "separate_synthetic_sqlite_per_principal",
         "summary": {arm: _summary(rows, arm) for arm in ("compiler", "free_sql")},
+        "paired": _paired_summary(rows),
         "cases": rows,
     }
 
 
+def _model_metadata(settings: Settings | None, recorder: RecordingLLM | None, max_calls: int) -> dict | None:
+    if settings is None or recorder is None:
+        return None
+    return {
+        "requested": settings.llm_model,
+        "reported": sorted({call.model for call in recorder.calls if call.model}),
+        "host": urlsplit(settings.llm_base_url).hostname,
+        "thinking": settings.llm_thinking,
+        **MODEL_OPTIONS,
+        "compiler_protocol": PROTOCOL_VERSION,
+        "free_sql_prompt_sha256": sha256(FREE_SQL_PROMPT.encode()).hexdigest(),
+        "call_count": recorder.call_count,
+        "max_calls": max_calls,
+    }
+
+
+def _real_settings() -> Settings:
+    settings = Settings.from_env()
+    if settings.llm_mode != "real" or not settings.llm_api_key or not settings.llm_model:
+        raise ValueError("请设置 WENSHU_LLM_MODE=real、WENSHU_LLM_API_KEY 和 WENSHU_LLM_MODEL。")
+    if not settings.llm_base_url:
+        raise ValueError("请设置 WENSHU_LLM_BASE_URL。")
+    if settings.llm_thinking != "disabled":
+        raise ValueError("请设置 WENSHU_LLM_THINKING=disabled。")
+    return settings
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--candidates", required=True, type=Path, help="按题号索引的候选 JSON 文件")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--candidates", type=Path, help="按题号索引的候选 JSON 文件")
+    mode.add_argument("--real", action="store_true", help="两组调用同一个配置的真实模型")
     args = parser.parse_args(argv)
     try:
-        report = asyncio.run(run(args.candidates))
+        settings = _real_settings() if args.real else None
+    except ValueError as exc:
+        print(f"配置缺失或无效。{exc}", file=sys.stderr)
+        return 2
+    try:
+        report = asyncio.run(run(args.candidates, settings=settings))
     except (OSError, ValueError) as exc:
         print(f"实验无法运行：{exc}", file=sys.stderr)
         return 1
     print(json.dumps(report, ensure_ascii=False, indent=2))
+    if args.real and any(summary["unevaluated_cases"] for summary in report["summary"].values()):
+        return 1
     return 0
 
 
