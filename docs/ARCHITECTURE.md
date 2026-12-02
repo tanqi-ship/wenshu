@@ -367,6 +367,19 @@ SQLite固定SQL与绑定参数、独立短连接；不跨模型IO持有事务，
 
 L2 对外使用固定文案。内部审计记录编译失败原因以及同次语义版本和 `Scope` 摘要。
 
+### 结构化问数工具（M8 第二批）
+
+`engine/tools.py::QueryTools` 绑定服务端提供的 `RuntimeCatalogs`、当次 `Scope`、原问题及只读执行器。`call(name, arguments_json)` 通过白名单调度，各工具使用严格 JSON 参数。
+
+| 工具 | 参数 | 返回 |
+|---|---|---|
+| `lookup_semantics` | `kind` 为 `metric` 或 `dimension`，可选精确业务名称、编码或别名 `name` | 业务标签，最多 50 项，按编码排序 |
+| `check_intent` | `{"intent": {...}}`，沿用 L1 的候选 Intent 字段契约 | L3 编译与 L4 校验状态 |
+| `execute_intent` | 同 `check_intent` | 重新编译和校验，并通过 L5 只读出数 |
+| `request_clarification` | `topic` 为 `metric`、`time_range`、`dimension`、`filter` 或 `query_shape` | 服务端文案，由会话层在后续接入时提交追问 |
+
+语义查找按可见来源与列范围投影业务标签。配置了部分列权限时，指标标签采用保守投影，具体候选仍可交给 `check_intent` 判断可执行性。`ToolResult.observation` 提供给模型，包含语义版本、结果码、业务标签或行数摘要。数据行通过 `ToolResult.rows` 留给服务端生成最终响应。
+
 ### M4.3 / M4.4 离线评测与失败归因（已实现）
 
 `scripts/evaluate.py` 用固定回放跑四套：抽取 20 条、澄清 20 条、黄金 30 条、AQ-001 本地 SQLite 端到端 1 条，共 71 条。
