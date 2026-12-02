@@ -386,6 +386,14 @@ L2 对外使用固定文案。内部审计记录编译失败原因以及同次�
 
 路由 B 审计复用 `query_run` 和 `audit_event`，同一事务保存运行与工具名、提示消息回放键、结果状态和错误码。`scripts.demo_agent` 使用 `tests/cassettes/agent/ranking.json` 重放合成问数用例。真实运行的审计摘要可用于定位工具动作，回放以对应的 cassette 为输入。
 
+### 本地 MCP 适配器（M9）
+
+`app/mcp_server.py` 将 `lookup_semantics`、`check_intent` 与 `execute_intent` 映射到 `QueryTools`。同一实例复用工具参数校验、权限注入、编译、独立校验和只读执行。结果包含语义版本、状态和错误码，`execute_intent` 成功时附上列、数据行与截断标记。权限拒绝用 MCP 的 `isError` 和 `OUT_OF_SCOPE` 返回。
+
+`scripts.serve_mcp` 以 stdio 运行。可信本地启动配置用 `--principal` 选择演示调用方，服务端从 `demo_principals` 取得 `Scope`，并加载当前已发布的目录快照。工具参数只接收语义查找条件或结构化 Intent。发布后重启 MCP 进程即可加载新版本。这个入口面向同一受信本地环境，信任边界是启动进程的配置。
+
+客户端以项目根目录为工作目录，启动 `uv run python -m scripts.serve_mcp --principal branch-b001`。默认读取 `build/catalog.sqlite` 和 `build/business.sqlite`，可用 `--catalog-db` 和 `--business-db` 指定已初始化的文件。`uv run python -m scripts.demo_mcp` 会用临时演示库运行独立客户端。
+
 ### M4.3 / M4.4 离线评测与失败归因（已实现）
 
 `scripts/evaluate.py` 用固定回放跑四套：抽取 20 条、澄清 20 条、黄金 30 条、AQ-001 本地 SQLite 端到端 1 条，共 71 条。

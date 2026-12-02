@@ -3,7 +3,7 @@
 > **用途**：换会话也不丢背景的交接文档。这里只保留**当前状态、下一步和已知坑**；
 > 里程碑历史与落地细节在 `docs/ROADMAP.md`，架构在 `docs/ARCHITECTURE.md`，决策在 `docs/DECISIONS.md`。
 >
-> **最后更新** 2026-12-02，M8 第三批 ReAct 循环已通过离线回放。
+> **最后更新** 2026-12-02，M9 第一批本地 MCP 工具闭环已通过验收。
 
 ---
 
@@ -53,7 +53,7 @@
 | **M7a** | 聊天入口、会话管理、上下文记忆、审计和最小 HTTP 接口 | ✅ 完成 |
 | **M7b** | 语义配置页面、版本发布页面、编译器回归和自由 SQL 对照 | ✅ 配置页已验收，离线与真实模型同题对照均已运行 |
 | **M8** | L2 确定性路由、Tools、ReAct agent 和工具回放 | ✅ L2、工具、ReAct 与轨迹离线回放已验收 |
-| **M9** | MCP Server 和独立运行的完整闭环演示 | ⏳ 未开始 |
+| **M9** | MCP Server 和独立运行的完整闭环演示 | 🔄 本地 MCP 工具已验收，完整演示待串联 |
 
 **现在能做什么**
 
@@ -74,9 +74,11 @@
 - 当前路由 A 和离线测试使用本地演示语义与 SQLite，可独立运行。
 - 已完成目录与语义库、应用与审计库、业务数据库和可选向量存储的持久化设计。批次 1 已建立 `catalog.sqlite`（本地 `build/`，不提交）：`SqliteSemanticRepository.publish/load` 按不可变 revision 整份写入与读回 `SemanticCatalog`，与 `bank_mini.semantic_catalog()` 逐字段含顺序等价（ADR-0025）。批次 2 已接通单文件 YAML 工件：`catalog_document.py` 做目录↔文档的纯函数转换（严格键集、顺序用列表、不写哈希），`scripts/catalog_yaml.py` 做 import/export，PyYAML 不进入 `app/`（ADR-0026）。批次 3 已建立物理目录（`data_source` / `physical_table` / `physical_column` / `physical_key` / `relation_evidence`，**不绑 revision**）：`load_catalog` 产出的校验目录与 `validation_catalog()` 逐表逐列等价（6 表 / 34 列），`scan_sqlite` 能从真实库只读采集表/列/主键，`scan_uniqueness` 只做聚合观测。键与关系证据已可存取，并由批次 4 的发布门禁消费（ADR-0027）。批次 4 已建立治理状态机：`semantic_draft` / `semantic_validation_run` / `semantic_publication` / `semantic_rollback` / `semantic_state`，`validate_catalog` 是纯函数且一次报全部问题（指标来源、别名歧义、非法关系、高风险基数）；校验失败不写 revision、不改当前版本，回滚只切指针不删数据，已用真实执行结果验证复现（ADR-0028）。YAML 导入已接上同一套门禁。批次 5 已建立 `app.sqlite` 的 `query_run` / `audit_event`，并新增 `semantic/loading.py`：`demo_query` 现在从治理层一次取齐 revision/语义/物理目录，不再硬编码版本、也不再手写第三份物理目录。审计**只存摘要与计数**，不存权限原文、SQL 原文和结果数据（有字节级测试盯着），且被拒绝与校验失败的运行也留痕（ADR-0029）。`bank_mini` 保持纯 fixture，23 个测试文件零改动；`evaluate_real` 仍走 fixture，接线留待人工复测。
 
+- M9 第一批通过 `scripts.serve_mcp` 以本地 stdio 暴露 `lookup_semantics`、`check_intent` 与 `execute_intent`，复用 `QueryTools`。启动时绑定调用方和当前已发布的语义版本。`uv run python -m scripts.demo_mcp` 使用独立客户端，B001 查到贷款余额 12,660,000 元，无可见表的调用方收到 `OUT_OF_SCOPE`。回归测试确认拒绝发生在执行器调用前。Ruff 两项通过，pytest 2006 项通过，黄金 SQL 31/31，离线评测 72/72。
+
 **现在还不能做什么**
 
-- MCP Server 与外部客户端调用待接入。Agent 的真实模型效果待评测。
+- M9 的语义发布、聊天会话、双路由、结果审计和 MCP 调用待串成一次完整演示。Agent 的真实模型效果待评测。
 - 真实用户问法的准确率和 Agent 路由效果待验证。
 - 真实模型基线只覆盖 30 条规范问法、单模型单版本；不能当作真实用户准确率或生产可用。
 - `retrieval/` 目前是占位。L2 编译失败分流在 `engine/coverage/`，澄清会话在 `engine/clarify/session/`。
@@ -92,7 +94,7 @@
 
 1. 报表仍按 ADR-0010 的固定粒度查询。L2 遇到已登记的报表粒度、时间或排名问题时，通过原会话请求重述，用户可按报表粒度提问或显式选择明细口径。
 2. M5.5 四项的 `eval/blind/` 三个契约回归集已就绪，真实模型复测仍是人工步骤；全局 Top N 不需要新题集（抽取层早已产出正确 Intent）。
-3. `QueryService` 配置 `ReActAgent` 后，`JOIN_SHAPE_UNSUPPORTED` 进入路由 B。运行 `uv run python -m scripts.demo_agent` 可以复现 3 次工具调用后出数的轨迹。M9 接入 MCP。
+3. `QueryService` 配置 `ReActAgent` 后，`JOIN_SHAPE_UNSUPPORTED` 进入路由 B。运行 `uv run python -m scripts.demo_agent` 可以复现 3 次工具调用后出数的轨迹。M9 下一批按路线图串联完整演示，复用本批 MCP 客户端与演示环境。
 4. 页面改动后，本地用真实浏览器重走对应操作。CI 保留 HTTP 回归，浏览器验收在本地执行。
 5. 当前 L2 按 `(stage, code)` 处理已登记的业务失败。`engine/tools.py` 提供语义查找、候选检查、只读执行和澄清提议。ReAct 使用 `ToolResult.observation` 构造工具反馈，`rows` 交给服务端组装答案。
 

@@ -39,6 +39,14 @@ uv run python -m scripts.demo_session start --case SS-001
 uv run python -m scripts.trace_compile
 ```
 
+本地 MCP 演示使用临时演示库，独立客户端会列出工具、查找语义、读取 B001 分行数据并验证权限拒绝。
+
+```powershell
+uv run python -m scripts.demo_mcp
+```
+
+客户端启动配置见 [ARCHITECTURE.md](docs/ARCHITECTURE.md#本地-mcp-适配器m9)。
+
 真实模型配置和运行方式见 [EVALUATION.md](docs/EVALUATION.md)。
 
 ## 文档索引
