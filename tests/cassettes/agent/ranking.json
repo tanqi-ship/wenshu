@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "model": "fake",
+  "entries": {
+    "124f5cfbc62c746e": {
+      "text": "{\"metrics\": [\"贷款余额\"], \"time\": {\"grain\": \"month_end\", \"points\": [\"2026-04-30\"]}, \"top_n\": 2, \"unresolved\": [], \"dimensions\": [\"上级机构\"]}",
+      "model": "fake",
+      "prompt_tokens": 0,
+      "completion_tokens": 0
+    },
+    "1d24f1d4df33c08c": {
+      "text": "{\"tool\": \"execute_intent\", \"args\": {\"intent\": {\"metrics\": [\"贷款余额\"], \"time\": {\"grain\": \"month_end\", \"points\": [\"2026-04-30\"]}, \"top_n\": 2, \"unresolved\": [], \"dimensions\": [\"机构\"]}}}",
+      "model": "fake",
+      "prompt_tokens": 0,
+      "completion_tokens": 0
+    },
+    "57a742be0d78c820": {
+      "text": "{\"tool\": \"lookup_semantics\", \"args\": {\"kind\": \"dimension\", \"name\": \"机构\"}}",
+      "model": "fake",
+      "prompt_tokens": 0,
+      "completion_tokens": 0
+    },
+    "d497e6a365739627": {
+      "text": "{\"tool\": \"check_intent\", \"args\": {\"intent\": {\"metrics\": [\"贷款余额\"], \"time\": {\"grain\": \"month_end\", \"points\": [\"2026-04-30\"]}, \"top_n\": 2, \"unresolved\": [], \"dimensions\": [\"机构\"]}}}",
+      "model": "fake",
+      "prompt_tokens": 0,
+      "completion_tokens": 0
+    }
+  }
+}

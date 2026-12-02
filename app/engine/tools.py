@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Literal
 
+from app.engine.audit import sql_digest
 from app.engine.clarify.session.errors import SessionError
 from app.engine.clarify.session.json_boundary import encode_json, strict_loads
 from app.engine.compiler import compile_sql
@@ -21,6 +22,7 @@ from app.engine.understanding.schema import MAX_RESPONSE_CHARS, parse_intent
 from app.engine.validation import validate_sql
 
 ToolStatus = Literal["ok", "error", "clarification"]
+TOOL_NAMES = ("lookup_semantics", "check_intent", "execute_intent", "request_clarification")
 LOOKUP_LIMIT = 50
 _CLARIFICATIONS = {
     "metric": "请明确要查询的业务指标。",
@@ -46,6 +48,7 @@ class ToolResult:
     observation: ToolObservation
     #: 仅供服务端组装最终响应。模型观察值只使用 observation。
     rows: QueryRows | None = field(default=None, repr=False)
+    sql_digest: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,7 +76,7 @@ class QueryTools:
 
     async def call(self, name: str, arguments_json: str) -> ToolResult:
         """只接收白名单工具名和严格 JSON 参数。"""
-        if name not in ("lookup_semantics", "check_intent", "execute_intent", "request_clarification"):
+        if name not in TOOL_NAMES:
             return self._result("error", "UNKNOWN_TOOL")
         try:
             arguments = strict_loads(
@@ -193,9 +196,17 @@ class QueryTools:
             rows = await asyncio.to_thread(self.executor.execute, sql)
         except ExecutionError as exc:
             return self._result("error", exc.code)
-        return self._result("ok", rows=rows, row_count=len(rows.rows), truncated=rows.truncated)
+        return self._result(
+            "ok", rows=rows, query_digest=sql_digest(sql), row_count=len(rows.rows), truncated=rows.truncated
+        )
 
     def _result(
-        self, status: ToolStatus, code: str = "", *, rows: QueryRows | None = None, **details: Any
+        self,
+        status: ToolStatus,
+        code: str = "",
+        *,
+        rows: QueryRows | None = None,
+        query_digest: str = "",
+        **details: Any,
     ) -> ToolResult:
-        return ToolResult(ToolObservation(self.catalogs.revision, status, code, details), rows)
+        return ToolResult(ToolObservation(self.catalogs.revision, status, code, details), rows, query_digest)

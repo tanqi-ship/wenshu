@@ -23,6 +23,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 
 from app.api import create_app
+from app.engine.agent import ReActAgent
 from app.engine.audit import SqliteAuditStore
 from app.engine.chat import SqliteChatStore
 from app.engine.clarify.session import ClarificationService, SQLiteSessionStore
@@ -108,14 +109,14 @@ def build_app(
     chat.initialize()
     audit = SqliteAuditStore(app_db)
     audit.initialize()
+    llm = CassetteChain(cassettes)
     service = QueryService(
-        ClarificationService(
-            store=SQLiteSessionStore(session_db), llm=CassetteChain(cassettes), max_rounds=max_rounds
-        ),
+        ClarificationService(store=SQLiteSessionStore(session_db), llm=llm, max_rounds=max_rounds),
         catalogs.semantic,
         catalogs.physical,
         SQLiteExecutor(business_db),
         audit,
+        agent=ReActAgent(llm),
     )
     app = create_app(
         service=service,

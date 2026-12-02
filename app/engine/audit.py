@@ -71,7 +71,7 @@ _DDL = (
 )
 
 #: 本轮只有路由 A（确定性编译器）。路由 B 属 M8，届时在此登记新值。
-ROUTES = frozenset({"compiler"})
+ROUTES = frozenset({"compiler", "agent"})
 STATUSES = frozenset(
     {"answered", "rejected", "clarified", "validation_failed", "compile_failed", "execution_failed"}
 )
@@ -168,7 +168,7 @@ class SqliteAuditStore:
                     f"审计库结构版本是 {row[0]}，当前代码只支持 {SCHEMA_VERSION}。",
                 )
 
-    def record(self, run: QueryRun) -> int:
+    def record(self, run: QueryRun, *, events: tuple[tuple[str, str], ...] = ()) -> int:
         """写入一次运行，返回 ``run_id``。校验失败也要留痕，否则审计只看得到成功。"""
         if run.route not in ROUTES:
             _fail("RUN_INVALID", f"未知路由：{run.route!r}。")
@@ -202,7 +202,12 @@ class SqliteAuditStore:
                     run.note,
                 ),
             )
-            return int(cursor.lastrowid)
+            run_id = int(cursor.lastrowid)
+            db.executemany(
+                "INSERT INTO audit_event (run_id, kind, detail) VALUES (?, ?, ?)",
+                ((run_id, kind, detail) for kind, detail in events),
+            )
+            return run_id
 
     def event(self, run_id: int, kind: str, detail: str = "") -> None:
         """追加一条审计事件。``detail`` 不得写入权限原文或结果数据。"""

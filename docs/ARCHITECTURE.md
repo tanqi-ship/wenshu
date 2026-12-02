@@ -363,7 +363,7 @@ SQLite固定SQL与绑定参数、独立短连接；不跨模型IO持有事务，
 
 - 典型澄清包括缺少统计时间、排名主体、报表粒度不匹配。通过原会话的 CAS 写入重述状态，用户提交完整问题后重新走 L1，共用现有追问预算。
 - 未登记指标和已明确不支持的查询组合返回 `UNANSWERABLE`。已登记的权限失败返回 `OUT_OF_SCOPE`。
-- 当前把 `JOIN_SHAPE_UNSUPPORTED` 标记为 Agent 候选，执行路径暂返回 `UNANSWERABLE`。未登记的编译异常保持原失败路径。
+- `JOIN_SHAPE_UNSUPPORTED` 是 Agent 候选。配置了 `ReActAgent` 的服务调用路由 B。未配置时返回 `UNANSWERABLE`。
 
 L2 对外使用固定文案。内部审计记录编译失败原因以及同次语义版本和 `Scope` 摘要。
 
@@ -379,6 +379,12 @@ L2 对外使用固定文案。内部审计记录编译失败原因以及同次�
 | `request_clarification` | `topic` 为 `metric`、`time_range`、`dimension`、`filter` 或 `query_shape` | 服务端文案，由会话层在后续接入时提交追问 |
 
 语义查找按可见来源与列范围投影业务标签。配置了部分列权限时，指标标签采用保守投影，具体候选仍可交给 `check_intent` 判断可执行性。`ToolResult.observation` 提供给模型，包含语义版本、结果码、业务标签或行数摘要。数据行通过 `ToolResult.rows` 留给服务端生成最终响应。
+
+### 受控 ReAct 循环（M8 第三批）
+
+`engine/agent.py::ReActAgent` 每轮从同一个模型客户端取得一个 JSON 工具动作，以 `ToolResult.observation` 为下一轮输入。默认最多 6 次 Agent 模型调用，每次输出上限 1024 tokens，整个循环共用 20 秒。执行成功、提出澄清、权限拒绝、动作协议错误或预算耗尽时终止。SQLite 执行保留自身的只读查询超时。
+
+路由 B 审计复用 `query_run` 和 `audit_event`，同一事务保存运行与工具名、提示消息回放键、结果状态和错误码。`scripts.demo_agent` 使用 `tests/cassettes/agent/ranking.json` 重放合成问数用例。真实运行的审计摘要可用于定位工具动作，回放以对应的 cassette 为输入。
 
 ### M4.3 / M4.4 离线评测与失败归因（已实现）
 

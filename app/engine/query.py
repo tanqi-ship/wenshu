@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from time import monotonic
 from typing import TYPE_CHECKING, Literal
 
+from app.engine.agent import ReActAgent
 from app.engine.audit import QueryRun, SqliteAuditStore, scope_digest, sql_digest
 from app.engine.compiler import compile_sql
 from app.engine.compiler.errors import CompileError
 from app.engine.coverage import route_compile_failure
 from app.engine.execution import ExecutionError
+from app.engine.semantic.loading import RuntimeCatalogs
+from app.engine.tools import QueryTools
+from app.engine.understanding.context import stable_json
 from app.engine.validation import validate_sql
+from app.llm.protocol import ReplayMiss
 
 if TYPE_CHECKING:
     from app.engine.clarify.session import ClarificationService, SessionResult
@@ -52,6 +57,7 @@ class QueryService:
     #: 可选审计存储。不传则行为与以前完全一致；传了则每次运行都留痕，
     #: 包括被拒绝和校验失败的——只记成功的审计等于没有审计。
     audit: SqliteAuditStore | None = None
+    agent: ReActAgent | None = None
 
     async def start(
         self, question: str, *, owner_key: str, catalog_revision: str, scope: Scope
@@ -108,7 +114,14 @@ class QueryService:
                 status = "clarified" if outcome.clarification else "rejected"
                 self._record(outcome, owner_key, catalog_revision, scope, status, note=decision.reason)
                 return outcome
-            # 接通受控 Agent 后，只有 action == "agent" 的请求可分流到该路径。
+            if decision.action == "agent" and self.agent is not None:
+                return await self._run_agent(
+                    session,
+                    scope,
+                    owner_key=owner_key,
+                    catalog_revision=catalog_revision,
+                    reason=decision.reason,
+                )
             code = "OUT_OF_SCOPE" if decision.reason == "OUT_OF_SCOPE" else "UNANSWERABLE"
             self._record(session, owner_key, catalog_revision, scope, "rejected", note=decision.reason)
             return QueryRejection(code, decision.message, session.session_id, session.version)
@@ -154,6 +167,80 @@ class QueryService:
         )
         return QueryAnswer(session, result)
 
+    async def _run_agent(
+        self, session: SessionResult, scope: Scope, *, owner_key: str, catalog_revision: str, reason: str
+    ) -> SessionResult | QueryAnswer | QueryRejection:
+        assert self.agent is not None and session.intent is not None
+        accepted = self.clarification.store.get(owner_key, session.session_id)
+        tools = QueryTools(
+            RuntimeCatalogs(catalog_revision, self.semantic, self.physical),
+            scope,
+            self.executor,
+            accepted.accepted_question,
+        )
+        try:
+            outcome = await self.agent.run(tools, session.intent, reason=reason)
+        except ReplayMiss:
+            self._record(
+                session,
+                owner_key,
+                catalog_revision,
+                scope,
+                "rejected",
+                route="agent",
+                note="AGENT_REPLAY_MISS",
+                events=(("agent_routed", reason),),
+            )
+            raise
+        events = (
+            ("agent_routed", reason),
+            *(("agent_step", stable_json(asdict(step))) for step in outcome.steps),
+        )
+        if outcome.status == "answer":
+            assert outcome.result is not None and outcome.result.rows is not None
+            rows = outcome.result.rows
+            self._record(
+                session,
+                owner_key,
+                catalog_revision,
+                scope,
+                "answered",
+                route="agent",
+                events=events,
+                precomputed_digest=outcome.result.sql_digest,
+                row_count=len(rows.rows),
+                truncated=rows.truncated,
+            )
+            return QueryAnswer(session, rows)
+        if outcome.status == "clarification":
+            assert outcome.result is not None
+            clarified = self.clarification.request_restatement(
+                session, owner_key=owner_key, question=outcome.result.observation.details["question"]
+            )
+            status = "clarified" if clarified.clarification else "rejected"
+            self._record(clarified, owner_key, catalog_revision, scope, status, route="agent", events=events)
+            return clarified
+        self._record(
+            session,
+            owner_key,
+            catalog_revision,
+            scope,
+            "rejected",
+            note=outcome.code,
+            route="agent",
+            events=events,
+        )
+        if outcome.code == "OUT_OF_SCOPE":
+            return QueryRejection(
+                "OUT_OF_SCOPE", "当前权限无法完成该查询。", session.session_id, session.version
+            )
+        message = {
+            "AGENT_TIMEOUT": "查询探索已超时。",
+            "AGENT_BUDGET_EXHAUSTED": "查询探索次数已达上限，请缩小查询范围或补充条件。",
+            "AGENT_MODEL_ERROR": "查询探索服务暂不可用。",
+        }.get(outcome.code, "当前无法完成这种查询组合。")
+        return QueryRejection("UNANSWERABLE", message, session.session_id, session.version)
+
     def _record(
         self,
         session: SessionResult,
@@ -168,6 +255,9 @@ class QueryService:
         truncated: bool = False,
         elapsed_ms: int = 0,
         note: str = "",
+        route: str = "compiler",
+        events: tuple[tuple[str, str], ...] = (),
+        precomputed_digest: str = "",
     ) -> None:
         """写审计。只存摘要与计数，不存权限原文、SQL 原文和结果数据。"""
         if self.audit is None:
@@ -179,13 +269,15 @@ class QueryService:
                 catalog_revision=catalog_revision,
                 scope_digest=scope_digest(scope),
                 status=status,
+                route=route,
                 validation_codes=codes,
-                sql_digest=sql_digest(sql) if sql else "",
+                sql_digest=sql_digest(sql) if sql else precomputed_digest,
                 row_count=row_count,
                 truncated=truncated,
                 elapsed_ms=elapsed_ms,
                 note=note,
-            )
+            ),
+            events=events,
         )
 
 
