@@ -87,14 +87,20 @@ class PrincipalRegistry:
         )
 
 
-def demo_principals(table: str) -> PrincipalRegistry:
+def demo_principals(table: str, *, head_office_extra_tables: tuple[str, ...] = ()) -> PrincipalRegistry:
     """演示域调用方。权限形状与 `scripts/demo_query.py::demo_scope` 一致。
 
     表名由调用方传入，不在这里硬编码 fixture，机制与演示数据分开。
     """
     return PrincipalRegistry(
         [
-            Principal("head-office", "head-office", "总行（全行可见）", Scope.of([table]), can_govern=True),
+            Principal(
+                "head-office",
+                "head-office",
+                "总行（全行可见）",
+                Scope.of([table, *head_office_extra_tables]),
+                can_govern=True,
+            ),
             Principal(
                 "branch-b001",
                 "branch-b001",

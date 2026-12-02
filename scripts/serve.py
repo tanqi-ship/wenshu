@@ -1,21 +1,16 @@
-"""启动回放演示服务、聊天页和语义治理工作区。
+"""启动聊天服务和语义治理工作区。
 
-默认是**回放演示**：只回答 cassette 覆盖的问题，不调真实模型，也不需要密钥。
-换一份 cassette 就能换演示题目；接真实模型属人工步骤（需要密钥），与 evaluate_real
-一样不在本脚本的默认路径里。
+回放：uv run python -m scripts.serve
+真实模型：uv run --env-file .env python -m scripts.serve --llm-mode real
 
-默认只监听 127.0.0.1。principal 映射不是认证（ADR-0031），不要把它暴露到公网。
-
-用法::
-
-    uv run python -m scripts.serve
-    uv run python -m scripts.serve --port 8010 --business-db build/demo.sqlite
+默认监听 127.0.0.1。调用方采用本地演示映射（ADR-0031）。
 """
 
 from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import uvicorn
@@ -23,6 +18,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 
 from app.api import create_app
+from app.config import Settings
 from app.engine.agent import ReActAgent
 from app.engine.audit import SqliteAuditStore
 from app.engine.chat import SqliteChatStore
@@ -30,14 +26,17 @@ from app.engine.clarify.session import ClarificationService, SQLiteSessionStore
 from app.engine.execution import SQLiteExecutor
 from app.engine.principals import PrincipalRegistry, demo_principals
 from app.engine.query import QueryService
-from app.engine.semantic.bank_mini import TABLE
+from app.engine.semantic.bank_mini import ORG_TABLE, TABLE
 from app.engine.semantic.governance import SemanticGovernance
 from app.engine.semantic.loading import load_runtime_catalogs
 from app.engine.semantic.physical import SqlitePhysicalRepository
 from app.engine.semantic.repository import SqliteSemanticRepository
-from app.llm.protocol import Completion, Message
+from app.llm.factory import build_llm
+from app.llm.protocol import Completion, LLMClient, Message
 from app.llm.replay import ReplayLLM, ReplayMiss
-from scripts.bootstrap_demo import SOURCE_ID, bootstrap
+from scripts.bootstrap_demo import DEFAULT_REVISION, SOURCE_ID, bootstrap
+from scripts.demo_agent import CASSETTE
+from scripts.demo_agent import QUESTION as AGENT_QUESTION
 from scripts.demo_query import AQ_001_CASSETTE, AQ_001_QUESTION
 from scripts.seed_sqlite_business import seed_business
 
@@ -46,7 +45,7 @@ SS002_QUESTION = "2026年4月末"
 SS002_ANSWER = "贷款余额"
 SS002_START = Path("tests/cassettes/intent_extraction/EX-018.json")
 SS002_REPLY = Path("tests/cassettes/clarification_session/SS-002-reply-1.json")
-DEFAULT_CASSETTES = (AQ_001_CASSETTE, SS002_START, SS002_REPLY)
+DEFAULT_CASSETTES = (AQ_001_CASSETTE, SS002_START, SS002_REPLY, CASSETTE)
 
 _STATIC = Path(__file__).resolve().parent.parent / "app" / "api" / "static"
 
@@ -93,6 +92,7 @@ def build_app(
     cassettes: Sequence[Path] = DEFAULT_CASSETTES,
     max_rounds: int = 2,
     principals: PrincipalRegistry | None = None,
+    real_llm: LLMClient | None = None,
 ) -> FastAPI:
     """装配一份可运行的应用。四个库分文件，业务库只读。"""
     if business_db in (session_db, app_db, catalog_db):
@@ -110,7 +110,7 @@ def build_app(
     chat.initialize()
     audit = SqliteAuditStore(app_db)
     audit.initialize()
-    llm = CassetteChain(cassettes)
+    llm = real_llm if real_llm is not None else CassetteChain(cassettes)
     service = QueryService(
         ClarificationService(store=SQLiteSessionStore(session_db), llm=llm, max_rounds=max_rounds),
         catalogs.semantic,
@@ -122,7 +122,7 @@ def build_app(
     app = create_app(
         service=service,
         chat=chat,
-        principals=principals or demo_principals(TABLE),
+        principals=principals or demo_principals(TABLE, head_office_extra_tables=(ORG_TABLE,)),
         catalog_revision=catalogs.revision,
         governance=governance,
     )
@@ -137,36 +137,52 @@ def build_app(
 
     @app.get("/api/demo")
     def demo_hints() -> dict[str, object]:
-        """给页面的演示提示：当前是回放模式，只有这些题目能答。"""
+        revision = app.state.active_query[1]
+        questions = [
+            {"question": AQ_001_QUESTION, "note": "全行贷款余额"},
+            {"question": SS002_QUESTION, "note": "补充指标名称，例如贷款余额"},
+        ]
+        if real_llm is not None:
+            questions.append({"question": AGENT_QUESTION, "note": "机构排名，路由取决于实际意图"})
+        elif CASSETTE in cassettes and revision == DEFAULT_REVISION:
+            questions.append({"question": AGENT_QUESTION, "note": "选择总行，回放路由 B"})
         return {
-            "mode": "replay",
-            "catalog_revision": app.state.active_query[1],
-            "questions": [
-                {"question": AQ_001_QUESTION, "note": "直接出数"},
-                {"question": SS002_QUESTION, "note": f"先澄清指标，补答「{SS002_ANSWER}」后出数"},
-            ],
+            "mode": "real" if real_llm is not None else "replay",
+            "catalog_revision": revision,
+            "questions": questions,
         }
 
     return app
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="启动 wenshu 最小聊天服务（回放演示）。")
+    parser = argparse.ArgumentParser(description="启动 wenshu 本地聊天服务。")
     parser.add_argument("--catalog-db", type=Path, default=Path("build/catalog.sqlite"))
     parser.add_argument("--app-db", type=Path, default=Path("build/app.sqlite"))
     parser.add_argument("--session-db", type=Path, default=Path("build/session.sqlite"))
     parser.add_argument("--business-db", type=Path, default=Path("build/business.sqlite"))
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--llm-mode", choices=("replay", "real"), default="replay")
     args = parser.parse_args(argv)
+
+    real_llm = None
+    if args.llm_mode == "real":
+        try:
+            settings = replace(Settings.from_env(), llm_mode="real")
+            settings.validate()
+            real_llm = build_llm(settings)
+        except ValueError:
+            parser.error("真实模式配置无效，请检查 WENSHU_LLM_BASE_URL、WENSHU_LLM_MODEL 和其他模型变量。")
 
     app = build_app(
         catalog_db=args.catalog_db,
         app_db=args.app_db,
         session_db=args.session_db,
         business_db=args.business_db,
+        real_llm=real_llm,
     )
-    print(f"聊天页：http://{args.host}:{args.port}/（回放演示，只答固定题目）")
+    print(f"聊天页：http://{args.host}:{args.port}/（{args.llm_mode} 模式）")
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
     return 0
 

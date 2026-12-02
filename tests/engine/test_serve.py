@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -18,8 +19,11 @@ from app.engine.audit import SqliteAuditStore
 from app.engine.chat import SqliteChatStore
 from app.engine.semantic.bank_mini import semantic_catalog
 from app.engine.understanding.context import build_messages
+from app.llm.fake import FakeLLM
 from app.llm.protocol import Message
 from app.llm.replay import ReplayMiss
+from scripts import serve
+from scripts.demo_agent import QUESTION as AGENT_QUESTION
 from scripts.demo_query import AQ_001_QUESTION
 from scripts.serve import (
     DEFAULT_CASSETTES,
@@ -84,7 +88,7 @@ def test_business_db_is_seeded_when_missing(env) -> None:
     body = env.client.get("/api/demo").json()
     assert body["mode"] == "replay"
     assert body["catalog_revision"] == "bank-mini-v1"
-    assert [q["question"] for q in body["questions"]] == [AQ_001_QUESTION, SS002_QUESTION]
+    assert [q["question"] for q in body["questions"]] == [AQ_001_QUESTION, SS002_QUESTION, AGENT_QUESTION]
 
 
 def test_business_db_must_not_share_file(tmp_path) -> None:
@@ -191,6 +195,7 @@ def test_ask_answers_in_the_served_app(env) -> None:
     assert body["kind"] == "answer"
     assert body["result"]["rows"]
     assert body["catalog_revision"] == "bank-mini-v1"
+    assert body["execution"] == {"route": "compiler", "catalog_revision": "bank-mini-v1", "steps": []}
 
 
 def test_clarify_then_reply_across_requests(env) -> None:
@@ -281,3 +286,77 @@ def test_audit_and_chat_share_the_app_db(env) -> None:
     raw = env.app_db.read_bytes()
     assert b"SELECT" not in raw
     assert b"current_balnc_cny" not in raw
+
+
+def test_agent_route_and_tool_steps_are_visible_to_thread_owner(env) -> None:
+    body = env.client.post("/api/ask", json={"question": AGENT_QUESTION}, headers=HEAD).json()
+    assert body["kind"] == "answer"
+    assert body["result"]["rows"] == [["B001", "渝北支行", 12660000.0], ["B002", "江北支行", 7550000.0]]
+    execution = body["execution"]
+    assert execution == {
+        "route": "agent",
+        "catalog_revision": "bank-mini-v1",
+        "steps": [
+            {"tool": name, "status": "ok", "code": ""}
+            for name in ("lookup_semantics", "check_intent", "execute_intent")
+        ],
+    }
+    path = f"/api/threads/{body['thread_id']}/messages"
+    history = env.client.get(path, headers=HEAD).json()
+    assert history["messages"][-1]["execution"] == execution
+    assert "result" not in history["messages"][-1]
+    assert env.client.get(path, headers=B001).status_code == 404
+    denied = env.client.post("/api/ask", json={"question": AGENT_QUESTION}, headers=B001).json()
+    assert denied["kind"] == "rejection"
+    assert denied["execution"]["steps"] == []
+
+
+def test_real_mode_cli_uses_configured_client_for_new_question_and_reply(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("WENSHU_LLM_MODE", "fake")
+    monkeypatch.setenv("WENSHU_LLM_BASE_URL", "https://test.invalid/v1")
+    monkeypatch.setenv("WENSHU_LLM_API_KEY", "test-key")
+    monkeypatch.setenv("WENSHU_LLM_MODEL", "test-model")
+    new_question = "想知道四月底累计多少不良贷款？"
+    followup = "不良贷款余额"
+    month_end = {"grain": "month_end", "points": ["2026-04-30"]}
+    llm = FakeLLM(
+        [
+            json.dumps({"metrics": [followup], "time": month_end, "unresolved": []}),
+            json.dumps({"metrics": [], "time": month_end, "unresolved": []}),
+            json.dumps({"slot": "metric", "status": "filled", "value": [followup], "unresolved": []}),
+        ]
+    )
+
+    def build_model(settings):
+        assert settings.llm_mode == "real"
+        assert (settings.llm_model, settings.llm_api_key) == ("test-model", "test-key")
+        return llm
+
+    def run_server(app, **kwargs):
+        client = TestClient(app)
+        assert client.get("/api/demo").json()["mode"] == "real"
+        direct = client.post("/api/ask", json={"question": new_question}, headers=HEAD).json()
+        assert direct["kind"] == "answer"
+        assert direct["result"]["rows"] == [[5450000.0]]
+        first = client.post("/api/ask", json={"question": "只问 2026 年四月末"}, headers=HEAD).json()
+        assert first["kind"] == "clarification"
+        assert first["execution"] is None
+        payload = {
+            "thread_id": first["thread_id"],
+            "session_id": first["session_id"],
+            "expected_version": first["version"],
+            "answer": followup,
+        }
+        second = client.post("/api/ask", json=payload, headers=HEAD).json()
+        assert second["kind"] == "answer"
+        assert second["result"] == direct["result"]
+        assert second["execution"]["route"] == "compiler"
+
+    monkeypatch.setattr(serve, "build_llm", build_model)
+    monkeypatch.setattr(serve.uvicorn, "run", run_server)
+    paths = [
+        arg
+        for name in ("catalog", "app", "session", "business")
+        for arg in (f"--{name}-db", str(tmp_path / f"{name}.sqlite"))
+    ]
+    assert serve.main(["--llm-mode", "real", *paths]) == 0

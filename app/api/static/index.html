@@ -77,6 +77,12 @@
   th { background: var(--bg); font-weight: 600; text-align: right; }
   td:first-child, th:first-child { text-align: left; }
   .note { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .execution { margin: 8px 0 2px; padding-left: 9px; border-left: 2px solid var(--line);
+    font-size: 12px; color: var(--accent); white-space: normal; }
+  .execution.agent { border-color: var(--ok); color: var(--ok); }
+  .execution small { margin-inline-start: 8px; color: var(--muted); }
+  .execution summary { cursor: pointer; }
+  .execution ol { margin: 4px 0 0; padding-left: 20px; font-family: var(--mono); }
   footer { border-top: 1px solid var(--line); background: var(--card); padding: 12px 22px; }
   #pending {
     display: none; align-items: center; gap: 10px; margin-bottom: 9px; padding: 7px 11px;
@@ -101,8 +107,7 @@
 <header>
   <h1>wenshu · 语义问数</h1>
   <span class="tag rev" id="revision">版本加载中</span>
-  <span class="tag" id="mode">回放演示</span>
-  <span class="hint">SQL 由编译器生成，模型只负责理解问题</span>
+  <span class="tag" id="mode">模式加载中</span>
   <a id="governance" href="/governance" hidden>语义治理 →</a>
 </header>
 <main>
@@ -115,7 +120,7 @@
     <div class="threads" id="threads"></div>
     <h2>演示题目</h2>
     <div class="demo" id="demo"></div>
-    <p class="hint">回放模式只答这些题目；换问题需要真实模型密钥。</p>
+    <p class="hint" id="mode-hint"></p>
   </aside>
   <section>
     <div id="stream"><p class="empty">问一个数字，或点左侧的演示题目。</p></div>
@@ -130,7 +135,7 @@
   </section>
 </main>
 <script>
-const state = { principal: "", threadId: "", pending: null, busy: false };
+const state = { principal: "", threadId: "", pending: null, busy: false, mode: "" };
 const el = (id) => document.getElementById(id);
 
 async function api(path, options = {}) {
@@ -167,6 +172,32 @@ function bubble(role, kind, text) {
   el("stream").appendChild(row);
   el("stream").scrollTop = el("stream").scrollHeight;
   return box;
+}
+
+function renderExecution(box, execution) {
+  if (!execution) return;
+  const isAgent = execution.route === "agent";
+  const hasSteps = execution.steps.length > 0;
+  const item = document.createElement(hasSteps ? "details" : "div");
+  item.className = "execution" + (isAgent ? " agent" : "");
+  const label = document.createElement(hasSteps ? "summary" : "div");
+  label.textContent = isAgent ? "路由 B · Agent" : "路由 A · 编译器";
+  const version = document.createElement("small");
+  version.textContent = execution.catalog_revision;
+  label.appendChild(version);
+  item.appendChild(label);
+  if (hasSteps) {
+    item.open = true;
+    const list = document.createElement("ol");
+    execution.steps.forEach((step) => {
+      const line = document.createElement("li");
+      const status = {ok: "成功", clarification: "需要澄清", error: "失败"}[step.status];
+      line.textContent = `${step.tool} · ${step.code || status}`;
+      list.appendChild(line);
+    });
+    item.appendChild(list);
+  }
+  box.appendChild(item);
 }
 
 function renderResult(box, result) {
@@ -244,7 +275,7 @@ async function loadThreads() {
     button.className = "thread" + (thread.thread_id === state.threadId ? " on" : "");
     button.textContent = thread.title;
     button.title = thread.thread_id;
-    button.onclick = () => openThread(thread.thread_id);
+    button.onclick = () => { if (!state.busy) openThread(thread.thread_id); };
     list.appendChild(button);
   });
   if (!body.threads.length) {
@@ -262,6 +293,7 @@ async function openThread(threadId) {
   const body = await api("/api/threads/" + threadId + "/messages");
   body.messages.forEach((message) => {
     const box = bubble(message.role, message.kind, message.content);
+    renderExecution(box, message.execution);
     if (message.role === "assistant" && message.kind === "answer") {
       const note = document.createElement("p");
       note.className = "note";
@@ -288,6 +320,9 @@ async function send() {
   if (!text || state.busy) return;
   state.busy = true;
   el("send").disabled = true;
+  el("principal").disabled = true;
+  el("new").disabled = true;
+  say(state.mode === "real" ? "模型正在理解问题…" : "正在查询…");
   el("text").value = "";
   const pending = state.pending;
   bubble("user", "question", text);
@@ -300,6 +335,7 @@ async function send() {
     state.threadId = body.thread_id;
     el("revision").textContent = "语义版本 " + body.catalog_revision;
     const box = bubble("assistant", body.kind, body.message);
+    renderExecution(box, body.execution);
     if (body.result) renderResult(box, body.result);
     if (body.kind === "clarification") {
       setPending({ sessionId: body.session_id, version: body.version, question: body.message });
@@ -309,19 +345,30 @@ async function send() {
     }
     await loadThreads();
   } catch (error) {
-    bubble("assistant", "error", error.message);
+    if (pending && error.code === "MODEL_UNAVAILABLE") setPending(pending);
+    const message = state.mode === "replay" && error.code === "MODEL_UNAVAILABLE"
+      ? "当前输入没有对应的回放记录。请使用左侧示例，或启动真实模型模式。"
+      : error.message;
+    bubble("assistant", "error", message);
     say(error.code, true);
     await loadThreads();
   } finally {
     state.busy = false;
     el("send").disabled = false;
+    el("principal").disabled = false;
+    el("new").disabled = false;
     el("text").focus();
   }
 }
 
 async function loadDemo() {
   const body = await (await fetch("/api/demo")).json();
-  el("mode").textContent = body.mode === "replay" ? "回放演示" : body.mode;
+  state.mode = body.mode;
+  const real = body.mode === "real";
+  el("mode").textContent = real ? "真实模型" : "回放演示";
+  el("mode-hint").textContent = real
+    ? "可自由提问。实际出数取决于当前语义目录、权限和数据。"
+    : "请使用列出的题目。自由提问需以真实模型模式启动。";
   el("revision").textContent = "语义版本 " + body.catalog_revision;
   const list = el("demo");
   body.questions.forEach((item) => {

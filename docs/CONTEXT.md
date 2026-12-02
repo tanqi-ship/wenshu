@@ -3,7 +3,7 @@
 > **用途**：换会话也不丢背景的交接文档。这里只保留**当前状态、下一步和已知坑**；
 > 里程碑历史与落地细节在 `docs/ROADMAP.md`，架构在 `docs/ARCHITECTURE.md`，决策在 `docs/DECISIONS.md`。
 >
-> **最后更新** 2026-12-02，M9 独立运行的完整闭环已通过离线验收。
+> **最后更新** 2026-12-02，聊天页已接入显式真实模型模式和路由轨迹。
 
 ---
 
@@ -78,6 +78,8 @@
 
 - M9 第二批通过 `uv run python -m scripts.demo_full` 从临时目录初始化物理目录、合成业务数据和 `bank-mini-v1`。同一聊天线程在 v1 分别走编译器和 Agent，读取三步工具轨迹与运行审计。通过治理 HTTP 接口校验并发布 `bank-mini-v2` 后，聊天和独立 MCP 客户端都按新口径返回 40,420,000 元。演示使用严格回放和项目自身工件。Ruff 两项通过，pytest 2007 项通过，黄金 SQL 31/31，离线评测 72/72。
 
+- `uv run --env-file .env python -m scripts.serve --llm-mode real` 通过模型工厂给 L1、补答和 Agent 注入真实客户端。默认回放包含初始版本下的总行机构排名题。请求与会话历史显示实际路由、版本和经过筛选的工具步骤。仅聊天页的总行演示角色增加机构维表可见性，分行继续按原权限查询。HTTP 测试用替身覆盖未录问题和其他指标补答，并以固定回放验证路由 B 和历史归属。Ruff 与页面 JavaScript 语法检查通过，pytest 2009 项通过，黄金 SQL 31/31，离线评测 72/72。真实端点和浏览器交互留待人工验收。
+
 **现在还不能做什么**
 
 - 真实用户问法的准确率和 Agent 路由效果待验证。
@@ -86,7 +88,7 @@
 - `demo_ask` 仍是固定问题 → 固定 Intent 临时桩；没有偷偷换为模型入口。
 - M7a 聊天存储（批次 1，ADR-0030）：`app/engine/chat.py` 提供聊天线程与消息，与澄清会话**分两层**（一个线程多次提问，每次提问一个现有澄清会话），澄清状态机与 CAS 一行未改。消息只存问题原文、澄清问句和结果摘要，**不存结果数据行**；跨 owner 访问与“不存在”同码同文案。
 - M7a HTTP 边界（批次 2，ADR-0031）：`app/api/` 提供 `POST /api/ask`、线程新建/列表/消息历史和 `GET /api/principals`；`app/engine/principals.py` 把 `X-Principal` 头映射成当次 `Scope`，**请求体里没有 Scope 字段**，客户端伪造权限无效。业务拒答走 200，编译/校验失败走 422 且不回传 SQL 原文。聊天页与启动脚本见批次 3；没有认证（不是公网身份边界）。
-- M7a 聊天页与演示服务（批次 3，ADR-0032）：`app/api/static/index.html` 是单文件 HTML + 原生 `fetch`，无前端构建链；`uv run python -m scripts.serve` 启动后默认只监听 127.0.0.1、走回放演示（不调真实模型、不需密钥）。**浏览器人工验收已走完七步并全部符合预期**：提问出数、澄清、跨请求补答出数、刷新后恢复历史、调用方隔离、未录问题报错。页面无自动化浏览器测试，改页面后需重新人工走一遍。
+- M7a 聊天页与演示服务（批次 3，ADR-0032）：`app/api/static/index.html` 是单文件 HTML + 原生 `fetch`，无前端构建链；`uv run python -m scripts.serve` 启动后默认只监听 127.0.0.1、走回放演示（无需密钥）。**原回放版本通过浏览器人工验收**：提问出数、澄清、跨请求补答出数、刷新后恢复历史、调用方隔离、未录问题报错。页面无自动化浏览器测试，改页面后需重新人工走一遍。
 - M7b 治理端点与版本差异（批次 1，ADR-0033）：`app/api/governance.py` 提供目录/版本列表/差异/草稿 CRUD/校验/发布/回滚 九个端点，治理逻辑全部复用 M6。**治理权限与查询权限分开**（`Principal.can_govern`，演示域只有总行），且权限在 middleware 里先拦。`diff.py` 逐命名空间比文档并单独报顺序变化，与 `content_hash` 口径一致。发布/回滚后换整个 `QueryService` 实例，聊天侧立刻用新口径，旧会话得 `restart_required`。
 
 - M7b 配置页闭环（批次 2）：运行 `uv run python -m scripts.serve`，在聊天页选「总行」后点「语义治理」。可编辑整份 JSON 草稿、定位校验问题、发布、比较版本和回滚。查询服务与对应版本一起切换，重启保留当前版本和草稿。用户已确认浏览器验收通过。贷款余额从 20,210,000 元变为 40,420,000 元，回滚后恢复为 20,210,000 元。
@@ -95,7 +97,7 @@
 
 1. 报表仍按 ADR-0010 的固定粒度查询。L2 遇到已登记的报表粒度、时间或排名问题时，通过原会话请求重述，用户可按报表粒度提问或显式选择明细口径。
 2. M5.5 四项的 `eval/blind/` 三个契约回归集已就绪，真实模型复测仍是人工步骤；全局 Top N 不需要新题集（抽取层早已产出正确 Intent）。
-3. `QueryService` 配置 `ReActAgent` 后，`JOIN_SHAPE_UNSUPPORTED` 进入路由 B。运行 `uv run python -m scripts.demo_agent` 可以复现 3 次工具调用后出数的轨迹。M9 完整离线演示已验收。后续待评测真实模型的 Agent 路由和工具选择效果，见第九节的现有评测边界。
+3. 在聊天页真实模式验收自由问法及替代指标补答。在初始回放版本以总行复现路由 B 和三次工具调用，检查刷新后能恢复轨迹。随后按第九节的评测边界验证真实模型的 Agent 路由和工具选择效果。
 4. 页面改动后，本地用真实浏览器重走对应操作。CI 保留 HTTP 回归，浏览器验收在本地执行。
 5. 当前 L2 按 `(stage, code)` 处理已登记的业务失败。`engine/tools.py` 提供语义查找、候选检查、只读执行和澄清提议。ReAct 使用 `ToolResult.observation` 构造工具反馈，`rows` 交给服务端组装答案。
 
@@ -175,7 +177,8 @@ uv run python -m scripts.catalog_yaml export --revision bank-mini-v1 --out build
 uv run python -m scripts.catalog_yaml import --file build/catalog.yaml [--db PATH] [--revision 新版本]
 uv run python -m scripts.build_physical_catalog   # 装载演示域物理目录 + 校验与 validation_catalog() 等价（--check-only 只校不写）
 uv run python -m scripts.bootstrap_demo   # 一次准备齐演示环境：物理目录 → 草稿 → 发布并切当前版本（demo_query 的前提）
-uv run python -m scripts.serve   # 启动聊天页与 HTTP 服务（127.0.0.1:8000，回放演示，只答固定题目）
+uv run python -m scripts.serve   # 回放演示（127.0.0.1:8000）
+uv run --env-file .env python -m scripts.serve --llm-mode real   # 真实模型聊天
 uv run python -m scripts.evaluate_real --case EX-001 --repeats 1   # 人工，需要真实密钥；eval/real/ 不提交
 ```
 

@@ -12,7 +12,8 @@ SQL 原文和权限值（ADR-0029 / ADR-0030）。
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+import json
+from typing import Annotated, Any, Literal
 from uuid import uuid4
 
 from fastapi import FastAPI, Header, Request
@@ -22,6 +23,7 @@ from pydantic import BaseModel
 
 from app.api.errors import ApiError, translate
 from app.api.governance import register_governance_routes
+from app.engine.audit import AuditRecord
 from app.engine.chat import ChatError, ChatThread, SqliteChatStore, title_from
 from app.engine.clarify.session import SessionResult
 from app.engine.clarify.session.errors import SessionError
@@ -33,6 +35,7 @@ from app.engine.semantic.catalog_document import DocumentError
 from app.engine.semantic.diff import DiffError
 from app.engine.semantic.governance import GovernanceError, SemanticGovernance
 from app.engine.semantic.repository import RepositoryError
+from app.engine.tools import TOOL_NAMES
 from app.llm.protocol import LLMError
 
 #: 问数服务的三种产出：澄清中/停止、出数、业务拒答。
@@ -73,6 +76,18 @@ class ResultOut(BaseModel):
     truncated: bool
 
 
+class ToolStepOut(BaseModel):
+    tool: str
+    status: Literal["ok", "clarification", "error"]
+    code: str
+
+
+class ExecutionOut(BaseModel):
+    route: Literal["compiler", "agent"]
+    catalog_revision: str
+    steps: list[ToolStepOut]
+
+
 class AskResponse(BaseModel):
     thread_id: str
     session_id: str
@@ -85,6 +100,7 @@ class AskResponse(BaseModel):
     max_rounds: int
     clarification: ClarificationOut | None = None
     result: ResultOut | None = None
+    execution: ExecutionOut | None = None
 
 
 def create_app(
@@ -154,6 +170,15 @@ def create_app(
         principal = principals.resolve(x_principal)
         thread = chat.get_thread(principal.owner_key, thread_id)
         messages = chat.messages(principal.owner_key, thread_id)
+        service, _ = app.state.active_query
+        executions = {
+            message.session_id: {
+                record.run_id: _execution_out(record)
+                for record in _runs(service, principal.owner_key, message.session_id)
+            }
+            for message in messages
+            if message.run_id
+        }
         return {
             "thread": _thread_out(thread),
             "messages": [
@@ -164,6 +189,7 @@ def create_app(
                     "content": m.content,
                     "session_id": m.session_id,
                     "created_at": m.created_at,
+                    "execution": executions.get(m.session_id, {}).get(m.run_id),
                 }
                 for m in messages
             ],
@@ -221,7 +247,9 @@ def create_app(
             else:
                 thread = chat.create_thread(owner, str(uuid4()), title=title_from(payload.question))
 
+        previous_run_id = 0
         if reply_mode:
+            previous_run_id = max((r.run_id for r in _runs(service, owner, payload.session_id)), default=0)
             text = payload.answer
             outcome = await service.reply(
                 payload.session_id,
@@ -245,6 +273,13 @@ def create_app(
             owner, thread.thread_id, role="user", kind="question", content=text, session_id=session_id
         )
         response = _respond(outcome, thread.thread_id, revision)
+        record = max(
+            (r for r in _runs(service, owner, session_id) if r.run_id > previous_run_id),
+            key=lambda r: r.run_id,
+            default=None,
+        )
+        if record is not None:
+            response.execution = _execution_out(record)
         chat.append(
             owner,
             thread.thread_id,
@@ -252,7 +287,7 @@ def create_app(
             kind=response.kind,
             content=response.message,
             session_id=session_id,
-            run_id=_last_run_id(service, session_id) if response.kind == "answer" else 0,
+            run_id=record.run_id if record is not None else 0,
         )
         return response
 
@@ -278,11 +313,30 @@ def _session_id(outcome: Outcome) -> str:
     return outcome.session_id
 
 
-def _last_run_id(service: QueryService, session_id: str) -> int:
-    """从审计取本次运行的 run_id，把消息与审计记录精确连起来。"""
+def _runs(service: QueryService, owner: str, session_id: str) -> tuple[AuditRecord, ...]:
     if service.audit is None:
-        return 0
-    return max((r.run_id for r in service.audit.runs(session_id=session_id)), default=0)
+        return ()
+    return tuple(record for record in service.audit.runs(session_id) if record.run.owner_key == owner)
+
+
+def _execution_out(record: AuditRecord) -> ExecutionOut | None:
+    route = record.run.route
+    if route not in ("compiler", "agent"):
+        return None
+    steps = []
+    for event in record.events:
+        if event["kind"] != "agent_step" or not isinstance(event["detail"], str):
+            continue
+        try:
+            detail = json.loads(event["detail"])
+        except ValueError:
+            continue
+        if not isinstance(detail, dict):
+            continue
+        tool, status, code = detail.get("tool"), detail.get("status"), detail.get("code", "")
+        if tool in TOOL_NAMES and status in ("ok", "clarification", "error") and isinstance(code, str):
+            steps.append(ToolStepOut(tool=tool, status=status, code=code))
+    return ExecutionOut(route=route, catalog_revision=record.run.catalog_revision, steps=steps)
 
 
 def _respond(outcome: Outcome, thread_id: str, revision: str) -> AskResponse:

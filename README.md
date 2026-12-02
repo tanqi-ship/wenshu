@@ -53,7 +53,19 @@ uv run python -m scripts.demo_mcp
 
 客户端启动配置见 [ARCHITECTURE.md](docs/ARCHITECTURE.md#本地-mcp-适配器m9)。
 
-真实模型配置和运行方式见 [EVALUATION.md](docs/EVALUATION.md)。
+### 聊天页
+
+```powershell
+# 真实模型聊天，读取本地 .env
+uv run --env-file .env python -m scripts.serve --llm-mode real
+
+# 离线回放，包含编译器和 Agent 的演示题目
+uv run python -m scripts.serve
+```
+
+打开 `http://127.0.0.1:8000`。真实模式用配置的模型处理新问题和补答，结果取决于已发布的语义目录、权限和演示数据。结果下方显示实际路由和可用的工具步骤。要稳定复现路由 B，在初始回放版本 `bank-mini-v1` 下选择「总行」，点击左侧的机构排名题。
+
+真实模型评测见 [EVALUATION.md](docs/EVALUATION.md)。
 
 ## 文档索引
 
