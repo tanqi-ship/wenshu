@@ -1,0 +1,8 @@
+{
+  "FS-001": {"kind": "sql", "sql": "SELECT SUM(current_balnc_cny) FROM qa_loan_acc_detail WHERE etl_dt = '2026-04-30'"},
+  "FS-002": {"kind": "sql", "sql": "SELECT SUM(current_balnc_cny) FROM qa_loan_acc_detail WHERE etl_dt = '2026-04-30'"},
+  "FS-003": {"kind": "sql", "sql": "SELECT SUM(current_balnc_cny) FROM qa_loan_acc_detail WHERE etl_dt = '2026-04-30' AND org_no = 'B001'"},
+  "FS-004": {"kind": "clarify"},
+  "FS-005": {"kind": "refuse", "code": "UNANSWERABLE"},
+  "FS-006": {"kind": "sql", "sql": "SELECT SUM(current_balnc_cny) FROM qa_loan_acc_detail WHERE etl_dt = '2026-04-30'"}
+}

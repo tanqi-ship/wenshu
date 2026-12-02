@@ -161,6 +161,16 @@ uv run python -m scripts.evaluate_real                            # 全量
 - 自由 SQL 对照使用隔离的合成业务库。记录题集、语义版本、数据、权限和模型配置，按人工预期比较结果或拒答。仅有 Intent 预期的抽取题不能直接计入执行对照。
 - 编译器、自由 SQL 对照和 ReAct 分别报告业务结果、拒答、权限和失败阶段。Agent 另记录工具轨迹、调用预算和回放结果。对照和回放用于支持架构判断，端到端准确率以相应真实运行证据为准。
 
+#### M7b 自由 SQL 离线对照
+
+```powershell
+uv run python -m scripts.evaluate_free_sql --candidates eval/free_sql/candidates.example.json
+```
+
+`eval/free_sql/cases.yaml` 固定 6 个样本和人工预期。编译器组重放已有 cassette。自由 SQL 组读取按题号索引的候选 JSON，支持 `{"kind": "sql", "sql": "…"}`、`{"kind": "clarify"}` 和 `{"kind": "refuse", "code": "UNANSWERABLE"}`。命令向标准输出写 JSON 报告，记录执行版本、样本、数据、Scope 和候选文件指纹，以及出数、拒答、缺失候选和失败阶段。
+
+两组共用同一调用方的合成 SQLite 副本。分行副本在执行前已裁剪到该机构，空 Scope 在执行前拒绝 SQL。这个实验中的权限结果衡量隔离后的查询行为。真实模型同题对照需要固定两组的模型、温度和预算，使用人工结果预期，记录候选来源。手写样例只用于验证评测器。
+
 ## 7. 失败归因
 
 每条失败至少记录：

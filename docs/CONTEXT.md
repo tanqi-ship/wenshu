@@ -3,7 +3,7 @@
 > **用途**：换会话也不丢背景的交接文档。这里只保留**当前状态、下一步和已知坑**；
 > 里程碑历史与落地细节在 `docs/ROADMAP.md`，架构在 `docs/ARCHITECTURE.md`，决策在 `docs/DECISIONS.md`。
 >
-> **最后更新** 2026-12-02，M7b 批次 2 配置页闭环已验收。
+> **最后更新** 2026-12-02，M7b 自由 SQL 离线对照已验收。
 
 ---
 
@@ -51,7 +51,7 @@
 | **M5.5** | 收口 L1 和路由 A | ✅ 四项已实现并回归：年份继承、指标别名、分类后缀剥离、单时点全局 Top N（ADR-0021/0022/0023/0024）；提示词未改 |
 | **M6** | 自研最小语义核心：物理目录、指标/维度/关系/码值、校验、版本和发布 | ✅ 五批全部完成：不可变 revision（ADR-0025）、YAML 工件双向（0026）、物理目录与只读采集（0027）、草稿/发布门禁/回滚（0028）、审计与运行时加载（0029） |
 | **M7a** | 聊天入口、会话管理、上下文记忆、审计和最小 HTTP 接口 | ✅ 完成 |
-| **M7b** | 语义配置页面、版本发布页面、编译器回归和自由 SQL 对照 | 🔄 配置、发布、回滚已验收，自由 SQL 对照待做 |
+| **M7b** | 语义配置页面、版本发布页面、编译器回归和自由 SQL 对照 | 🔄 配置页与自由 SQL 离线对照已验收，真实模型同题对照待做 |
 | **M8** | L2 确定性路由、Tools、ReAct agent 和工具回放 | ⏳ 未开始 |
 | **M9** | MCP Server 和独立运行的完整闭环演示 | ⏳ 未开始 |
 
@@ -77,7 +77,7 @@
 **现在还不能做什么**
 
 - Tools、ReAct、双路由分流和 MCP 尚未实现。
-- 真实用户问法的准确率证明、自由 SQL 对照和 Agent 路由效果尚未验证。
+- 真实用户问法的准确率、真实模型自由 SQL 同题对照和 Agent 路由效果待验证。
 - 真实模型基线只覆盖 30 条规范问法、单模型单版本；不能当作真实用户准确率或生产可用。
 - `retrieval/` 和 `coverage/` 目前是占位。可答性分类在 `engine/query.py`，澄清会话在 `engine/clarify/session/`。
 - `demo_ask` 仍是固定问题 → 固定 Intent 临时桩；没有偷偷换为模型入口。
@@ -92,7 +92,7 @@
 
 1. 盲测记录里的“报表固定粒度缺口”经核对不是缺口：维度集合必须等于报表粒度是 ADR-0010 的刻意契约，`test_filtering_a_dimension_does_not_allow_dropping_it` 正在钉它。真实缺陷在下游：`query.py::_finish` 只处理 `UNKNOWN_METRIC` 和 `scope/*`，其余 `intent` 类编译失败（`REPORT_GRAIN_MISMATCH`、`MULTI_POINT_WITHOUT_COMPARISON`、`TIME_UNRESOLVED`、`TOPN_*`）会抛裸异常。把这一族映射成澄清或友好拒答属于 L2 路由职责（M8）。
 2. M5.5 四项的 `eval/blind/` 三个契约回归集已就绪，真实模型复测仍是人工步骤；全局 Top N 不需要新题集（抽取层早已产出正确 Intent）。
-3. M7b 配置页闭环已收口。下一批按路线图单独交付自由 SQL 对照实验基线，之后进入 M8。
+3. M7b 离线对照的 6 个样本已跑通，可用 `scripts.evaluate_free_sql --candidates eval/free_sql/candidates.example.json` 复现。真实模型同题对照需要两组使用同一模型和冻结配置，新增外部模型调用须按 `AGENTS.md` 第 10 节确认。之后进入 M8。
 4. 页面改动后，本地用真实浏览器重走对应操作。CI 保留 HTTP 回归，浏览器验收在本地执行。
 5. 不要顺手改的事：把 `intent` 类编译失败（`REPORT_GRAIN_MISMATCH`、`TIME_UNRESOLVED`、`TOPN_*`）映射成澄清还是友好拒答，属 L2 路由职责（M8）。目前 `query.py::_finish` 只把 `UNKNOWN_METRIC` 与 `scope/*` 映射成拒答，其余抛裸异常，HTTP 层把它们透传成 422。
 

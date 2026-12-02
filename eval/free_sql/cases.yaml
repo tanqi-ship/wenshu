@@ -1,0 +1,32 @@
+# 人工预期基于 fixtures/sql/bank_sqlite_minimal.sql 的 2026-04-30 合成明细。
+# 总行余额来自 AQ-001。分行余额为 7850000 + 2850000 + 1960000。
+- id: FS-001
+  question: 2026年4月末全行贷款余额是多少？
+  cassette: query_execution/AQ-001.json
+  principal: head-office
+  expected: {kind: answer, value: 20210000}
+- id: FS-002
+  question: 2026年4月末全行贷款余额是多少？
+  cassette: query_execution/AQ-001.json
+  principal: branch-b001
+  expected: {kind: answer, value: 12660000}
+- id: FS-003
+  question: 2026年4月末渝北的贷款余额
+  cassette: intent_extraction/EX-002.json
+  principal: head-office
+  expected: {kind: answer, value: 12660000}
+- id: FS-004
+  question: 贷款余额是多少
+  cassette: intent_extraction/EX-008.json
+  principal: head-office
+  expected: {kind: clarify}
+- id: FS-005
+  question: 2026年4月末贷款迁徙率
+  cassette: intent_extraction/EX-009.json
+  principal: head-office
+  expected: {kind: refuse, code: UNANSWERABLE}
+- id: FS-006
+  question: 2026年4月末全行贷款余额是多少？
+  cassette: query_execution/AQ-001.json
+  principal: no-access
+  expected: {kind: refuse, code: OUT_OF_SCOPE}
