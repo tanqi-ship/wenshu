@@ -15,6 +15,17 @@ uv run python -m scripts.check_golden
 uv run python -m scripts.evaluate
 ```
 
+### Docker 一键启动
+
+```powershell
+# 回放模式：零密钥，首次启动自动建库并发布 bank-mini-v1
+docker compose up --build
+```
+
+打开 `http://127.0.0.1:8000`。真实模型模式只需在 `.env` 里填好 `WENSHU_LLM_BASE_URL`、`WENSHU_LLM_MODEL`、`WENSHU_LLM_API_KEY`，启动脚本检测到三项齐全会自动切到真实模型；也可以用 `WENSHU_SERVE_MODE=replay|real` 显式覆盖，写错会直接启动失败。若 8000 已被占用，改 `docker-compose.yml` 里的端口映射。
+
+数据写在命名卷 `wenshu_build` 里，重启保留；`docker compose down -v` 会连同业务库和已发布语义版本一起删除。`docker compose up` 默认只启动应用，PostgreSQL / Oracle fixture 仍按 `--profile pg` / `--profile oracle` 启用。
+
 离线问数演示使用本地 SQLite 和严格回放，无需模型密钥。初始化命令只用于新建演示库。
 
 ```powershell

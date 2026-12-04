@@ -253,7 +253,7 @@ def test_referenced_table_cannot_be_deleted(repo) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 真实采集：minimal 业务库只有 2 张表，与演示域的 6 张刻意不同
+# 真实采集：可执行业务库必须能扫出演示域物理目录的全部表与列
 # ---------------------------------------------------------------------------
 
 
@@ -266,10 +266,23 @@ def business(tmp_path):
 
 def test_scan_reads_the_real_minimal_schema(business) -> None:
     scanned = scan_sqlite(business)
-    names = {table.name for table in scanned.tables}
-    # minimal 库没有 dim_org：采集结果必须反映真实库，而不是演示域的愿望。
-    assert names == {TABLE, "rpt_npl_by_product_202604"}
-    assert "dim_org" not in names
+    # 采集结果必须等于演示域登记，而不是反向拿演示域去“补齐”真实库。
+    assert {table.name for table in scanned.tables} == {table.name for table in demo_tables()}
+
+
+def test_scan_never_invents_tables_missing_from_the_database(tmp_path) -> None:
+    path = tmp_path / "narrow.db"
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE only_one (id INTEGER)")
+    scanned = scan_sqlite(path)
+    assert {table.name for table in scanned.tables} == {"only_one"}
+
+
+def test_fixture_columns_match_the_demo_physical_catalog(business) -> None:
+    scanned = scan_sqlite(business)
+    produced = {table.name: tuple(column.name for column in table.columns) for table in scanned.tables}
+    reference = {table.name: tuple(column.name for column in table.columns) for table in demo_tables()}
+    assert produced == reference
 
 
 def test_scan_keeps_column_order_and_types(business) -> None:

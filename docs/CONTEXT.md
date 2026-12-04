@@ -3,7 +3,7 @@
 > **用途**：换会话也不丢背景的交接文档。这里只保留**当前状态、下一步和已知坑**；
 > 里程碑历史与落地细节在 `docs/ROADMAP.md`，架构在 `docs/ARCHITECTURE.md`，决策在 `docs/DECISIONS.md`。
 >
-> **最后更新** 2026-12-02，聊天页已接入显式真实模型模式和路由轨迹。
+> **最后更新** 2026-12-04，已加 Docker 一键启动，SQLite 业务库补齐到完整演示域。
 
 ---
 
@@ -80,6 +80,9 @@
 
 - `uv run --env-file .env python -m scripts.serve --llm-mode real` 通过模型工厂给 L1、补答和 Agent 注入真实客户端。默认回放包含初始版本下的总行机构排名题。请求与会话历史显示实际路由、版本和经过筛选的工具步骤。仅聊天页的总行演示角色增加机构维表可见性，分行继续按原权限查询。HTTP 测试用替身覆盖未录问题和其他指标补答，并以固定回放验证路由 B 和历史归属。Ruff 与页面 JavaScript 语法检查通过，pytest 2009 项通过，黄金 SQL 31/31，离线评测 72/72。真实端点和浏览器交互留待人工验收。
 
+- 2026-12-04 Docker 与应用壳：新增 `Dockerfile`、`.dockerignore` 和 compose 默认 `app` 服务，`docker compose up --build` 首次启动自动建业务库、物理目录并发布 `bank-mini-v1`，不需要手工初始化。`scripts/docker_entry.py` 决定模型模式：`.env` 三要素齐全走 real，否则 replay；`WENSHU_SERVE_MODE` 可显式覆盖，写错启动即失败。应用数据落在命名卷 `wenshu_build`，重启保留。基础镜像用 `ghcr.io/astral-sh/uv:python3.12-bookworm-slim`，绕开本机 `docker.io` 的拉取限制。本机实测：镜像构建成功，容器内 `/api/demo` 与 `/api/ask` 均 200，回放提问返回 20,210,000 元。
+- 2026-12-04 可执行业务库：`bank_sqlite_minimal.sql` 从 2 表扩到完整演示域 6 表（补 `dim_org`、202605/202606 报表、混口径陷阱表），上级机构 JOIN 和多月报表现在能真正执行。新增 `test_demo_business.py` 用手算真值盯住语义层、物理目录与执行数据的一致性；物理目录扫描测试改为逐表逐列比对。当日门禁：pytest 2020 项通过，黄金 SQL 31/31，离线评测 72/72。
+
 **现在还不能做什么**
 
 - 真实用户问法的准确率和 Agent 路由效果待验证。
@@ -92,6 +95,7 @@
 - M7b 治理端点与版本差异（批次 1，ADR-0033）：`app/api/governance.py` 提供目录/版本列表/差异/草稿 CRUD/校验/发布/回滚 九个端点，治理逻辑全部复用 M6。**治理权限与查询权限分开**（`Principal.can_govern`，演示域只有总行），且权限在 middleware 里先拦。`diff.py` 逐命名空间比文档并单独报顺序变化，与 `content_hash` 口径一致。发布/回滚后换整个 `QueryService` 实例，聊天侧立刻用新口径，旧会话得 `restart_required`。
 
 - M7b 配置页闭环（批次 2）：运行 `uv run python -m scripts.serve`，在聊天页选「总行」后点「语义治理」。可编辑整份 JSON 草稿、定位校验问题、发布、比较版本和回滚。查询服务与对应版本一起切换，重启保留当前版本和草稿。用户已确认浏览器验收通过。贷款余额从 20,210,000 元变为 40,420,000 元，回滚后恢复为 20,210,000 元。
+- 还没有“接入实际业务库并扫描物理目录”的界面：`scan_sqlite` 仍是库函数，物理目录由 `scripts/build_physical_catalog.py` 按演示常量装载；语义配置页仍是整份 YAML 文本，不是结构化表单（P1/P2 未做）。
 
 **下一步**
 
@@ -178,6 +182,7 @@ uv run python -m scripts.catalog_yaml import --file build/catalog.yaml [--db PAT
 uv run python -m scripts.build_physical_catalog   # 装载演示域物理目录 + 校验与 validation_catalog() 等价（--check-only 只校不写）
 uv run python -m scripts.bootstrap_demo   # 一次准备齐演示环境：物理目录 → 草稿 → 发布并切当前版本（demo_query 的前提）
 uv run python -m scripts.serve   # 回放演示（127.0.0.1:8000）
+docker compose up --build       # 容器内启动（0.0.0.0:8000），首次自动初始化
 uv run --env-file .env python -m scripts.serve --llm-mode real   # 真实模型聊天
 uv run python -m scripts.evaluate_real --case EX-001 --repeats 1   # 人工，需要真实密钥；eval/real/ 不提交
 ```
@@ -203,9 +208,7 @@ uv run python -m scripts.evaluate_real --case EX-001 --repeats 1   # 人工，�
 **ruff 的一条刻意妥协**：`pyproject.toml` 关掉 `RUF001/RUF002/RUF003`（"歧义 unicode 字符"）。
 中文全角标点会被判为歧义，一开就是 860+ 条误报，会把真问题淹掉。这是中文代码库的正当配置，不是偷懒。
 
-**Docker**：已装但拉取新镜像不通（`docker.io` 超时，代理未生效），不用它做开发环境。
-`docker-compose.yml` 默认不启动任何服务，`--profile pg` / `--profile oracle` 按需启动。
-将来若在容器里跑引擎，必须显式设 `TZ=Asia/Shanghai`，否则北京时间 00:00~08:00 的"截至今天""本月"会差一天。
+**Docker**：`docker compose up --build` 启动应用本体（唯一默认服务），`--profile pg` / `--profile oracle` 按需启动数据库 fixture。镜像和 compose 都钉住 `TZ=Asia/Shanghai`，否则北京时间 00:00~08:00 的“截至今天”“本月”会差一天。基础镜像用 `ghcr.io/astral-sh/uv:python3.12-bookworm-slim`：本机 `docker.io` 拉取受限，ghcr.io 可用。镜像构建与容器内启动已在本机验证。
 
 ---
 

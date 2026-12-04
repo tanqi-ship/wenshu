@@ -1,0 +1,18 @@
+# 镜像只需要运行期文件：app、scripts、fixtures、回放 cassette。
+.git
+.github
+.claude
+.venv
+build
+dist
+eval
+docs
+.pytest_cache
+.ruff_cache
+**/__pycache__
+**/*.pyc
+.env
+.env.local
+tests/**
+!tests/cassettes
+!tests/cassettes/**

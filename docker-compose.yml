@@ -1,17 +1,12 @@
-# 可选的数据库服务。
+# wenshu 本地运行时。
 #
-# ⚠️ **默认什么都不启动。** 这不是疏漏，是 ADR-0006 的结论：
+#   docker compose up --build     # 启动应用本体（唯一默认服务），打开 http://127.0.0.1:8000
 #
-#   M1~M3（编译 / 校验 / 澄清 / 可答性）全部是纯内存计算，只依赖 sqlglot。
-#   它们**不需要任何数据库**。默认 fixture 用 SQLite 文件，零服务。
+# 镜像首次启动会自动建业务库、物理目录并发布 bank-mini-v1，不需要手工初始化。
+# 模型模式：.env 里 WENSHU_LLM_BASE_URL / MODEL / API_KEY 三要素齐全走 real，
+# 否则回放；也可用 WENSHU_SERVE_MODE=replay|real 显式覆盖。
 #
-# 什么时候才需要这里的服务：
-#
-#   1. 需要验证方言差异（DATE 字面量、DUAL、TO_CHAR、NULL 排序）  → profile: pg / oracle
-#   2. 需要 EXPLAIN 预检作为校验的一层                          → profile: pg / oracle
-#   3. L5 执行层要用真实数据库而不是 SQLite（M3.4 之后）          → profile: pg
-#
-# 用法：
+# PostgreSQL / Oracle 仍只用于方言、EXPLAIN 和真实库执行验证，按 profile 启动：
 #
 #   docker compose --profile pg up -d          # PostgreSQL fixture
 #   docker compose --profile oracle up -d      # Oracle fixture（约 1.5GB，慢）
@@ -21,6 +16,35 @@
 # **不需要向量数据库**，numpy 暴力余弦是亚毫秒级。所以这里没有 pgvector。
 
 services:
+  # ---------------------------------------------------------------------------
+  # wenshu 应用本体 —— 唯一默认启用的服务。
+  # 数据写在命名卷 wenshu_build，重启保留；删卷即回到首次启动状态。
+  # ---------------------------------------------------------------------------
+  app:
+    build:
+      context: .
+    container_name: wenshu-app
+    environment:
+      TZ: Asia/Shanghai
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      - "8000:8000"
+    volumes:
+      - wenshu_build:/app/build
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/demo', timeout=5)"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+
   # ---------------------------------------------------------------------------
   # PostgreSQL —— 验证方言 / EXPLAIN 用。
   # 端口 5433 是为了避开本机可能已有的 Postgres。
@@ -72,5 +96,6 @@ services:
       retries: 40
 
 volumes:
+  wenshu_build:
   bankdb_data:
   oracle_data:
