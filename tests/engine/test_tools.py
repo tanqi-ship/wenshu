@@ -70,6 +70,7 @@ async def test_check_intent_does_not_execute_and_returns_no_sql(tools) -> None:
     assert result.observation.status == "ok"
     assert result.observation.details == {}
     assert result.rows is None
+    assert result.sql == ""
     executor.execute.assert_not_called()
 
 
@@ -78,6 +79,9 @@ async def test_execution_uses_scope_on_original_business_database(tools) -> None
     global_result = await replace(tools, scope=Scope.of([TABLE])).call("execute_intent", CANDIDATE)
     assert scoped.rows is not None and scoped.rows.rows == ((12_660_000,),)
     assert global_result.rows is not None and global_result.rows.rows == ((20_210_000,),)
+    assert scoped.sql.startswith("SELECT")
+    assert "org_no = 'B001'" in scoped.sql
+    assert "org_no = 'B001'" not in global_result.sql
     assert (
         scoped.observation.details
         == global_result.observation.details

@@ -35,9 +35,23 @@ class QueryValidationError(Exception):
 
 
 @dataclass(frozen=True, slots=True)
+class TraceStep:
+    """一次回答的流水线步骤，只用于当次调试视图。"""
+
+    stage: str
+    status: str
+    detail: str = ""
+    elapsed_ms: int = 0
+
+
+@dataclass(frozen=True, slots=True)
 class QueryAnswer:
     session: SessionResult
     result: QueryRows
+    #: 当次执行的最终 SQL。只进调试视图，不写聊天历史与审计。
+    sql: str = ""
+    #: 仅调试视图使用；历史与审计仍只保留摘要。
+    trace: tuple[TraceStep, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +114,7 @@ class QueryService:
         # ``None`` would mean unrestricted to L3. Only an explicit Scope is valid here.
         if scope is None:
             raise TypeError("业务查询必须显式提供 Scope。")
+        compile_started = monotonic()
         try:
             sql = compile_sql(session.intent, self.semantic, scope=scope, dialect="sqlite")
         except CompileError as exc:
@@ -125,9 +140,12 @@ class QueryService:
             code = "OUT_OF_SCOPE" if decision.reason == "OUT_OF_SCOPE" else "UNANSWERABLE"
             self._record(session, owner_key, catalog_revision, scope, "rejected", note=decision.reason)
             return QueryRejection(code, decision.message, session.session_id, session.version)
+        compile_ms = _elapsed_ms(compile_started)
+        validate_started = monotonic()
         validation = validate_sql(
             sql, catalog=self.physical, scope=scope, intent=session.intent, dialect="sqlite"
         )
+        validate_ms = _elapsed_ms(validate_started)
         if validation.problems:
             self._record(
                 session,
@@ -154,6 +172,7 @@ class QueryService:
                 elapsed_ms=_elapsed_ms(started),
             )
             raise
+        elapsed_ms = _elapsed_ms(started)
         self._record(
             session,
             owner_key,
@@ -163,9 +182,16 @@ class QueryService:
             sql=sql,
             row_count=len(result.rows),
             truncated=result.truncated,
-            elapsed_ms=_elapsed_ms(started),
+            elapsed_ms=elapsed_ms,
         )
-        return QueryAnswer(session, result)
+        trace = (
+            TraceStep("understanding", "ok", _intent_detail(session)),
+            TraceStep("route", "ok", "compiler"),
+            TraceStep("compile", "ok", "", compile_ms),
+            TraceStep("validate", "ok", "", validate_ms),
+            TraceStep("execute", "ok", _rows_detail(result), elapsed_ms),
+        )
+        return QueryAnswer(session, result, sql=sql, trace=trace)
 
     async def _run_agent(
         self, session: SessionResult, scope: Scope, *, owner_key: str, catalog_revision: str, reason: str
@@ -178,6 +204,7 @@ class QueryService:
             self.executor,
             accepted.accepted_question,
         )
+        agent_started = monotonic()
         try:
             outcome = await self.agent.run(tools, session.intent, reason=reason)
         except ReplayMiss:
@@ -192,6 +219,7 @@ class QueryService:
                 events=(("agent_routed", reason),),
             )
             raise
+        agent_ms = _elapsed_ms(agent_started)
         events = (
             ("agent_routed", reason),
             *(("agent_step", stable_json(asdict(step))) for step in outcome.steps),
@@ -199,6 +227,15 @@ class QueryService:
         if outcome.status == "answer":
             assert outcome.result is not None and outcome.result.rows is not None
             rows = outcome.result.rows
+            trace = [
+                TraceStep("understanding", "ok", _intent_detail(session)),
+                TraceStep("route", "ok", f"agent: {reason}", agent_ms),
+            ]
+            for step in outcome.steps:
+                detail = step.code
+                if step.tool == "execute_intent" and step.status == "ok":
+                    detail = _rows_detail(rows)
+                trace.append(TraceStep(step.tool, step.status, detail))
             self._record(
                 session,
                 owner_key,
@@ -211,7 +248,7 @@ class QueryService:
                 row_count=len(rows.rows),
                 truncated=rows.truncated,
             )
-            return QueryAnswer(session, rows)
+            return QueryAnswer(session, rows, sql=outcome.result.sql, trace=tuple(trace))
         if outcome.status == "clarification":
             assert outcome.result is not None
             clarified = self.clarification.request_restatement(
@@ -284,3 +321,24 @@ class QueryService:
 def _elapsed_ms(started: float) -> int:
     """只读执行耗时。用 monotonic 而不是 perf_counter：与 ``execution.py`` 的超时计时一致。"""
     return max(0, int((monotonic() - started) * 1000))
+
+
+def _intent_detail(session: SessionResult) -> str:
+    """调试视图里的 L1 结果；包含模型与 token，不写历史与审计。"""
+    if session.intent is None:
+        return ""
+    # 惰性导入：避免 query 与澄清会话模块在导入期互相牵连。
+    from app.engine.clarify.session.codec import intent_payload
+
+    payload = intent_payload(session.intent)
+    if session.completion is not None:
+        payload = {
+            **payload,
+            "model": session.completion.model,
+            "tokens": session.completion.total_tokens,
+        }
+    return stable_json(payload)
+
+
+def _rows_detail(result: QueryRows) -> str:
+    return f"{len(result.rows)} 行" + ("（已截断）" if result.truncated else "")

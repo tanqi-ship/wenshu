@@ -58,6 +58,8 @@ class AskRequest(BaseModel):
     session_id: str = ""
     answer: str = ""
     expected_version: int | None = None
+    #: 仅本地聊天页使用：成功回答时返回当次 SQL 与流水线步骤（ADR-0034）。
+    debug: bool = False
 
 
 class ThreadRequest(BaseModel):
@@ -82,6 +84,20 @@ class ToolStepOut(BaseModel):
     code: str
 
 
+class TraceStepOut(BaseModel):
+    stage: str
+    status: str
+    detail: str = ""
+    elapsed_ms: int = 0
+
+
+class DebugOut(BaseModel):
+    """当次回答的调试视图；不写聊天历史与审计（ADR-0034）。"""
+
+    sql: str
+    steps: list[TraceStepOut]
+
+
 class ExecutionOut(BaseModel):
     route: Literal["compiler", "agent"]
     catalog_revision: str
@@ -101,6 +117,7 @@ class AskResponse(BaseModel):
     clarification: ClarificationOut | None = None
     result: ResultOut | None = None
     execution: ExecutionOut | None = None
+    debug: DebugOut | None = None
 
 
 def create_app(
@@ -272,7 +289,7 @@ def create_app(
         chat.append(
             owner, thread.thread_id, role="user", kind="question", content=text, session_id=session_id
         )
-        response = _respond(outcome, thread.thread_id, revision)
+        response = _respond(outcome, thread.thread_id, revision, debug=payload.debug)
         record = max(
             (r for r in _runs(service, owner, session_id) if r.run_id > previous_run_id),
             key=lambda r: r.run_id,
@@ -339,7 +356,21 @@ def _execution_out(record: AuditRecord) -> ExecutionOut | None:
     return ExecutionOut(route=route, catalog_revision=record.run.catalog_revision, steps=steps)
 
 
-def _respond(outcome: Outcome, thread_id: str, revision: str) -> AskResponse:
+def _respond(outcome: Outcome, thread_id: str, revision: str, *, debug: bool = False) -> AskResponse:
+    debug_out = None
+    if debug and isinstance(outcome, QueryAnswer):
+        debug_out = DebugOut(
+            sql=outcome.sql,
+            steps=[
+                TraceStepOut(
+                    stage=step.stage,
+                    status=step.status,
+                    detail=step.detail,
+                    elapsed_ms=step.elapsed_ms,
+                )
+                for step in outcome.trace
+            ],
+        )
     if isinstance(outcome, QueryAnswer):
         rows = outcome.result
         summary = f"{len(rows.rows)} 行" + ("（已截断）" if rows.truncated else "")
@@ -356,6 +387,7 @@ def _respond(outcome: Outcome, thread_id: str, revision: str) -> AskResponse:
             result=ResultOut(
                 columns=list(rows.columns), rows=[list(row) for row in rows.rows], truncated=rows.truncated
             ),
+            debug=debug_out,
         )
     if isinstance(outcome, QueryRejection):
         return AskResponse(

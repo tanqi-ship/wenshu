@@ -112,6 +112,8 @@ def test_page_is_served(env) -> None:
     # 页面不得自带权限配置：Scope 只能由服务端映射。
     assert "row_policies" not in text
     assert "current_balnc_cny" not in text
+    assert "最终生成的 SQL" in text
+    assert "执行步骤" in text
 
 
 def test_page_defaults_to_head_office_and_explains_empty_scope(env) -> None:
@@ -296,7 +298,7 @@ def test_audit_and_chat_share_the_app_db(env) -> None:
 
 
 def test_agent_route_and_tool_steps_are_visible_to_thread_owner(env) -> None:
-    body = env.client.post("/api/ask", json={"question": AGENT_QUESTION}, headers=HEAD).json()
+    body = env.client.post("/api/ask", json={"question": AGENT_QUESTION, "debug": True}, headers=HEAD).json()
     assert body["kind"] == "answer"
     assert body["result"]["rows"] == [["B001", "渝北支行", 12660000.0], ["B002", "江北支行", 7550000.0]]
     execution = body["execution"]
@@ -308,9 +310,22 @@ def test_agent_route_and_tool_steps_are_visible_to_thread_owner(env) -> None:
             for name in ("lookup_semantics", "check_intent", "execute_intent")
         ],
     }
+    debug = body["debug"]
+    assert debug["sql"].startswith("SELECT")
+    assert "qa_loan_acc_detail" in debug["sql"]
+    assert [step["stage"] for step in debug["steps"]] == [
+        "understanding",
+        "route",
+        "lookup_semantics",
+        "check_intent",
+        "execute_intent",
+    ]
+    assert debug["steps"][1]["detail"] == "agent: JOIN_SHAPE_UNSUPPORTED"
+    assert debug["steps"][-1]["detail"] == "2 行"
     path = f"/api/threads/{body['thread_id']}/messages"
     history = env.client.get(path, headers=HEAD).json()
     assert history["messages"][-1]["execution"] == execution
+    assert "debug" not in history["messages"][-1]
     assert "result" not in history["messages"][-1]
     assert env.client.get(path, headers=B001).status_code == 404
     denied = env.client.post("/api/ask", json={"question": AGENT_QUESTION}, headers=B001).json()
@@ -405,4 +420,51 @@ def test_product_amount_question_uses_both_filters_and_current_scope(env):
         "当前权限无法完成该查询。",
         None,
     )
+    llm.assert_exhausted()
+
+
+def test_debug_flag_returns_sql_and_pipeline_steps(env) -> None:
+    """调试视图只在显式请求时返回；默认响应仍不带 SQL（ADR-0034）。"""
+    question = "2026年4月末江北支行小微企业贷款是多少"
+    completion = json.dumps(
+        {
+            "metrics": ["贷款余额"],
+            "time": {"grain": "month_end", "points": ["2026-04-30"]},
+            "filters": [
+                {"dimension": "机构", "value": "江北支行"},
+                {"dimension": "产品", "value": "小微企业贷款"},
+            ],
+            "unresolved": [],
+        }
+    )
+    llm = FakeLLM([completion, completion])
+    client = TestClient(
+        build_app(
+            catalog_db=env.catalog_db,
+            app_db=env.app_db,
+            session_db=env.session_db,
+            business_db=env.business_db,
+            real_llm=llm,
+        )
+    )
+    body = client.post("/api/ask", json={"question": question, "debug": True}, headers=HEAD).json()
+    assert body["kind"] == "answer"
+    debug = body["debug"]
+    assert debug["sql"].startswith("SELECT")
+    assert "org_no = 'B002'" in debug["sql"]
+    assert "prd_no = 'LP03'" in debug["sql"]
+    assert [step["stage"] for step in debug["steps"]] == [
+        "understanding",
+        "route",
+        "compile",
+        "validate",
+        "execute",
+    ]
+    intent = json.loads(debug["steps"][0]["detail"])
+    assert intent["metrics"] == ["贷款余额"]
+    assert [item["value"] for item in intent["filters"]] == ["江北支行", "小微企业贷款"]
+
+    plain = client.post("/api/ask", json={"question": question}, headers=HEAD).json()
+    assert plain["debug"] is None
+    assert "SELECT" not in json.dumps(plain)
     llm.assert_exhausted()

@@ -49,6 +49,8 @@ class ToolResult:
     #: 仅供服务端组装最终响应。模型观察值只使用 observation。
     rows: QueryRows | None = field(default=None, repr=False)
     sql_digest: str = ""
+    #: 当次执行的最终 SQL。只进服务端调试视图，不进入 observation。
+    sql: str = field(default="", repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,7 +199,12 @@ class QueryTools:
         except ExecutionError as exc:
             return self._result("error", exc.code)
         return self._result(
-            "ok", rows=rows, query_digest=sql_digest(sql), row_count=len(rows.rows), truncated=rows.truncated
+            "ok",
+            rows=rows,
+            query_digest=sql_digest(sql),
+            sql=sql,
+            row_count=len(rows.rows),
+            truncated=rows.truncated,
         )
 
     def _result(
@@ -207,6 +214,12 @@ class QueryTools:
         *,
         rows: QueryRows | None = None,
         query_digest: str = "",
+        sql: str = "",
         **details: Any,
     ) -> ToolResult:
-        return ToolResult(ToolObservation(self.catalogs.revision, status, code, details), rows, query_digest)
+        return ToolResult(
+            ToolObservation(self.catalogs.revision, status, code, details),
+            rows=rows,
+            sql_digest=query_digest,
+            sql=sql,
+        )

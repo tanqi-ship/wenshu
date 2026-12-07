@@ -83,6 +83,11 @@
   .execution small { margin-inline-start: 8px; color: var(--muted); }
   .execution summary { cursor: pointer; }
   .execution ol { margin: 4px 0 0; padding-left: 20px; font-family: var(--mono); }
+  pre.sql, pre.step-detail {
+    margin: 6px 0 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 4px;
+    background: var(--bg); font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word;
+  }
+  pre.step-detail { margin: 4px 0 0; padding: 0; border: 0; background: transparent; color: var(--muted); }
   footer { border-top: 1px solid var(--line); background: var(--card); padding: 12px 22px; }
   #pending {
     display: none; align-items: center; gap: 10px; margin-bottom: 9px; padding: 7px 11px;
@@ -187,7 +192,6 @@ function renderExecution(box, execution) {
   label.appendChild(version);
   item.appendChild(label);
   if (hasSteps) {
-    item.open = true;
     const list = document.createElement("ol");
     execution.steps.forEach((step) => {
       const line = document.createElement("li");
@@ -241,6 +245,64 @@ function renderResult(box, result) {
   note.className = "note";
   note.textContent = result.truncated ? "结果已截断。" : "数据行只在这次响应里，不写入本地库。";
   box.appendChild(note);
+}
+
+const STAGE_LABELS = {
+  understanding: "L1 意图抽取",
+  route: "L2 路由",
+  compile: "L3 编译",
+  validate: "L4 校验",
+  execute: "L5 执行",
+  lookup_semantics: "工具 · 查语义层",
+  check_intent: "工具 · 检查意图",
+  execute_intent: "工具 · 执行意图",
+  request_clarification: "工具 · 请求澄清",
+  model: "模型",
+  stop: "停止",
+};
+const STEP_STATUS = { ok: "成功", error: "失败", clarification: "需要澄清", stopped: "停止" };
+
+function renderDebug(box, debug, revision) {
+  if (debug.sql) {
+    const label = document.createElement("p");
+    label.className = "note";
+    label.textContent = "最终生成的 SQL";
+    const sql = document.createElement("pre");
+    sql.className = "sql";
+    sql.textContent = debug.sql;
+    box.appendChild(label);
+    box.appendChild(sql);
+  }
+  const steps = debug.steps || [];
+  if (!steps.length) return;
+  // 执行步骤默认收起；需要排查流程时再展开。
+  const details = document.createElement("details");
+  details.className = "execution";
+  const summary = document.createElement("summary");
+  summary.textContent = "执行步骤 · " + steps.length + " 步";
+  const version = document.createElement("small");
+  version.textContent = revision;
+  summary.appendChild(version);
+  details.appendChild(summary);
+  const list = document.createElement("ol");
+  steps.forEach((step) => {
+    const line = document.createElement("li");
+    const label = STAGE_LABELS[step.stage] || step.stage;
+    const status = STEP_STATUS[step.status] || step.status;
+    const elapsed = step.elapsed_ms > 0 ? " · " + step.elapsed_ms + "ms" : "";
+    const head = document.createElement("span");
+    head.textContent = label + " · " + status + elapsed;
+    line.appendChild(head);
+    if (step.detail) {
+      const detail = document.createElement("pre");
+      detail.className = "step-detail";
+      detail.textContent = step.detail;
+      line.appendChild(detail);
+    }
+    list.appendChild(line);
+  });
+  details.appendChild(list);
+  box.appendChild(details);
 }
 
 function clearStream() {
@@ -353,16 +415,17 @@ async function send() {
   const pending = state.pending;
   bubble("user", "question", text);
   const payload = pending
-    ? { thread_id: state.threadId, session_id: pending.sessionId, answer: text, expected_version: pending.version }
-    : { question: text, thread_id: state.threadId };
+    ? { thread_id: state.threadId, session_id: pending.sessionId, answer: text, expected_version: pending.version, debug: true }
+    : { question: text, thread_id: state.threadId, debug: true };
   setPending(null);
   try {
     const body = await api("/api/ask", { method: "POST", body: JSON.stringify(payload) });
     state.threadId = body.thread_id;
     el("revision").textContent = "语义版本 " + body.catalog_revision;
     const box = bubble("assistant", body.kind, body.message);
-    renderExecution(box, body.execution);
     if (body.result) renderResult(box, body.result);
+    if (body.debug) renderDebug(box, body.debug, body.catalog_revision);
+    else renderExecution(box, body.execution);
     if (body.kind === "clarification") {
       setPending({ sessionId: body.session_id, version: body.version, question: body.message });
       say("需要补答，轮次 " + body.rounds_used + "/" + body.max_rounds + "。");
