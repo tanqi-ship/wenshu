@@ -114,6 +114,13 @@ def test_page_is_served(env) -> None:
     assert "current_balnc_cny" not in text
 
 
+def test_page_defaults_to_head_office_and_explains_empty_scope(env) -> None:
+    """默认总行身份；单格 NULL 结果提示当前可见范围，而不是直接显示 NULL。"""
+    text = env.client.get("/").text
+    assert '"head-office"' in text
+    assert "当前可见范围内无数据" in text
+
+
 def test_governance_page_uses_protected_api(env) -> None:
     page = env.client.get("/governance")
     assert page.status_code == 200
@@ -360,3 +367,42 @@ def test_real_mode_cli_uses_configured_client_for_new_question_and_reply(tmp_pat
         for arg in (f"--{name}-db", str(tmp_path / f"{name}.sqlite"))
     ]
     assert serve.main(["--llm-mode", "real", *paths]) == 0
+
+
+def test_product_amount_question_uses_both_filters_and_current_scope(env):
+    question = "2026年4月末江北支行小微企业贷款是多少"
+    completion = json.dumps(
+        {
+            "metrics": ["贷款余额"],
+            "time": {"grain": "month_end", "points": ["2026-04-30"]},
+            "filters": [
+                {"dimension": "机构", "value": "江北支行"},
+                {"dimension": "产品", "value": "小微企业贷款"},
+            ],
+            "unresolved": [],
+        }
+    )
+    llm = FakeLLM([completion] * 3)
+    client = TestClient(
+        build_app(
+            catalog_db=env.catalog_db,
+            app_db=env.app_db,
+            session_db=env.session_db,
+            business_db=env.business_db,
+            real_llm=llm,
+        )
+    )
+    for headers, rows in ((HEAD, [[1_500_000.0]]), (B001, [[None]])):
+        response = client.post("/api/ask", json={"question": question}, headers=headers)
+        assert response.status_code == 200
+        body = response.json()
+        assert body["kind"] == "answer"
+        assert body["execution"]["route"] == "compiler"
+        assert body["result"]["rows"] == rows
+    denied = client.post("/api/ask", json={"question": question}, headers={"X-Principal": "no-access"}).json()
+    assert (denied["kind"], denied["message"], denied["result"]) == (
+        "rejection",
+        "当前权限无法完成该查询。",
+        None,
+    )
+    llm.assert_exhausted()

@@ -201,6 +201,17 @@ function renderExecution(box, execution) {
 }
 
 function renderResult(box, result) {
+  // 单格聚合结果为 NULL 时，多半是当前身份的行级权限过滤掉了全部行；
+  // 直接显示 NULL 会被误读成“库里没数”。多行结果里的 NULL 仍按原样展示。
+  const emptyScalar =
+    result.rows.length === 1 && result.rows[0].length === 1 && result.rows[0][0] === null;
+  if (!result.rows.length) {
+    const empty = document.createElement("p");
+    empty.className = "note";
+    empty.textContent = "没有符合条件的数据。";
+    box.appendChild(empty);
+    return;
+  }
   const table = document.createElement("table");
   const head = document.createElement("tr");
   result.columns.forEach((name) => {
@@ -213,12 +224,19 @@ function renderResult(box, result) {
     const tr = document.createElement("tr");
     values.forEach((value) => {
       const td = document.createElement("td");
-      td.textContent = value === null ? "NULL" : String(value);
+      td.textContent = value === null ? (emptyScalar ? "无数据" : "NULL") : String(value);
       tr.appendChild(td);
     });
     table.appendChild(tr);
   });
   box.appendChild(table);
+  if (emptyScalar) {
+    const hint = document.createElement("p");
+    hint.className = "note";
+    hint.textContent = "当前可见范围内无数据（也可能受当前身份的可见范围限制）。";
+    box.appendChild(hint);
+    return;
+  }
   const note = document.createElement("p");
   note.className = "note";
   note.textContent = result.truncated ? "结果已截断。" : "数据行只在这次响应里，不写入本地库。";
@@ -254,7 +272,15 @@ async function loadPrincipals() {
     select.appendChild(option);
   });
   const requested = new URLSearchParams(location.search).get("principal");
-  if (body.principals.some((item) => item.principal_id === requested)) select.value = requested;
+  // 默认用总行身份：分行身份带行级策略，首次提问容易把“看不到”误读成“库里没数”。
+  const preferred = body.principals.some((item) => item.principal_id === "head-office")
+    ? "head-office"
+    : body.principals[0]?.principal_id;
+  if (body.principals.some((item) => item.principal_id === requested)) {
+    select.value = requested;
+  } else if (preferred) {
+    select.value = preferred;
+  }
   updatePrincipal();
 }
 
