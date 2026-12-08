@@ -8,6 +8,7 @@ from types import MappingProxyType
 from typing import Any, Literal
 
 from app.engine.audit import sql_digest
+from app.engine.clarify.session.codec import intent_payload
 from app.engine.clarify.session.errors import SessionError
 from app.engine.clarify.session.json_boundary import encode_json, strict_loads
 from app.engine.compiler import compile_sql
@@ -16,7 +17,7 @@ from app.engine.execution import ExecutionError, QueryRows, SQLiteExecutor
 from app.engine.scope import Scope
 from app.engine.semantic.dimension import DimensionDef
 from app.engine.semantic.loading import RuntimeCatalogs
-from app.engine.semantic.models import MetricDef
+from app.engine.semantic.models import Intent, MetricDef
 from app.engine.understanding.errors import ExtractionError
 from app.engine.understanding.schema import MAX_RESPONSE_CHARS, parse_intent
 from app.engine.validation import validate_sql
@@ -31,6 +32,37 @@ _CLARIFICATIONS = {
     "filter": "请明确筛选条件及其业务含义。",
     "query_shape": "请说明希望怎样汇总、比较或排名。",
 }
+_INTENT_FIELD_LABELS = (
+    ("metrics", "指标"),
+    ("time", "统计时间"),
+    ("dimensions", "分组维度"),
+    ("filters", "过滤条件"),
+    ("comparison", "比较方式"),
+    ("top_n", "排名"),
+    ("top_n_grain", "排名粒度"),
+    ("source_mode", "数据来源"),
+    ("share", "占比口径"),
+)
+
+
+def _semantic_payload(intent: Intent) -> dict:
+    """只比较业务含义；raw 是诊断原文，不影响编译结果。"""
+    payload = intent_payload(intent)
+    if payload["time"] is not None:
+        payload["time"].pop("raw", None)
+    for filter_payload in payload["filters"]:
+        filter_payload.pop("raw", None)
+    return payload
+
+
+def _changed_business_fields(initial: Intent, candidate: Intent) -> list[str]:
+    before, after = _semantic_payload(initial), _semantic_payload(candidate)
+    return [name for name, _label in _INTENT_FIELD_LABELS if before[name] != after[name]]
+
+
+def _restatement_question(changed_fields: list[str]) -> str:
+    labels = [label for name, label in _INTENT_FIELD_LABELS if name in changed_fields]
+    return f"为避免改变原问题的业务含义，请重新确认{'、'.join(labels)}，并提交完整问题。"
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,10 +91,14 @@ class QueryTools:
     scope: Scope = field(repr=False)
     executor: SQLiteExecutor = field(repr=False)
     question: str = field(repr=False)
+    #: 仅路由 B 绑定。MCP 的直接结构化 Intent 调用没有上游自然语言意图。
+    initial_intent: Intent | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.scope, Scope):
             raise TypeError("查询工具必须显式提供 Scope。")
+        if self.initial_intent is not None and not isinstance(self.initial_intent, Intent):
+            raise TypeError("Agent 初始 Intent 必须是 Intent。")
         # Scope 的列集合由可信调用方提供。在工具调用之间固定其快照。
         object.__setattr__(
             self,
@@ -177,6 +213,15 @@ class QueryTools:
             return self._result("error", "INVALID_INTENT")
         if not self.scope:
             return self._result("error", "OUT_OF_SCOPE")
+        if execute and self.initial_intent is not None:
+            changed_fields = _changed_business_fields(self.initial_intent, intent)
+            if changed_fields:
+                return self._result(
+                    "clarification",
+                    "INTENT_RESTATEMENT_REQUIRED",
+                    changed_fields=changed_fields,
+                    question=_restatement_question(changed_fields),
+                )
         if intent.metric is None or intent.time_range is None:
             return self._result("error", "INCOMPLETE_INTENT")
         try:

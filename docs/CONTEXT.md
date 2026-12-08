@@ -3,7 +3,7 @@
 > **用途**：换会话也不丢背景的交接文档。这里只保留**当前状态、下一步和已知坑**；
 > 里程碑历史与落地细节在 `docs/ROADMAP.md`，架构在 `docs/ARCHITECTURE.md`，决策在 `docs/DECISIONS.md`。
 >
-> **最后更新** 2026-12-07，聊天页默认总行身份、提示空结果可见范围，并通过显式 debug 展示当次 SQL 与流水线步骤；此前 Docker 一键启动，SQLite 业务库补齐到完整演示域。
+> **最后更新** 2026-12-08，路由 B 增加初始/候选 Intent 业务字段一致性边界，改写候选不再直接出数；此前聊天页展示当次 SQL 与流水线步骤，并支持 Docker 一键启动和完整 SQLite 演示域。
 
 ---
 
@@ -78,6 +78,8 @@
 
 - M9 第二批通过 `uv run python -m scripts.demo_full` 从临时目录初始化物理目录、合成业务数据和 `bank-mini-v1`。同一聊天线程在 v1 分别走编译器和 Agent，读取三步工具轨迹与运行审计。通过治理 HTTP 接口校验并发布 `bank-mini-v2` 后，聊天和独立 MCP 客户端都按新口径返回 40,420,000 元。演示使用严格回放和项目自身工件。Ruff 两项通过，pytest 2007 项通过，黄金 SQL 31/31，离线评测 72/72。
 
+- 2026-12-08 Agent 语义保持边界：`ReActAgent.run` 绑定本次初始 Intent，`execute_intent` 对指标、时间、维度、过滤、比较、排名、来源和占比逐字段比较，忽略诊断性 `raw`。任一业务变化返回 `INTENT_RESTATEMENT_REQUIRED`，该次 `execute_intent` 在 L3 前终止，并通过原会话请求完整重述；`check_intent` 仍可探索，MCP 的直接结构化 Intent 调用不变。旧“上级机构 → 机构”排名回放现在演示漂移拦截而非直接出数；在唯一 Agent 入口仍为 `JOIN_SHAPE_UNSUPPORTED` 且编译输入不变时，路由 B 暂不能直接出数。覆盖逐字段改写、原反例、直接 Agent 调用、权限优先、HTTP 历史和完整演示（ADR-0035）。当日门禁：pytest 2038 项通过，黄金 SQL 31/31，离线评测 72/72，Ruff 与格式检查通过。
+
 - `uv run --env-file .env python -m scripts.serve --llm-mode real` 通过模型工厂给 L1、补答和 Agent 注入真实客户端。默认回放包含初始版本下的总行机构排名题。请求与会话历史显示实际路由、版本和经过筛选的工具步骤。仅聊天页的总行演示角色增加机构维表可见性，分行继续按原权限查询。HTTP 测试用替身覆盖未录问题和其他指标补答，并以固定回放验证路由 B 和历史归属。Ruff 与页面 JavaScript 语法检查通过，pytest 2009 项通过，黄金 SQL 31/31，离线评测 72/72。真实端点和浏览器交互留待人工验收。
 
 - 2026-12-04 Docker 与应用壳：新增 `Dockerfile`、`.dockerignore` 和 compose 默认 `app` 服务，`docker compose up --build` 首次启动自动建业务库、物理目录并发布 `bank-mini-v1`，不需要手工初始化。`scripts/docker_entry.py` 决定模型模式：`.env` 三要素齐全走 real，否则 replay；`WENSHU_SERVE_MODE` 可显式覆盖，写错启动即失败。应用数据落在命名卷 `wenshu_build`，重启保留。基础镜像用 `ghcr.io/astral-sh/uv:python3.12-bookworm-slim`，绕开本机 `docker.io` 的拉取限制。本机实测：镜像构建成功，容器内 `/api/demo` 与 `/api/ask` 均 200，回放提问返回 20,210,000 元。
@@ -101,7 +103,7 @@
 
 1. 报表仍按 ADR-0010 的固定粒度查询。L2 遇到已登记的报表粒度、时间或排名问题时，通过原会话请求重述，用户可按报表粒度提问或显式选择明细口径。
 2. M5.5 四项的 `eval/blind/` 三个契约回归集已就绪，真实模型复测仍是人工步骤；全局 Top N 不需要新题集（抽取层早已产出正确 Intent）。
-3. 在聊天页真实模式验收自由问法及替代指标补答。在初始回放版本以总行复现路由 B 和三次工具调用，检查刷新后能恢复轨迹。随后按第九节的评测边界验证真实模型的 Agent 路由和工具选择效果。
+3. 在聊天页真实模式验收自由问法及替代指标补答。在初始回放版本以总行复现路由 B 的三次工具调用，确认候选维度改写只触发完整重述、不返回 SQL/数据行，刷新后仍能恢复轨迹。随后按第九节的评测边界验证真实模型的 Agent 路由和工具选择效果。
 4. 页面改动后，本地用真实浏览器重走对应操作。CI 保留 HTTP 回归，浏览器验收在本地执行。
 5. 当前 L2 按 `(stage, code)` 处理已登记的业务失败。`engine/tools.py` 提供语义查找、候选检查、只读执行和澄清提议。ReAct 使用 `ToolResult.observation` 构造工具反馈，`rows` 交给服务端组装答案。
 

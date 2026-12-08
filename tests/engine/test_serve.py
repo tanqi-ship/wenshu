@@ -299,29 +299,24 @@ def test_audit_and_chat_share_the_app_db(env) -> None:
 
 def test_agent_route_and_tool_steps_are_visible_to_thread_owner(env) -> None:
     body = env.client.post("/api/ask", json={"question": AGENT_QUESTION, "debug": True}, headers=HEAD).json()
-    assert body["kind"] == "answer"
-    assert body["result"]["rows"] == [["B001", "渝北支行", 12660000.0], ["B002", "江北支行", 7550000.0]]
+    assert body["kind"] == "clarification"
+    assert body["status"] == "awaiting_question"
+    assert body["result"] is None and body["debug"] is None
+    assert "分组维度" in body["message"] and "完整问题" in body["message"]
     execution = body["execution"]
     assert execution == {
         "route": "agent",
         "catalog_revision": "bank-mini-v1",
         "steps": [
-            {"tool": name, "status": "ok", "code": ""}
-            for name in ("lookup_semantics", "check_intent", "execute_intent")
+            {"tool": "lookup_semantics", "status": "ok", "code": ""},
+            {"tool": "check_intent", "status": "ok", "code": ""},
+            {
+                "tool": "execute_intent",
+                "status": "clarification",
+                "code": "INTENT_RESTATEMENT_REQUIRED",
+            },
         ],
     }
-    debug = body["debug"]
-    assert debug["sql"].startswith("SELECT")
-    assert "qa_loan_acc_detail" in debug["sql"]
-    assert [step["stage"] for step in debug["steps"]] == [
-        "understanding",
-        "route",
-        "lookup_semantics",
-        "check_intent",
-        "execute_intent",
-    ]
-    assert debug["steps"][1]["detail"] == "agent: JOIN_SHAPE_UNSUPPORTED"
-    assert debug["steps"][-1]["detail"] == "2 行"
     path = f"/api/threads/{body['thread_id']}/messages"
     history = env.client.get(path, headers=HEAD).json()
     assert history["messages"][-1]["execution"] == execution

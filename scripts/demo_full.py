@@ -1,4 +1,4 @@
-"""离线演示 M9 的完整闭环：治理、聊天、双路由、审计和 MCP。"""
+"""离线演示 M9 的完整闭环：治理、聊天、双路由、语义漂移拦截、审计和 MCP。"""
 
 from __future__ import annotations
 
@@ -69,10 +69,12 @@ async def _publish(client: AsyncClient) -> dict:
     }
 
 
-async def _ask(client: AsyncClient, thread_id: str, question: str) -> dict:
+async def _ask(client: AsyncClient, thread_id: str, question: str, *, expected_kind: str = "answer") -> dict:
     answer = await _request(client, "POST", "/api/ask", json={"thread_id": thread_id, "question": question})
-    if answer["kind"] != "answer":
-        raise RuntimeError(f"演示查询未出数（{answer['status']}）{answer['message']}")
+    if answer["kind"] != expected_kind:
+        raise RuntimeError(
+            f"演示查询预期 {expected_kind}，实际为 {answer['kind']}（{answer['status']}）{answer['message']}"
+        )
     return {"question": question, **answer}
 
 
@@ -108,7 +110,7 @@ async def run() -> dict:
             thread = await _request(client, "POST", "/api/threads", json={"title": "M9 完整闭环演示"})
             thread_id = thread["thread_id"]
             compiler = await _ask(client, thread_id, AQ_001_QUESTION)
-            agent = await _ask(client, thread_id, AGENT_QUESTION)
+            agent = await _ask(client, thread_id, AGENT_QUESTION, expected_kind="clarification")
             catalog = await _publish(client)
             updated = await _ask(client, thread_id, AQ_001_QUESTION)
             history = await _request(client, "GET", f"/api/threads/{thread_id}/messages")
@@ -119,15 +121,21 @@ async def run() -> dict:
 
         audit = SqliteAuditStore(app_db)
         queries = []
-        for answer, route in ((compiler, "compiler"), (agent, "agent"), (updated, "compiler")):
+        for answer, route, status in (
+            (compiler, "compiler", "answered"),
+            (agent, "agent", "clarified"),
+            (updated, "compiler", "answered"),
+        ):
             records = audit.runs(answer["session_id"])
-            if len(records) != 1 or records[0].run.route != route or records[0].run.status != "answered":
-                raise RuntimeError(f"查询缺少预期的审计记录（{route}）。")
+            if len(records) != 1 or records[0].run.route != route or records[0].run.status != status:
+                raise RuntimeError(f"查询缺少预期的审计记录（{route}/{status}）。")
             record = records[0]
             queries.append(
                 {
                     "question": answer["question"],
                     "session_id": answer["session_id"],
+                    "status": answer["status"],
+                    "message": answer["message"],
                     "result": answer["result"],
                     "audit": {
                         "run_id": record.run_id,

@@ -145,7 +145,7 @@ def build_app(
         if real_llm is not None:
             questions.append({"question": AGENT_QUESTION, "note": "机构排名，路由取决于实际意图"})
         elif CASSETTE in cassettes and revision == DEFAULT_REVISION:
-            questions.append({"question": AGENT_QUESTION, "note": "选择总行，回放路由 B"})
+            questions.append({"question": AGENT_QUESTION, "note": "选择总行，回放路由 B 与改写拦截"})
         return {
             "mode": "real" if real_llm is not None else "replay",
             "catalog_revision": revision,

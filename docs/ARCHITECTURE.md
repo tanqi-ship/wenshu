@@ -376,17 +376,22 @@ L2 对外使用固定文案。内部审计记录编译失败原因以及同次�
 | 工具 | 参数 | 返回 |
 |---|---|---|
 | `lookup_semantics` | `kind` 为 `metric` 或 `dimension`，可选精确业务名称、编码或别名 `name` | 业务标签，最多 50 项，按编码排序 |
-| `check_intent` | `{"intent": {...}}`，沿用 L1 的候选 Intent 字段契约 | L3 编译与 L4 校验状态 |
-| `execute_intent` | 同 `check_intent` | 重新编译和校验，并通过 L5 只读出数 |
+| `check_intent` | `{"intent": {...}}`，沿用 L1 的候选 Intent 字段契约 | 可探索候选，执行 L3 编译与 L4 校验，不出数 |
+| `execute_intent` | 同 `check_intent` | 路由 B 中只允许执行与初始 Intent 业务字段一致的候选，再经 L3–L5 出数 |
 | `request_clarification` | `topic` 为 `metric`、`time_range`、`dimension`、`filter` 或 `query_shape` | 服务端文案，由会话层在后续接入时提交追问 |
+
+路由 B 的工具实例绑定进入本次循环的初始 Intent。`execute_intent` 在编译前比较指标、时间、维度、过滤、
+比较、排名、来源和占比；`raw` 诊断文本不参与比较。任一业务字段变化返回
+`INTENT_RESTATEMENT_REQUIRED`，该次执行调用在 L3 前终止，并通过原会话请求完整重述。`ReActAgent.run`
+自身完成绑定，直接调用也不能绕过。MCP 的直接结构化 Intent 调用没有上游自然语言意图，保持既有契约。
 
 语义查找按可见来源与列范围投影业务标签。配置了部分列权限时，指标标签采用保守投影，具体候选仍可交给 `check_intent` 判断可执行性。`ToolResult.observation` 提供给模型，包含语义版本、结果码、业务标签或行数摘要。数据行通过 `ToolResult.rows` 留给服务端生成最终响应。
 
 ### 受控 ReAct 循环（M8 第三批）
 
-`engine/agent.py::ReActAgent` 每轮从同一个模型客户端取得一个 JSON 工具动作，以 `ToolResult.observation` 为下一轮输入。默认最多 6 次 Agent 模型调用，每次输出上限 1024 tokens，整个循环共用 20 秒。执行成功、提出澄清、权限拒绝、动作协议错误或预算耗尽时终止。SQLite 执行保留自身的只读查询超时。
+`engine/agent.py::ReActAgent` 每轮从同一个模型客户端取得一个 JSON 工具动作，以 `ToolResult.observation` 为下一轮输入。进入循环时绑定初始 Intent；执行候选的业务字段变化按 ADR-0035 转为完整重述。默认最多 6 次 Agent 模型调用，每次输出上限 1024 tokens，整个循环共用 20 秒。执行成功、提出澄清、权限拒绝、动作协议错误或预算耗尽时终止。SQLite 执行保留自身的只读查询超时。
 
-路由 B 审计复用 `query_run` 和 `audit_event`，同一事务保存运行与工具名、提示消息回放键、结果状态和错误码。`scripts.demo_agent` 使用 `tests/cassettes/agent/ranking.json` 重放合成问数用例。真实运行的审计摘要可用于定位工具动作，回放以对应的 cassette 为输入。
+路由 B 审计复用 `query_run` 和 `audit_event`，同一事务保存运行与工具名、提示消息回放键、结果状态和错误码。`scripts.demo_agent` 使用 `tests/cassettes/agent/ranking.json` 重放合成用例，演示候选维度改写被拦截并进入完整重述；它不是 Agent 自动纠正后出数的证据。真实运行的审计摘要可用于定位工具动作，回放以对应的 cassette 为输入。
 
 ### 本地 MCP 适配器（M9）
 

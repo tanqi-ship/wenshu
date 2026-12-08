@@ -11,6 +11,7 @@ from app.engine.scope import RowPolicy, Scope
 from app.engine.semantic.bank_mini import ORG_TABLE, TABLE
 from app.engine.semantic.loading import load_runtime_catalogs
 from app.engine.tools import QueryTools
+from app.engine.understanding.schema import parse_intent
 from app.engine.validation.catalog import Catalog
 from scripts.bootstrap_demo import bootstrap
 from scripts.seed_sqlite_business import seed_business
@@ -72,6 +73,69 @@ async def test_check_intent_does_not_execute_and_returns_no_sql(tools) -> None:
     assert result.rows is None
     assert result.sql == ""
     executor.execute.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("patch", "changed_fields"),
+    [
+        ({"metrics": ["不良贷款余额"]}, ["metrics"]),
+        ({"time": {"grain": "month_end", "points": ["2026-01-31"]}}, ["time"]),
+        ({"dimensions": ["机构"]}, ["dimensions"]),
+        (
+            {"filters": [{"dimension": "机构", "operator": "eq", "value": "渝北", "raw": "渝北"}]},
+            ["filters"],
+        ),
+        ({"comparison": "delta"}, ["comparison"]),
+        ({"top_n": 2}, ["top_n"]),
+        ({"top_n": 2, "top_n_grain": "month"}, ["top_n", "top_n_grain"]),
+        ({"source_mode": "report"}, ["source_mode"]),
+        ({"share": {"dimension": "机构"}}, ["share"]),
+    ],
+)
+async def test_agent_execution_with_changed_business_fields_requires_restatement(
+    tools, patch, changed_fields
+) -> None:
+    initial = parse_intent(json.dumps(INTENT), question=QUESTION)
+    candidate = json.dumps({"intent": {**INTENT, **patch}})
+    executor = Mock()
+    agent_tools = replace(tools, executor=executor, initial_intent=initial)
+
+    checked = await agent_tools.call("check_intent", candidate)
+    result = await agent_tools.call("execute_intent", candidate)
+
+    assert checked.observation.code != "INTENT_RESTATEMENT_REQUIRED"
+    assert result.observation.status == "clarification"
+    assert result.observation.code == "INTENT_RESTATEMENT_REQUIRED"
+    assert result.observation.details["changed_fields"] == changed_fields
+    assert "完整问题" in result.observation.details["question"]
+    assert result.rows is None
+    assert result.sql == "" and result.sql_digest == ""
+    executor.execute.assert_not_called()
+
+
+async def test_agent_execution_ignores_changes_to_diagnostic_raw_text(tools) -> None:
+    initial_payload = {
+        **INTENT,
+        "time": {**INTENT["time"], "raw": "2026年4月末"},
+        "filters": [{"dimension": "机构", "operator": "eq", "value": "渝北", "raw": "渝北"}],
+    }
+    candidate_payload = {
+        **INTENT,
+        "time": {**INTENT["time"], "raw": "诊断文字不参与业务比较"},
+        "filters": [{"dimension": "机构", "operator": "eq", "value": "渝北", "raw": "另一段诊断"}],
+    }
+    initial = parse_intent(json.dumps(initial_payload), question=QUESTION)
+    agent_tools = replace(tools, initial_intent=initial)
+
+    result = await agent_tools.call("execute_intent", json.dumps({"intent": candidate_payload}))
+
+    assert result.observation.status == "ok"
+    assert result.rows is not None and result.rows.rows == ((12_660_000,),)
+
+
+async def test_agent_execution_requires_a_typed_initial_intent(tools) -> None:
+    with pytest.raises(TypeError, match="初始 Intent"):
+        replace(tools, initial_intent={})
 
 
 async def test_execution_uses_scope_on_original_business_database(tools) -> None:

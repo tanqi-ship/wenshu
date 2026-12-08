@@ -52,14 +52,18 @@ def tools():
     )
 
 
-async def test_demo_replays_the_same_steps_and_returns_real_synthetic_rows() -> None:
+async def test_demo_replays_the_same_steps_and_blocks_semantic_drift() -> None:
     before = CASSETTE.read_bytes()
     player = ReplayLLM(CASSETTE, strict=True, autosave=False)
     first = await run(player)
     assert first == await run(player)
     assert first["route"] == "agent"
-    assert first["result"]["rows"] == (("B001", "渝北支行", 12_660_000), ("B002", "江北支行", 7_550_000))
+    assert first["status"] == "awaiting_question"
+    assert first["result"] is None
+    assert "分组维度" in first["message"] and "完整问题" in first["message"]
     assert [step["tool"] for step in first["steps"]] == ["lookup_semantics", "check_intent", "execute_intent"]
+    assert first["steps"][-1]["status"] == "clarification"
+    assert first["steps"][-1]["code"] == "INTENT_RESTATEMENT_REQUIRED"
     assert player.hits == 8 and player.misses == 0
     assert CASSETTE.read_bytes() == before
 
@@ -124,10 +128,20 @@ async def test_timeout_applies_while_waiting_for_tool(tools, initial_intent) -> 
 
 async def test_tool_scope_denial_terminates_loop(tools, initial_intent) -> None:
     llm = FakeLLM([action("execute_intent", intent=REVISED)])
-    closed = replace(tools, scope=Scope())
+    closed = replace(tools, scope=Scope(), initial_intent=initial_intent)
     outcome = await ReActAgent(llm).run(closed, initial_intent, reason=REASON)
     assert outcome.code == "OUT_OF_SCOPE"
     assert len(llm.calls) == 1
+    tools.executor.execute.assert_not_called()
+
+
+async def test_direct_agent_run_binds_execution_to_initial_intent(tools, initial_intent) -> None:
+    llm = FakeLLM([action("execute_intent", intent=REVISED)])
+    outcome = await ReActAgent(llm).run(tools, initial_intent, reason=REASON)
+    assert outcome.status == "clarification"
+    assert outcome.result is not None
+    assert outcome.result.observation.code == "INTENT_RESTATEMENT_REQUIRED"
+    assert outcome.result.observation.details["changed_fields"] == ["dimensions"]
     tools.executor.execute.assert_not_called()
 
 
@@ -170,3 +184,38 @@ async def test_scope_gates_dispatch_and_agent_clarification_uses_session(
         assert record.run.route == "compiler"
     assert QUESTION not in repr(record.events)
     tools.executor.execute.assert_not_called()
+
+
+async def test_agent_cannot_execute_an_intent_with_changed_business_meaning(tmp_path, tools) -> None:
+    changed = {
+        "metrics": ["贷款余额"],
+        "time": {"grain": "month_end", "points": ["2026-01-31"]},
+        "unresolved": [],
+    }
+    llm = FakeLLM([json.dumps(INITIAL), action("execute_intent", intent=changed)])
+    audit = SqliteAuditStore(tmp_path / "audit.sqlite")
+    tools.executor.execute.side_effect = AssertionError("改写后的 Intent 不得进入执行器")
+    service = QueryService(
+        ClarificationService(store=MemorySessionStore(), llm=llm),
+        tools.catalogs.semantic,
+        tools.catalogs.physical,
+        tools.executor,
+        audit,
+        agent=ReActAgent(llm),
+    )
+
+    result = await service.start(QUESTION, owner_key="test", catalog_revision="v1", scope=tools.scope)
+
+    assert result.status == "awaiting_question"
+    assert result.intent is None
+    assert result.rounds_used == 1
+    assert result.clarification.reason == "restate"
+    assert all(label in result.clarification.question for label in ("统计时间", "分组维度", "排名"))
+    tools.executor.execute.assert_not_called()
+    record = audit.runs(result.session_id)[0]
+    assert record.run.route == "agent" and record.run.status == "clarified"
+    step = json.loads(record.events[-1]["detail"])
+    assert step["tool"] == "execute_intent"
+    assert step["status"] == "clarification"
+    assert step["code"] == "INTENT_RESTATEMENT_REQUIRED"
+    assert "2026-01-31" not in repr(record.events)

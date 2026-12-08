@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Literal
 
 from app.engine.clarify.session.codec import intent_payload
@@ -58,6 +58,9 @@ class ReActAgent:
             raise ValueError("Agent 超时须为有限的正秒数。")
 
     async def run(self, tools: QueryTools, initial: Intent, *, reason: str) -> AgentOutcome:
+        if isinstance(tools, QueryTools):
+            # 直接调用 Agent 也不能绕过执行边界；initial 是本次运行的权威快照。
+            tools = replace(tools, initial_intent=initial)
         messages = [
             Message("system", SYSTEM_PROMPT),
             Message(

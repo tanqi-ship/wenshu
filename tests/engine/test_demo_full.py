@@ -14,17 +14,26 @@ async def test_full_demo_covers_governance_chat_routes_audit_and_mcp():
 
     compiler, agent, updated = result["queries"]
     assert compiler["result"]["rows"] == [[20210000.0]]
-    assert agent["result"]["rows"] == [["B001", "渝北支行", 12660000.0], ["B002", "江北支行", 7550000.0]]
+    assert agent["status"] == "awaiting_question"
+    assert agent["result"] is None
+    assert "分组维度" in agent["message"] and "完整问题" in agent["message"]
     assert updated["result"]["rows"] == [[40420000.0]]
     assert result["chat"]["thread_id"]
-    assert result["chat"]["message_kinds"] == ["question", "answer"] * 3
+    assert result["chat"]["message_kinds"] == [
+        "question",
+        "answer",
+        "question",
+        "clarification",
+        "question",
+        "answer",
+    ]
     assert len({query["session_id"] for query in result["queries"]}) == 3
 
     audit = [query["audit"] for query in result["queries"]]
     assert [entry["route"] for entry in audit] == ["compiler", "agent", "compiler"]
     assert [entry["catalog_revision"] for entry in audit] == ["bank-mini-v1", "bank-mini-v1", "bank-mini-v2"]
-    assert [entry["row_count"] for entry in audit] == [1, 2, 1]
-    assert all(entry["status"] == "answered" for entry in audit)
+    assert [entry["row_count"] for entry in audit] == [1, 0, 1]
+    assert [entry["status"] for entry in audit] == ["answered", "clarified", "answered"]
     assert [step["tool"] for step in agent["audit"]["steps"]] == [
         "lookup_semantics",
         "check_intent",

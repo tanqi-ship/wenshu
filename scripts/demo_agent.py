@@ -1,4 +1,4 @@
-"""离线演示一次 L2 → Agent → 工具 → 出数的完整链路。"""
+"""离线演示 L2 → Agent → 候选改写拦截 → 完整重述。"""
 
 from __future__ import annotations
 
@@ -6,16 +6,15 @@ import asyncio
 import json
 import sys
 from contextlib import redirect_stdout
-from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from app.engine.agent import ReActAgent
 from app.engine.audit import SqliteAuditStore
-from app.engine.clarify.session import ClarificationService
+from app.engine.clarify.session import ClarificationService, SessionResult
 from app.engine.clarify.session.store import MemorySessionStore
 from app.engine.execution import SQLiteExecutor
-from app.engine.query import QueryAnswer, QueryService
+from app.engine.query import QueryService
 from app.engine.scope import Scope
 from app.engine.semantic.bank_mini import ORG_TABLE, TABLE
 from app.engine.semantic.loading import load_runtime_catalogs
@@ -53,14 +52,20 @@ async def run(llm: LLMClient) -> dict:
             catalog_revision=catalogs.revision,
             scope=Scope.of([TABLE, ORG_TABLE]),
         )
-        if not isinstance(outcome, QueryAnswer):
-            raise RuntimeError("回放演示未出数。")
-        record = audit.runs(outcome.session.session_id)[0]
+        if (
+            not isinstance(outcome, SessionResult)
+            or outcome.status != "awaiting_question"
+            or outcome.clarification is None
+        ):
+            raise RuntimeError("回放演示未拦截候选 Intent 改写。")
+        record = audit.runs(outcome.session_id)[0]
         return {
             "question": QUESTION,
             "catalog_revision": record.run.catalog_revision,
             "route": record.run.route,
-            "result": asdict(outcome.result),
+            "status": outcome.status,
+            "message": outcome.clarification.question,
+            "result": None,
             "steps": [
                 json.loads(event["detail"]) for event in record.events if event["kind"] == "agent_step"
             ],
