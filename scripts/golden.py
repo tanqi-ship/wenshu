@@ -42,11 +42,13 @@ from sqlglot import exp
 from sqlglot.errors import ParseError
 
 from app.engine.compiler import CompileError, compile_sql
+from app.engine.dialects import sqlglot_dialect
 from app.engine.scope import Scope, scope_from_mapping
 from app.engine.semantic.catalog import SemanticCatalog
 from app.engine.semantic.models import Intent, RelationDef, intent_from_mapping
 from app.engine.validation import validate_sql
 from app.engine.validation.catalog import Catalog
+from app.engine.validation.policy import ValidationPolicy
 
 __all__ = [
     "DEFAULT_DIALECT",
@@ -82,7 +84,9 @@ def _canonical_tree(sql: str, *, dialect: str = DEFAULT_DIALECT) -> exp.Expressi
     一次解析、两种渲染 —— 两边口径必然一致。
     """
     try:
-        statements = [node for node in sqlglot.parse(sql, dialect=dialect) if node is not None]
+        statements = [
+            node for node in sqlglot.parse(sql, dialect=sqlglot_dialect(dialect)) if node is not None
+        ]
     except ParseError as exc:
         raise SqlParseError(f"SQL 无法解析：{exc}") from exc
 
@@ -102,7 +106,7 @@ def _canonical_tree(sql: str, *, dialect: str = DEFAULT_DIALECT) -> exp.Expressi
 
 def canonical_sql(sql: str, *, dialect: str = DEFAULT_DIALECT) -> str:
     """把 SQL 归一化成可比对的形式（单行）。"""
-    return _canonical_tree(sql, dialect=dialect).sql(dialect=dialect, pretty=False)
+    return _canonical_tree(sql, dialect=dialect).sql(dialect=sqlglot_dialect(dialect), pretty=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,16 +144,17 @@ def compare(
     golden_tree = _canonical_tree(golden_sql, dialect=dialect)
     produced_tree = _canonical_tree(produced_sql, dialect=dialect)
 
-    golden = golden_tree.sql(dialect=dialect, pretty=False)
-    produced = produced_tree.sql(dialect=dialect, pretty=False)
+    render_dialect = sqlglot_dialect(dialect)
+    golden = golden_tree.sql(dialect=render_dialect, pretty=False)
+    produced = produced_tree.sql(dialect=render_dialect, pretty=False)
     matches = golden == produced
 
     diff: tuple[str, ...] = ()
     if not matches:
         diff = tuple(
             difflib.unified_diff(
-                golden_tree.sql(dialect=dialect, pretty=True).splitlines(),
-                produced_tree.sql(dialect=dialect, pretty=True).splitlines(),
+                golden_tree.sql(dialect=render_dialect, pretty=True).splitlines(),
+                produced_tree.sql(dialect=render_dialect, pretty=True).splitlines(),
                 fromfile="golden.sql",
                 tofile="produced.sql",
                 lineterm="",
@@ -432,6 +437,7 @@ def evaluate_case(
     catalog: Catalog,
     *,
     dialect: str = DEFAULT_DIALECT,
+    policy: ValidationPolicy | None = None,
 ) -> CaseOutcome:
     """编译 → 比对 → 校验，三步都记下来。
 
@@ -447,7 +453,7 @@ def evaluate_case(
     if case.relations is not None:
         semantic = replace(semantic, relations=case.relations)
     try:
-        produced = compile_sql(case.intent, semantic, scope=case.scope, dialect=dialect)
+        produced = compile_sql(case.intent, semantic, scope=case.scope, dialect=dialect, policy=policy)
     except CompileError as exc:
         return CaseOutcome(
             case=case,
@@ -465,7 +471,14 @@ def evaluate_case(
         )
 
     comparison = compare(case.golden_sql, produced, dialect=dialect)
-    result = validate_sql(produced, catalog=catalog, scope=case.scope, intent=case.intent, dialect=dialect)
+    result = validate_sql(
+        produced,
+        catalog=catalog,
+        scope=case.scope,
+        intent=case.intent,
+        dialect=dialect,
+        policy=policy,
+    )
     return CaseOutcome(
         case=case,
         matches=comparison.matches,

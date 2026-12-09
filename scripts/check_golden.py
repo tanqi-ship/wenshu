@@ -35,7 +35,9 @@ from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 
+from app.engine.domain import BANK_MINI_DOMAIN, CHINOOK_DOMAIN
 from app.engine.semantic.bank_mini import semantic_catalog, validation_catalog
+from app.engine.semantic.loading import LoadingError, load_runtime_catalogs
 from scripts.golden import (
     DEFAULT_DIALECT,
     CaseOutcome,
@@ -48,15 +50,27 @@ from scripts.golden import (
 
 DEFAULT_GOLDEN_DIR = "eval/golden"
 DEFAULT_OUTPUT = "eval/golden_report.json"
+DEFAULT_CHINOOK_GOLDEN_DIR = "eval/chinook/golden"
+DEFAULT_CHINOOK_CASES_DIR = "eval/chinook"
+DEFAULT_CHINOOK_OUTPUT = "eval/chinook/golden_report.json"
+DEFAULT_CHINOOK_DB = Path("build/chinook/catalog.sqlite")
+CHINOOK_SOURCE_ID = "chinook-postgresql"
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="黄金集门禁")
-    parser.add_argument("--golden", default=DEFAULT_GOLDEN_DIR, help="黄金集目录（含 cases.yaml）")
+    parser.add_argument("--domain", choices=("bank-mini", "chinook"), default="bank-mini")
+    parser.add_argument("--golden", default="", help="黄金集目录（含 cases.yaml）；默认按领域选择")
     parser.add_argument("--cases", default="", help="评测集目录，用于覆盖率交叉检查；可省略")
-    parser.add_argument("--output", default=DEFAULT_OUTPUT, help="JSON 报告路径")
+    parser.add_argument("--output", default="", help="JSON 报告路径；默认按领域选择")
     parser.add_argument("--summary", default="", help="Markdown 摘要路径（默认与 --output 同目录）")
-    parser.add_argument("--dialect", default=DEFAULT_DIALECT)
+    parser.add_argument("--dialect", default="", help="SQL 方言；默认银行 sqlite / Chinook postgresql")
+    parser.add_argument(
+        "--catalog-db",
+        type=Path,
+        default=DEFAULT_CHINOOK_DB,
+        help="Chinook 目录库（含已发布语义与物理目录）",
+    )
     parser.add_argument("--only", action="append", default=[], help="只跑指定 id，可重复")
     return parser.parse_args(argv)
 
@@ -161,11 +175,15 @@ def render_report(
     golden_dir: str,
     dialect: str,
     generated_at: str,
+    domain: str = "bank-mini",
+    catalog_revision: str = "",
 ) -> dict[str, object]:
     """JSON 报告。结构稳定，M4 的评测报告可以直接读它。"""
     return {
         "generated_at": generated_at,
         "engine": "wenshu",
+        "domain": domain,
+        "catalog_revision": catalog_revision,
         "golden_dir": golden_dir,
         "dialect": dialect,
         "total": len(outcomes),
@@ -202,8 +220,33 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     generated_at = datetime.now(UTC).astimezone().isoformat(timespec="seconds")
 
+    if args.domain == "bank-mini":
+        domain = BANK_MINI_DOMAIN
+        golden_dir = args.golden or DEFAULT_GOLDEN_DIR
+        cases_dir = args.cases
+        output = args.output or DEFAULT_OUTPUT
+        dialect = args.dialect or DEFAULT_DIALECT
+        semantic, catalog = semantic_catalog(), validation_catalog()
+        catalog_revision = BANK_MINI_DOMAIN.default_revision
+    else:
+        domain = CHINOOK_DOMAIN
+        golden_dir = args.golden or DEFAULT_CHINOOK_GOLDEN_DIR
+        cases_dir = args.cases or DEFAULT_CHINOOK_CASES_DIR
+        output = args.output or DEFAULT_CHINOOK_OUTPUT
+        dialect = args.dialect or "postgresql"
+        try:
+            runtime = load_runtime_catalogs(args.catalog_db, source_id=CHINOOK_SOURCE_ID)
+        except LoadingError as exc:
+            print(
+                f"Chinook 目录加载失败：{exc}；先运行 scan_chinook 与 bootstrap_chinook。",
+                file=sys.stderr,
+            )
+            return 2
+        semantic, catalog = runtime.semantic, runtime.physical
+        catalog_revision = runtime.revision
+
     try:
-        cases = load_cases(args.golden)
+        cases = load_cases(golden_dir)
     except GoldenConfigError as exc:
         print(f"用例配置有误：{exc}", file=sys.stderr)
         return 2
@@ -216,13 +259,11 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         cases = [case for case in cases if case.id in wanted]
 
-    semantic, catalog = semantic_catalog(), validation_catalog()
-
-    print(f"黄金集：{args.golden}（{len(cases)} 条用例，方言 {args.dialect}）")
+    print(f"黄金集：{golden_dir}（{len(cases)} 条用例，领域 {domain.code}，方言 {dialect}）")
     outcomes: list[CaseOutcome] = []
     for case in cases:
         try:
-            outcome = evaluate_case(case, semantic, catalog, dialect=args.dialect)
+            outcome = evaluate_case(case, semantic, catalog, dialect=dialect, policy=domain.policy)
         except SqlParseError as exc:
             # 黄金 SQL 自己坏了：这是"用例配置有误"，不是"引擎算错了"。
             print(f"  ✗ {case.id}  黄金 SQL 无法解析：{exc}", file=sys.stderr)
@@ -234,9 +275,9 @@ def main(argv: list[str] | None = None) -> int:
 
     # 交叉检查：评测集里哪些用例还没有黄金对照（M2/M4 用它盯进度）
     eval_coverage: tuple[int, int, list[str]] | None = None
-    if args.cases:
+    if cases_dir:
         try:
-            eval_ids = load_eval_case_ids(args.cases)
+            eval_ids = load_eval_case_ids(cases_dir)
         except GoldenConfigError as exc:
             print(f"评测集读取失败：{exc}", file=sys.stderr)
             return 2
@@ -248,16 +289,23 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(f"\n评测集覆盖：{eval_coverage[0]} / {eval_coverage[1]} 条评测用例已有黄金对照")
 
-    output_path = Path(args.output)
+    output_path = Path(output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    report = render_report(outcomes, golden_dir=args.golden, dialect=args.dialect, generated_at=generated_at)
+    report = render_report(
+        outcomes,
+        golden_dir=golden_dir,
+        dialect=dialect,
+        generated_at=generated_at,
+        domain=domain.code,
+        catalog_revision=catalog_revision,
+    )
     output_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     summary_path = Path(args.summary) if args.summary else output_path.with_name("golden_summary.md")
     summary_path.write_text(
         render_summary(
             outcomes,
-            golden_dir=args.golden,
+            golden_dir=golden_dir,
             eval_coverage=eval_coverage,
             generated_at=generated_at,
         ),

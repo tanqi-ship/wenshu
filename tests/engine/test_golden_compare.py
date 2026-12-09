@@ -46,6 +46,13 @@ def test_canonical_output_is_single_line() -> None:
     assert canonical == "SELECT a, b FROM t"
 
 
+def test_postgresql_alias_renders_like_sqlglot_postgres() -> None:
+    """外部配置用 postgresql，sqlglot 用 postgres；归一化必须走同一别名映射。"""
+    sql = "SELECT SUM(t1.total) FROM invoice AS t1 WHERE t1.invoice_date >= '2021-01-01'"
+    assert canonical_sql(sql, dialect="postgresql") == canonical_sql(sql, dialect="postgres")
+    assert compare(sql, sql, dialect="postgresql").matches
+
+
 # ---------------------------------------------------------------------------
 # 2. 不该忽略的必须不忽略
 # ---------------------------------------------------------------------------

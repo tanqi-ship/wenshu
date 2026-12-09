@@ -1,0 +1,120 @@
+schema_version: 1
+revision: chinook-v1
+source: fixtures/chinook/catalog.yaml
+note: >-
+  Chinook 首批最小语义：销售额 / 订单数 / 平均订单金额；
+  客户国家 / 客户城市 / 客户；Invoice -> Customer 参与销售查询，
+  Customer -> Employee 只作关系证据，不开放员工姓名问数；
+  时间只接受明确日期区间（event_timestamp）。
+metrics:
+  - code: sales_amount
+    name: 销售额
+    formula: SUM({tbl}.total)
+    unit: 数据集货币
+    domain: chinook
+    source_tables:
+      - invoice
+    synonyms:
+      - 销售总额
+      - 销售收入
+  - code: order_count
+    name: 订单数
+    formula: COUNT({tbl}.invoice_id)
+    unit: 笔
+    domain: chinook
+    source_tables:
+      - invoice
+    synonyms:
+      - 发票数
+      - 订单量
+  - code: average_order_amount
+    name: 平均订单金额
+    formula: SUM({tbl}.total) / NULLIF(COUNT({tbl}.invoice_id), 0)
+    unit: 数据集货币
+    domain: chinook
+    source_tables:
+      - invoice
+    synonyms:
+      - 平均每单金额
+dimensions:
+  - code: country
+    name: 客户国家
+    default_level: default
+    value_kind: coded
+    synonyms:
+      - 国家
+    levels:
+      - key: default
+        group_by: country
+        display: ""
+        table: customer
+  - code: city
+    name: 客户城市
+    default_level: default
+    value_kind: coded
+    synonyms:
+      - 城市
+    levels:
+      - key: default
+        group_by: city
+        display: ""
+        table: customer
+  - code: customer
+    name: 客户
+    default_level: default
+    value_kind: high_cardinality
+    synonyms:
+      - 顾客
+    levels:
+      - key: default
+        group_by: customer_id
+        display: last_name
+        table: customer
+relations:
+  - left_table: invoice
+    left_column: customer_id
+    right_table: customer
+    right_column: customer_id
+    join_type: INNER
+    cardinality: many_to_one
+  - left_table: customer
+    left_column: support_rep_id
+    right_table: employee
+    right_column: employee_id
+    join_type: LEFT
+    cardinality: many_to_one
+reports: []
+code_map:
+  # 仓储读回按 dimension_code 排序；两个码表维度按该顺序登记，保证工件哈希可往返。
+  - dimension: city
+    values:
+      - display: 柏林
+        stored: Berlin
+      - display: 巴黎
+        stored: Paris
+      - display: 伦敦
+        stored: London
+      - display: 布拉格
+        stored: Prague
+      - display: 圣保罗
+        stored: São Paulo
+      - display: 山景城
+        stored: Mountain View
+  - dimension: country
+    values:
+      - display: 美国
+        stored: USA
+      - display: 加拿大
+        stored: Canada
+      - display: 法国
+        stored: France
+      - display: 德国
+        stored: Germany
+      - display: 英国
+        stored: United Kingdom
+      - display: 巴西
+        stored: Brazil
+      - display: 捷克
+        stored: Czech Republic
+      - display: 印度
+        stored: India
