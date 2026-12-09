@@ -3,7 +3,7 @@
 > **用途**：换会话也不丢背景的交接文档。这里只保留**当前状态、下一步和已知坑**；
 > 里程碑历史与落地细节在 `docs/ROADMAP.md`，架构在 `docs/ARCHITECTURE.md`，决策在 `docs/DECISIONS.md`。
 >
-> **最后更新** 2026-12-09，完成 Chinook 第二业务域阶段 1（领域与提示词解耦，银行回归不变，Chinook 尚不能启动出数）；此前路由 B 增加 Intent 语义保持边界。
+> **最后更新** 2026-12-09，完成 Chinook 第二业务域阶段 2（PostgreSQL 物理采集与标识符安全，已扫描本机实际 schema，等待人工核对；Chinook 尚不能启动出数）；此前完成阶段 1（领域与提示词解耦）和路由 B 的 Intent 语义保持边界。
 
 ---
 
@@ -85,6 +85,8 @@
 - 2026-12-04 Docker 与应用壳：新增 `Dockerfile`、`.dockerignore` 和 compose 默认 `app` 服务，`docker compose up --build` 首次启动自动建业务库、物理目录并发布 `bank-mini-v1`，不需要手工初始化。`scripts/docker_entry.py` 决定模型模式：`.env` 三要素齐全走 real，否则 replay；`WENSHU_SERVE_MODE` 可显式覆盖，写错启动即失败。应用数据落在命名卷 `wenshu_build`，重启保留。基础镜像用 `ghcr.io/astral-sh/uv:python3.12-bookworm-slim`，绕开本机 `docker.io` 的拉取限制。本机实测：镜像构建成功，容器内 `/api/demo` 与 `/api/ask` 均 200，回放提问返回 20,210,000 元。
 - 2026-12-04 可执行业务库：`bank_sqlite_minimal.sql` 从 2 表扩到完整演示域 6 表（补 `dim_org`、202605/202606 报表、混口径陷阱表），上级机构 JOIN 和多月报表现在能真正执行。新增 `test_demo_business.py` 用手算真值盯住语义层、物理目录与执行数据的一致性；物理目录扫描测试改为逐表逐列比对。当日门禁：pytest 2020 项通过，黄金 SQL 31/31，离线评测 72/72。
 
+- 2026-12-09 Chinook 阶段 2（PostgreSQL 物理采集与标识符安全）：新增 `semantic/postgres_physical.py`，在只读事务（`transaction_read_only=on`）、statement/lock timeout 和 schema/table 允许清单下采集表、列、类型、可空性、主键/唯一键列顺序，并用 `COUNT` / `COUNT(DISTINCT)` 聚合观测外键右端唯一性；`physical.py` 保留原始标识符与 schema，quoted mixed-case 不再折叠，关系证据主键含左右 schema，物理目录结构 v1→v2 自动迁移，`save_scan` 把表/键/证据放进同一事务。`scripts/scan_chinook.py` 已用本机只读 DSN 扫描 `chinook_auto_increment`（PostgreSQL 15.3，schema=`public`）并写入 `build/chinook/catalog.sqlite`（本地，不提交）：11 张基表、11 个主键（`playlist_track` 为复合键），`invoice` 412 行、`customer` 59 行、`employee` 8 行；`invoice.customer_id → customer.customer_id` 与 `customer.support_rep_id → employee.employee_id` 右端唯一观测均为 true；结构指纹 `3c9bdfa6a3bf…`。**扫描结果等待人工核对实际 schema，阶段 3 未开始，Chinook 仍不能出数。** 真实模型未运行。
+
 **现在还不能做什么**
 
 - 真实用户问法的准确率和 Agent 路由效果待验证。
@@ -97,11 +99,12 @@
 - M7b 治理端点与版本差异（批次 1，ADR-0033）：`app/api/governance.py` 提供目录/版本列表/差异/草稿 CRUD/校验/发布/回滚 九个端点，治理逻辑全部复用 M6。**治理权限与查询权限分开**（`Principal.can_govern`，演示域只有总行），且权限在 middleware 里先拦。`diff.py` 逐命名空间比文档并单独报顺序变化，与 `content_hash` 口径一致。发布/回滚后换整个 `QueryService` 实例，聊天侧立刻用新口径，旧会话得 `restart_required`。
 
 - M7b 配置页闭环（批次 2）：运行 `uv run python -m scripts.serve`，在聊天页选「总行」后点「语义治理」。可编辑整份 JSON 草稿、定位校验问题、发布、比较版本和回滚。查询服务与对应版本一起切换，重启保留当前版本和草稿。用户已确认浏览器验收通过。贷款余额从 20,210,000 元变为 40,420,000 元，回滚后恢复为 20,210,000 元。
-- 还没有“接入实际业务库并扫描物理目录”的界面：`scan_sqlite` 仍是库函数，物理目录由 `scripts/build_physical_catalog.py` 按演示常量装载；语义配置页仍是整份 YAML 文本，不是结构化表单（P1/P2 未做）。
+- 还没有“接入实际业务库并扫描物理目录”的界面：数据库扫描目前是库函数/CLI（`scan_sqlite`、`scripts.scan_chinook.py`），银行演示域物理目录仍由 `scripts/build_physical_catalog.py` 按演示常量装载；语义配置页仍是整份 YAML 文本，不是结构化表单（P1/P2 未做）。
+- Chinook 目前只完成了领域装配（阶段 1）和物理目录扫描（阶段 2）；尚未接入 PostgreSQL 查询执行、Chinook 语义发布和 `--domain chinook` 启动，不能出数。
 
 **下一步**
 
-1. 进入 Chinook 阶段 2（PostgreSQL 物理采集与标识符安全），按 [实施 Plan](superpowers/plans/2026-12-09-chinook-domain-plan.md) 落地；真实扫描需要提供本地只读 DSN（`WENSHU_CHINOOK_DATABASE_URL`）。
+1. Chinook 阶段 2 已扫描本机实际 schema 并写入 `build/chinook/catalog.sqlite`，等待人工核对表/列/键/关系证据；核对通过后进入阶段 3（显式方言与业务时间策略），按 [实施 Plan](superpowers/plans/2026-12-09-chinook-domain-plan.md) 继续。真实扫描 DSN 只放在本地 `.env`，未提交。
 2. 报表仍按 ADR-0010 的固定粒度查询。L2 遇到已登记的报表粒度、时间或排名问题时，通过原会话请求重述，用户可按报表粒度提问或显式选择明细口径。
 3. M5.5 四项的 `eval/blind/` 三个契约回归集已就绪，真实模型复测仍是人工步骤；全局 Top N 不需要新题集（抽取层早已产出正确 Intent）。
 4. 在聊天页真实模式验收自由问法及替代指标补答。在初始回放版本以总行复现路由 B 的三次工具调用，确认候选维度改写只触发完整重述、不返回 SQL/数据行，刷新后仍能恢复轨迹。随后按第九节的评测边界验证真实模型的 Agent 路由和工具选择效果。
@@ -183,6 +186,7 @@ uv run python -m scripts.build_catalog_db   # 建 catalog.sqlite + 灌入演示�
 uv run python -m scripts.catalog_yaml export --revision bank-mini-v1 --out build/catalog.yaml  # YAML 工件导出（默认不覆盖）
 uv run python -m scripts.catalog_yaml import --file build/catalog.yaml [--db PATH] [--revision 新版本]
 uv run python -m scripts.build_physical_catalog   # 装载演示域物理目录 + 校验与 validation_catalog() 等价（--check-only 只校不写）
+uv run --env-file .env python -m scripts.scan_chinook   # Chinook 只读扫描 -> build/chinook/catalog.sqlite（需本地只读 DSN，不提交）
 uv run python -m scripts.bootstrap_demo   # 一次准备齐演示环境：物理目录 → 草稿 → 发布并切当前版本（demo_query 的前提）
 uv run python -m scripts.serve   # 回放演示（127.0.0.1:8000）
 docker compose up --build       # 容器内启动（0.0.0.0:8000），首次自动初始化
@@ -202,7 +206,7 @@ uv run python -m scripts.evaluate_real --case EX-001 --repeats 1   # 人工，�
 |---|---|
 | Python | ✅ **3.12.16**，由 `uv` 管理的独立副本（`uv python find 3.12` 可查），不动系统 Python |
 | 项目 venv | ✅ `.venv/` 已建立（`uv sync --locked --group dev`），`uv.lock` 已提交 |
-| 数据库 | **不需要外部服务**。当前 L5 使用本地 SQLite 业务 fixture，会话沿用现有 SQLite；M6 规划独立的 `catalog.sqlite` 与 `app.sqlite` |
+| 数据库 | **银行默认路径不需要外部服务**。当前 L5 使用本地 SQLite 业务 fixture；Chinook 阶段 2 的物理扫描需要本地 PostgreSQL 只读 DSN（`WENSHU_CHINOOK_DATABASE_URL`），只用于人工步骤，不在 CI。 |
 | LLM | **不需要真实模型**。编译路径 0 次；抽取路径 1 次注入调用，CI 用 fake/strict replay |
 
 **为什么用 uv**：本机系统 Python 是 3.14/3.11，而 `pyproject.toml` 要求 `>=3.12,<3.14`。

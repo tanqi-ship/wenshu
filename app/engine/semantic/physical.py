@@ -28,7 +28,8 @@ from typing import NoReturn
 from app.engine.validation.catalog import Catalog
 
 #: 物理目录的表结构版本。与语义资产的 ``SCHEMA_VERSION`` 独立演进。
-SCHEMA_VERSION = 1
+#: 2：关系证据增加左右 schema，主键含 schema；标识符不再强制小写。
+SCHEMA_VERSION = 2
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -74,14 +75,17 @@ CREATE TABLE IF NOT EXISTS physical_key (
 );
 CREATE TABLE IF NOT EXISTS relation_evidence (
     source_id     TEXT NOT NULL REFERENCES data_source(source_id),
+    left_schema   TEXT NOT NULL DEFAULT '',
     left_table    TEXT NOT NULL,
     left_column   TEXT NOT NULL,
+    right_schema  TEXT NOT NULL DEFAULT '',
     right_table   TEXT NOT NULL,
     right_column  TEXT NOT NULL,
     right_unique  INTEGER NOT NULL,
     scanned_rows  INTEGER NOT NULL DEFAULT 0,
     note          TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (source_id, left_table, left_column, right_table, right_column)
+    PRIMARY KEY (source_id, left_schema, left_table, left_column,
+                 right_schema, right_table, right_column)
 );
 """
 
@@ -152,6 +156,9 @@ class RelationEvidence:
 
     ``right_unique`` 是**观测结果**，不是声明。批次 4 用它核对
     ``RelationDef.cardinality``，声明与观测不符就拒绝发布。
+
+    ``left_schema`` / ``right_schema`` 可留空：旧调用方只写表名时，仓储按
+    “表名在已登记表中唯一”解析；PostgreSQL 扫描总会显式带上 schema。
     """
 
     left_table: str
@@ -161,6 +168,8 @@ class RelationEvidence:
     right_unique: bool
     scanned_rows: int = 0
     note: str = ""
+    left_schema: str = ""
+    right_schema: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,7 +273,7 @@ class SqlitePhysicalRepository:
         return connection
 
     def initialize(self) -> None:
-        """建表，可重复执行。结构版本不匹配时拒绝，不猜测升级。"""
+        """建表，可重复执行。旧版结构就地升级，未知版本拒绝。"""
         with closing(self._connect()) as db, db:
             db.executescript(_DDL)
             row = db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
@@ -274,10 +283,55 @@ class SqlitePhysicalRepository:
                     (str(SCHEMA_VERSION),),
                 )
             elif row[0] != str(SCHEMA_VERSION):
-                _fail(
-                    "SCHEMA_VERSION_UNSUPPORTED",
-                    f"物理目录结构版本是 {row[0]}，当前代码只支持 {SCHEMA_VERSION}。",
-                )
+                if row[0] == "1" and SCHEMA_VERSION == 2:
+                    self._migrate_v1_to_v2(db)
+                    db.execute(
+                        "UPDATE meta SET value = ? WHERE key = 'schema_version'",
+                        (str(SCHEMA_VERSION),),
+                    )
+                else:
+                    _fail(
+                        "SCHEMA_VERSION_UNSUPPORTED",
+                        f"物理目录结构版本是 {row[0]}，当前代码只支持 {SCHEMA_VERSION}。",
+                    )
+
+    @staticmethod
+    def _migrate_v1_to_v2(db: sqlite3.Connection) -> None:
+        """v1 关系证据没有 schema 列，主键也不含 schema；重建并把旧行 schema 留空。"""
+        exists = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'relation_evidence'"
+        ).fetchone()
+        if exists is None:
+            return
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(relation_evidence)")}
+        if {"left_schema", "right_schema"} <= columns:
+            return
+        db.execute("ALTER TABLE relation_evidence RENAME TO relation_evidence_v1")
+        db.execute(
+            """
+            CREATE TABLE relation_evidence (
+                source_id     TEXT NOT NULL REFERENCES data_source(source_id),
+                left_schema   TEXT NOT NULL DEFAULT '',
+                left_table    TEXT NOT NULL,
+                left_column   TEXT NOT NULL,
+                right_schema  TEXT NOT NULL DEFAULT '',
+                right_table   TEXT NOT NULL,
+                right_column  TEXT NOT NULL,
+                right_unique  INTEGER NOT NULL,
+                scanned_rows  INTEGER NOT NULL DEFAULT 0,
+                note          TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (source_id, left_schema, left_table, left_column,
+                             right_schema, right_table, right_column)
+            )
+            """
+        )
+        db.execute(
+            "INSERT INTO relation_evidence (source_id, left_schema, left_table, left_column,"
+            " right_schema, right_table, right_column, right_unique, scanned_rows, note)"
+            " SELECT source_id, '', left_table, left_column, '', right_table, right_column,"
+            " right_unique, scanned_rows, note FROM relation_evidence_v1"
+        )
+        db.execute("DROP TABLE relation_evidence_v1")
 
     # -- 数据源 ------------------------------------------------------------
     def register_source(self, source: DataSource) -> None:
@@ -329,83 +383,116 @@ class SqlitePhysicalRepository:
 
         物理目录是当前事实，可以更新；但更新必须原子——中途失败不能留下
         "删了旧表、新表没写完"的半份目录，那会让校验器放过不存在的名字。
+
+        标识符按数据源方言保留：PostgreSQL 区分带引号的大小写，SQLite 不区分。
+        存储保留原始写法；重复判定按方言规则，对 PostgreSQL 不把 quoted
+        ``"Foo"`` 与 ``foo`` 折叠成同一资产。
         """
         self.initialize()
-        items = list(tables)
-        key_items = list(keys)
-        seen: set[tuple[str, str]] = set()
-        columns_by_table: dict[tuple[str, str], set[str]] = {}
+        with closing(self._connect()) as db, db:
+            source = self._source(db, source_id)
+            self._replace_tables(db, source, source_id, list(tables), list(keys))
+
+    def save_scan(
+        self,
+        source_id: str,
+        tables: Iterable[PhysicalTable],
+        *,
+        keys: Iterable[PhysicalKey] = (),
+        evidence: Iterable[RelationEvidence] = (),
+    ) -> None:
+        """一次扫描的原子写入：表、键、证据同事务，失败不留半份目录。"""
+        self.initialize()
+        with closing(self._connect()) as db, db:
+            source = self._source(db, source_id)
+            self._replace_tables(db, source, source_id, list(tables), list(keys))
+            self._replace_evidence(db, source, source_id, list(evidence))
+
+    @staticmethod
+    def _replace_tables(
+        db: sqlite3.Connection,
+        source: sqlite3.Row,
+        source_id: str,
+        items: list[PhysicalTable],
+        key_items: list[PhysicalKey],
+    ) -> None:
+        sensitive = source["dialect"] == "postgresql"
+
+        def norm(value: str) -> str:
+            return value if sensitive else value.lower()
+
+        canonical: dict[tuple[str, str], tuple[str, str]] = {}
+        columns_by_table: dict[tuple[str, str], dict[str, int]] = {}
+        column_rows: dict[tuple[str, str], list[tuple[str, str, bool]]] = {}
         for table in items:
-            schema = _required(table.schema_name, "table.schema_name").lower()
-            name = _required(table.name, "table.name").lower()
-            if (schema, name) in seen:
+            schema = _required(table.schema_name, "table.schema_name")
+            name = _required(table.name, "table.name")
+            identity = (norm(schema), norm(name))
+            if identity in canonical:
                 _fail("TABLE_INVALID", f"表重复登记：{schema}.{name}。")
-            seen.add((schema, name))
-            columns = [column.name.strip().lower() for column in table.columns]
-            if not columns or any(not column for column in columns):
+            index: dict[str, int] = {}
+            rows: list[tuple[str, str, bool]] = []
+            for column in table.columns:
+                raw = column.name.strip()
+                if not raw:
+                    _fail("COLUMN_INVALID", f"{schema}.{name} 的列清单为空或含空列名。")
+                key = norm(raw)
+                if key in index:
+                    _fail("COLUMN_INVALID", f"{schema}.{name} 的列名重复：{raw}。")
+                index[key] = len(rows)
+                rows.append((raw, column.data_type, column.nullable))
+            if not rows:
                 _fail("COLUMN_INVALID", f"{schema}.{name} 的列清单为空或含空列名。")
-            if len(set(columns)) != len(columns):
-                _fail("COLUMN_INVALID", f"{schema}.{name} 的列名重复。")
-            columns_by_table[(schema, name)] = set(columns)
+            canonical[identity] = (schema, name)
+            columns_by_table[identity] = index
+            column_rows[identity] = rows
+        resolved_keys: list[tuple[str, str, str, str, tuple[str, ...]]] = []
         for key in key_items:
-            # schema 为空时拒绝而不是猜：seen 是 set，迭代顺序受 hash 随机化影响，
-            # "取第一个 schema" 会让同一份输入在不同进程里落到不同 schema 上。
-            schema = _required(key.schema_name, "table.schema_name").lower()
-            if not key.key_name.strip():
+            # schema 为空时拒绝而不是猜：canonical 是 dict，迭代顺序虽然稳定，
+            # 但“取第一个 schema”仍然是隐式约定，不如要求显式写全。
+            schema = _required(key.schema_name, "table.schema_name")
+            key_name = key.key_name.strip()
+            if not key_name:
                 _fail("KEY_INVALID", "键名不能为空。")
-            owner = (schema, key.table.strip().lower())
+            owner = (norm(schema), norm(key.table.strip()))
             if owner not in columns_by_table:
-                _fail("KEY_INVALID", f"键 {key.key_name} 指向未登记的表：{owner[1]}。")
+                _fail("KEY_INVALID", f"键 {key_name} 指向未登记的表：{key.table}。")
             if key.kind not in _KEY_KINDS:
                 _fail("KEY_INVALID", f"非法键类型：{key.kind!r}。")
-            key_columns = [column.strip().lower() for column in key.columns]
-            if not key_columns or any(not column for column in key_columns):
-                _fail("KEY_INVALID", f"键 {key.key_name} 的列清单为空。")
-            if len(set(key_columns)) != len(key_columns):
-                _fail("KEY_INVALID", f"键 {key.key_name} 的列重复。")
-            unknown = set(key_columns) - columns_by_table[owner]
-            if unknown:
-                _fail("KEY_INVALID", f"键 {key.key_name} 引用了不存在的列：{sorted(unknown)}。")
-        with closing(self._connect()) as db, db:
-            self._source(db, source_id)
-            # 外键不用级联删除，所以按引用方向手动清：先列与键，再表。
-            db.execute("DELETE FROM physical_column WHERE source_id = ?", (source_id,))
-            db.execute("DELETE FROM physical_key WHERE source_id = ?", (source_id,))
-            db.execute("DELETE FROM physical_table WHERE source_id = ?", (source_id,))
-            for table in items:
-                schema = table.schema_name.strip().lower()
-                name = table.name.strip().lower()
+            if not key.columns:
+                _fail("KEY_INVALID", f"键 {key_name} 的列清单为空。")
+            key_columns: list[str] = []
+            for column in key.columns:
+                position = columns_by_table[owner].get(norm(column.strip()))
+                if position is None:
+                    _fail("KEY_INVALID", f"键 {key_name} 引用了不存在的列：{column}。")
+                raw_column = column_rows[owner][position][0]
+                if raw_column in key_columns:
+                    _fail("KEY_INVALID", f"键 {key_name} 的列重复。")
+                key_columns.append(raw_column)
+            canonical_schema, canonical_table = canonical[owner]
+            resolved_keys.append((canonical_schema, canonical_table, key_name, key.kind, tuple(key_columns)))
+        # 外键不用级联删除，所以按引用方向手动清：先列与键，再表。
+        db.execute("DELETE FROM physical_column WHERE source_id = ?", (source_id,))
+        db.execute("DELETE FROM physical_key WHERE source_id = ?", (source_id,))
+        db.execute("DELETE FROM physical_table WHERE source_id = ?", (source_id,))
+        for identity, (schema, name) in canonical.items():
+            db.execute(
+                "INSERT INTO physical_table (source_id, schema_name, table_name) VALUES (?, ?, ?)",
+                (source_id, schema, name),
+            )
+            for ordinal, (column_name, data_type, nullable) in enumerate(column_rows[identity]):
                 db.execute(
-                    "INSERT INTO physical_table (source_id, schema_name, table_name) VALUES (?, ?, ?)",
-                    (source_id, schema, name),
+                    "INSERT INTO physical_column (source_id, schema_name, table_name,"
+                    " column_name, ordinal, data_type, nullable) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (source_id, schema, name, column_name, ordinal, data_type, int(nullable)),
                 )
-                for ordinal, column in enumerate(table.columns):
-                    db.execute(
-                        "INSERT INTO physical_column (source_id, schema_name, table_name,"
-                        " column_name, ordinal, data_type, nullable) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        (
-                            source_id,
-                            schema,
-                            name,
-                            column.name.strip().lower(),
-                            ordinal,
-                            column.data_type,
-                            int(column.nullable),
-                        ),
-                    )
-            for key in key_items:
-                db.execute(
-                    "INSERT INTO physical_key (source_id, schema_name, table_name,"
-                    " key_name, kind, columns) VALUES (?, ?, ?, ?, ?, ?)",
-                    (
-                        source_id,
-                        key.schema_name.strip().lower(),
-                        key.table.strip().lower(),
-                        key.key_name.strip(),
-                        key.kind,
-                        json.dumps([column.strip().lower() for column in key.columns]),
-                    ),
-                )
+        for schema, table, key_name, kind, columns in resolved_keys:
+            db.execute(
+                "INSERT INTO physical_key (source_id, schema_name, table_name,"
+                " key_name, kind, columns) VALUES (?, ?, ?, ?, ?, ?)",
+                (source_id, schema, table, key_name, kind, json.dumps(list(columns))),
+            )
 
     def load_keys(self, source_id: str) -> tuple[PhysicalKey, ...]:
         """读回键。``columns`` 的顺序就是键的列顺序，复合键靠它区分。"""
@@ -435,49 +522,106 @@ class SqlitePhysicalRepository:
 
     # -- 关系证据 ----------------------------------------------------------
     def save_evidence(self, source_id: str, evidence: Iterable[RelationEvidence]) -> None:
-        """整份替换关系证据。两端表必须已登记，否则证据指向空名字。"""
+        """整份替换关系证据。两端表与连接列必须已登记，否则证据指向空名字。"""
         self.initialize()
-        items = list(evidence)
         with closing(self._connect()) as db, db:
-            self._source(db, source_id)
-            known = {
-                row[0]
-                for row in db.execute(
-                    "SELECT table_name FROM physical_table WHERE source_id = ?", (source_id,)
+            source = self._source(db, source_id)
+            self._replace_evidence(db, source, source_id, list(evidence))
+
+    @staticmethod
+    def _replace_evidence(
+        db: sqlite3.Connection,
+        source: sqlite3.Row,
+        source_id: str,
+        items: list[RelationEvidence],
+    ) -> None:
+        sensitive = source["dialect"] == "postgresql"
+
+        def norm(value: str) -> str:
+            return value if sensitive else value.lower()
+
+        tables = SqlitePhysicalRepository._read_tables(db, source_id)
+        owners: dict[str, list[tuple[str, str]]] = {}
+        columns: dict[tuple[str, str], dict[str, str]] = {}
+        for table in tables:
+            identity = (norm(table.schema_name), norm(table.name))
+            owners.setdefault(norm(table.name), []).append((table.schema_name, table.name))
+            columns[identity] = {norm(column.name): column.name for column in table.columns}
+
+        def resolve(schema_name: str, table_name: str, side: str) -> tuple[str, str]:
+            raw_schema = schema_name.strip()
+            raw_table = table_name.strip()
+            if not raw_table:
+                _fail("EVIDENCE_INVALID", f"{side} 表名不能为空。")
+            if raw_schema:
+                identity = (norm(raw_schema), norm(raw_table))
+                if identity not in columns:
+                    _fail("EVIDENCE_INVALID", f"证据指向未登记的表：{raw_schema}.{raw_table}。")
+                return identity
+            matches = owners.get(norm(raw_table), [])
+            if len(matches) != 1:
+                _fail(
+                    "EVIDENCE_INVALID",
+                    f"证据表 {raw_table} 不存在或出现在多个 schema，请写全限定名。",
                 )
-            }
-            for item in items:
-                for table in (item.left_table, item.right_table):
-                    if table.strip().lower() not in known:
-                        _fail("EVIDENCE_INVALID", f"证据指向未登记的表：{table}。")
-                if item.scanned_rows < 0:
-                    _fail("EVIDENCE_INVALID", "扫描行数不能为负。")
-            db.execute("DELETE FROM relation_evidence WHERE source_id = ?", (source_id,))
-            for item in items:
-                db.execute(
-                    "INSERT INTO relation_evidence (source_id, left_table, left_column,"
-                    " right_table, right_column, right_unique, scanned_rows, note)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        source_id,
-                        item.left_table.strip().lower(),
-                        _required(item.left_column, "table.left_column"),
-                        item.right_table.strip().lower(),
-                        _required(item.right_column, "table.right_column"),
-                        int(item.right_unique),
-                        item.scanned_rows,
-                        item.note,
-                    ),
-                )
+            match = matches[0]
+            return norm(match[0]), norm(match[1])
+
+        prepared: list[RelationEvidence] = []
+        seen: set[tuple[str, ...]] = set()
+        for item in items:
+            left_identity = resolve(item.left_schema, item.left_table, "left")
+            right_identity = resolve(item.right_schema, item.right_table, "right")
+            left_column = item.left_column.strip()
+            right_column = item.right_column.strip()
+            if not left_column or not right_column:
+                _fail("EVIDENCE_INVALID", "证据的连接列不能为空。")
+            if columns[left_identity].get(norm(left_column)) is None:
+                _fail("EVIDENCE_INVALID", f"证据引用了不存在的列：{item.left_table}.{left_column}。")
+            if columns[right_identity].get(norm(right_column)) is None:
+                _fail("EVIDENCE_INVALID", f"证据引用了不存在的列：{item.right_table}.{right_column}。")
+            if item.scanned_rows < 0:
+                _fail("EVIDENCE_INVALID", "扫描行数不能为负。")
+            duplicate = (
+                left_identity[0],
+                left_identity[1],
+                norm(left_column),
+                right_identity[0],
+                right_identity[1],
+                norm(right_column),
+            )
+            if duplicate in seen:
+                _fail("EVIDENCE_INVALID", "同一对连接列重复登记。")
+            seen.add(duplicate)
+            prepared.append(item)
+        db.execute("DELETE FROM relation_evidence WHERE source_id = ?", (source_id,))
+        for item in prepared:
+            db.execute(
+                "INSERT INTO relation_evidence (source_id, left_schema, left_table, left_column,"
+                " right_schema, right_table, right_column, right_unique, scanned_rows, note)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    source_id,
+                    item.left_schema.strip(),
+                    item.left_table.strip(),
+                    item.left_column.strip(),
+                    item.right_schema.strip(),
+                    item.right_table.strip(),
+                    item.right_column.strip(),
+                    int(item.right_unique),
+                    item.scanned_rows,
+                    item.note,
+                ),
+            )
 
     def load_evidence(self, source_id: str) -> tuple[RelationEvidence, ...]:
         self.initialize()
         with closing(self._connect()) as db:
             self._source(db, source_id)
             rows = db.execute(
-                "SELECT left_table, left_column, right_table, right_column,"
+                "SELECT left_schema, left_table, left_column, right_schema, right_table, right_column,"
                 " right_unique, scanned_rows, note FROM relation_evidence"
-                " WHERE source_id = ? ORDER BY left_table, right_table",
+                " WHERE source_id = ? ORDER BY left_schema, left_table, right_schema, right_table",
                 (source_id,),
             ).fetchall()
         return tuple(
@@ -489,6 +633,8 @@ class SqlitePhysicalRepository:
                 right_unique=bool(row["right_unique"]),
                 scanned_rows=row["scanned_rows"],
                 note=row["note"],
+                left_schema=row["left_schema"],
+                right_schema=row["right_schema"],
             )
             for row in rows
         )
@@ -537,6 +683,8 @@ class SqlitePhysicalRepository:
 
         直接构造 ``Catalog`` 而不走 ``from_mapping``：默认 schema 必须来自
         数据源登记，而不是"第一个出现的 schema"——后者会随表清单顺序漂移。
+
+        PostgreSQL 目录按存储的原始标识符精确比较；SQLite 按方言规则折叠小写。
         """
         self.initialize()
         with closing(self._connect()) as db:
@@ -545,4 +693,8 @@ class SqlitePhysicalRepository:
         schemas: dict[str, dict[str, set[str]]] = {}
         for table in tables:
             schemas.setdefault(table.schema_name, {})[table.name] = {column.name for column in table.columns}
-        return Catalog(schemas=schemas, default_schema=source["default_schema"])
+        return Catalog(
+            schemas=schemas,
+            default_schema=source["default_schema"],
+            case_sensitive=source["dialect"] == "postgresql",
+        )

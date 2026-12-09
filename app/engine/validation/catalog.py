@@ -21,10 +21,28 @@ class Catalog:
     写出 schema 限定名，而不是靠数据库的 search_path 猜。
     """
 
-    #: schema 名 -> {表名小写 -> 列名集合（小写）}
+    #: schema 名 -> {表名 -> 列名集合}；大小写是否折叠由 ``case_sensitive`` 决定
     schemas: dict[str, dict[str, set[str]]] = field(default_factory=dict)
     #: 无 schema 限定时使用的默认 schema
     default_schema: str = ""
+    #: ``True`` 按 PostgreSQL 带引号标识符精确比较；``False`` 按 SQLite/未引号规则折叠小写。
+    case_sensitive: bool = False
+
+    def __post_init__(self) -> None:
+        # 不敏感模式在构造时统一折叠，查询侧就不用每次重复 lower，也不会
+        # 因为调用方直接构造 Catalog 而漏掉归一化。敏感模式保留原始写法。
+        if self.case_sensitive:
+            return
+        self.schemas = {
+            schema.lower(): {
+                table.lower(): {column.lower() for column in columns} for table, columns in tables.items()
+            }
+            for schema, tables in self.schemas.items()
+        }
+        self.default_schema = self.default_schema.lower()
+
+    def _normalize(self, name: str) -> str:
+        return name if self.case_sensitive else name.lower()
 
     @classmethod
     def from_mapping(cls, mapping: Mapping[str, Mapping[str, Iterable[str]]]) -> Catalog:
@@ -44,8 +62,8 @@ class Catalog:
 
     def schemas_with(self, table: str, schema: str | None = None) -> list[str]:
         """包含 *table* 的 schema 列表。给了 *schema* 就只看它。"""
-        target = table.lower()
-        wanted = (schema or "").lower()
+        target = self._normalize(table)
+        wanted = self._normalize(schema or "")
         return [
             name
             for name, tables in self.schemas.items()
@@ -63,7 +81,7 @@ class Catalog:
         if not owners:
             return None
         merged: set[str] = set()
-        target = table.lower()
+        target = self._normalize(table)
         for owner in owners:
             merged |= self.schemas[owner][target]
         return merged
@@ -80,4 +98,4 @@ class Catalog:
         owners = self.schemas_with(table, schema)
         if len(owners) != 1:
             return None
-        return owners[0], table.lower()
+        return owners[0], self._normalize(table)
