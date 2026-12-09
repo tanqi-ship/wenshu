@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 from app.config import Settings
+from app.engine.domain import BANK_MINI_DOMAIN
 from app.engine.semantic.bank_mini import semantic_catalog
 from app.engine.understanding import ExtractionError, ExtractionResult, extract_intent
 from app.engine.understanding.context import PROTOCOL_VERSION
@@ -44,7 +45,9 @@ def find_case(case_id: str, cases_dir: Path) -> dict:
 
 async def record_question(question: str, recorder: ReplayLLM) -> ExtractionResult:
     try:
-        return await extract_intent(question, semantic_catalog(), llm=recorder)
+        return await extract_intent(
+            question, semantic_catalog(), llm=recorder, prompt_profile=BANK_MINI_DOMAIN.prompt_profile
+        )
     finally:
         # complete 已留存 raw Completion，即使严格解析拒绝也保存供审查。
         recorder.flush()

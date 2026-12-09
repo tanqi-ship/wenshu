@@ -13,6 +13,7 @@ from app.engine.semantic.catalog import SemanticCatalog
 from app.engine.semantic.models import intent_from_mapping
 from app.engine.understanding import ExtractionResult
 from app.engine.understanding.context import build_messages, business_context, stable_json
+from app.engine.understanding.profile import BANK_MINI_PROMPT_PROFILE, PromptProfile
 from app.llm.protocol import LLMClient
 
 
@@ -40,19 +41,29 @@ def _digest(catalog):
 
 
 class ClarificationService:
-    def __init__(self, *, store: SessionStore, llm: LLMClient, max_rounds: int = 2):
+    def __init__(
+        self,
+        *,
+        store: SessionStore,
+        llm: LLMClient,
+        max_rounds: int = 2,
+        prompt_profile: PromptProfile = BANK_MINI_PROMPT_PROFILE,
+    ):
         if type(max_rounds) is not int or max_rounds < 0:
             fail("INPUT_INVALID", "max_rounds必须为非负整数。", "max_rounds")
+        if not isinstance(prompt_profile, PromptProfile):
+            fail("INPUT_INVALID", "prompt_profile必须是PromptProfile。", "prompt_profile")
         self.store = store
         self.llm = llm
         self.max_rounds = max_rounds
+        self.prompt_profile = prompt_profile
 
     async def start(self, question: str, catalog: SemanticCatalog, *, owner_key: str, catalog_revision: str):
         _input_text(owner_key, "owner_key")
         _input_text(catalog_revision, "catalog_revision")
-        build_messages(question, catalog)  # 使用原输入/目录边界；没有隐藏模型调用。
+        build_messages(question, catalog, prompt_profile=self.prompt_profile)  # 原输入与目录边界。
         digest = _digest(catalog)
-        prepared = await prepare_question(question, catalog, llm=self.llm)
+        prepared = await prepare_question(question, catalog, llm=self.llm, prompt_profile=self.prompt_profile)
         base = SessionState(
             owner_key=owner_key,
             session_id=str(uuid4()),
@@ -160,11 +171,13 @@ class ClarificationService:
             self.store.compare_and_swap(state, expected_version=expected_version)
             return result_from_state(state)
         if old.status == "awaiting_question":
-            prepared = await prepare_question(answer, catalog, llm=self.llm)
+            prepared = await prepare_question(
+                answer, catalog, llm=self.llm, prompt_profile=self.prompt_profile
+            )
             state = self._from_prepared(replace(state, accepted_question=answer), prepared)
             completion = prepared.extraction.completion if prepared.extraction else None
         else:
-            messages = build_reply_messages(old, answer, catalog)
+            messages = build_reply_messages(old, answer, catalog, prompt_profile=self.prompt_profile)
             completion = await self.llm.complete(messages, temperature=0, max_tokens=2048, timeout_s=30)
             patch = parse_reply(completion.text, slot=old.pending_slot, answer=answer)
             # 仅记当前受限补答诊断，不追加Completion/权限/整段聊天历史。
@@ -202,7 +215,9 @@ class ClarificationService:
                     intent = replace(intent, time_range=time)
                 else:
                     fail("STATE_INVALID", "不能覆盖已经确认的槽位。")
-                prepared = _prepare_extraction(ExtractionResult(intent, completion), catalog)
+                prepared = _prepare_extraction(
+                    ExtractionResult(intent, completion), catalog, prompt_profile=self.prompt_profile
+                )
                 state = self._from_prepared(state, prepared)
         # 不跨模型IO持有事务；CAS冲突可见，绝不自动调用模型第二次。
         self.store.compare_and_swap(state, expected_version=expected_version)

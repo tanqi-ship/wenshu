@@ -14,6 +14,7 @@ from app.engine.semantic.bank_mini import semantic_catalog
 from app.engine.semantic.catalog import SemanticCatalog
 from app.engine.semantic.models import Filter, Intent, MetricDef, ShareSpec, TimeRange
 from app.engine.understanding import ExtractionError, ExtractionResult
+from app.engine.understanding.profile import BANK_MINI_PROMPT_PROFILE
 from app.llm.fake import FakeLLM
 from app.llm.protocol import Completion, LLMProtocolError, LLMTransportError, ReplayMiss
 
@@ -80,8 +81,8 @@ async def test_original_objects_and_only_explicit_required_specs(monkeypatch):
     )
     extract_calls = []
 
-    async def extract(question, catalog, *, llm):
-        extract_calls.append((question, catalog, llm))
+    async def extract(question, catalog, *, llm, prompt_profile):
+        extract_calls.append((question, catalog, llm, prompt_profile))
         return extraction
 
     checked = []
@@ -94,7 +95,7 @@ async def test_original_objects_and_only_explicit_required_specs(monkeypatch):
     monkeypatch.setattr(preparation, "check_slots", check)
     catalog, llm = semantic_catalog(), FakeLLM([])
     result = await prepare_question("原问题", catalog, llm=llm)
-    assert extract_calls == [("原问题", catalog, llm)]
+    assert extract_calls == [("原问题", catalog, llm, BANK_MINI_PROMPT_PROFILE)]
     assert result.extraction is extraction
     assert result.extraction.intent is intent
     assert result.extraction.completion is extraction.completion

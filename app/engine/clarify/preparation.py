@@ -8,6 +8,7 @@ from typing import Literal
 from app.engine.clarify.slots import SlotSpec, check_slots
 from app.engine.semantic.catalog import SemanticCatalog
 from app.engine.understanding import ExtractionError, ExtractionResult, extract_intent
+from app.engine.understanding.profile import BANK_MINI_PROMPT_PROFILE, PromptProfile
 from app.llm.protocol import LLMClient
 
 
@@ -31,7 +32,9 @@ class PreparationResult:
     clarification: Clarification | None
 
 
-def _required_slots(catalog: SemanticCatalog) -> tuple[SlotSpec, ...]:
+def _required_slots(
+    catalog: SemanticCatalog, *, prompt_profile: PromptProfile = BANK_MINI_PROMPT_PROFILE
+) -> tuple[SlotSpec, ...]:
     # 同次 extract_intent 已先验证目录。只用已登记业务名举例，不承诺权限或可答。
     examples = tuple(catalog.metrics[key].name for key in sorted(catalog.metrics)[:3])
     return (
@@ -46,8 +49,8 @@ def _required_slots(catalog: SemanticCatalog) -> tuple[SlotSpec, ...]:
             name="time_range",
             required=True,
             on_missing="ask",
-            question="请补充有明确年份的统计日期、月末时点或起止范围。",
-            examples=("2026年4月末", "2026年4月1日至2026年4月30日"),
+            question=prompt_profile.time_question,
+            examples=prompt_profile.time_examples,
         ),
     )
 
@@ -78,14 +81,20 @@ def _error_clarification(error: ExtractionError, question: str) -> Clarification
     return None
 
 
-async def prepare_question(question: str, catalog: SemanticCatalog, *, llm: LLMClient) -> PreparationResult:
+async def prepare_question(
+    question: str,
+    catalog: SemanticCatalog,
+    *,
+    llm: LLMClient,
+    prompt_profile: PromptProfile = BANK_MINI_PROMPT_PROFILE,
+) -> PreparationResult:
     """一次抽取 + 确定性检查，不修复、不补答合并、不编译、不执行。
 
     仅两种已登记语义错误转成追问，其余异常原样传播；slots_complete
     只允许调用方继续尝试既有下游检查，绝不代替它们。
     """
     try:
-        extraction = await extract_intent(question, catalog, llm=llm)
+        extraction = await extract_intent(question, catalog, llm=llm, prompt_profile=prompt_profile)
     except ExtractionError as error:
         clarification = _error_clarification(error, question)
         if clarification is None:
@@ -97,15 +106,20 @@ async def prepare_question(question: str, catalog: SemanticCatalog, *, llm: LLMC
             clarification=clarification,
         )
 
-    return _prepare_extraction(extraction, catalog)
+    return _prepare_extraction(extraction, catalog, prompt_profile=prompt_profile)
 
 
-def _prepare_extraction(extraction: ExtractionResult, catalog: SemanticCatalog) -> PreparationResult:
+def _prepare_extraction(
+    extraction: ExtractionResult,
+    catalog: SemanticCatalog,
+    *,
+    prompt_profile: PromptProfile = BANK_MINI_PROMPT_PROFILE,
+) -> PreparationResult:
     """复用纯确定性槽位检查，不触发模型调用。"""
     intent = extraction.intent
     check = check_slots(
         {"metric": intent.metric, "time_range": intent.time_range},
-        slots=_required_slots(catalog),
+        slots=_required_slots(catalog, prompt_profile=prompt_profile),
     )
     if check.complete:
         return PreparationResult(

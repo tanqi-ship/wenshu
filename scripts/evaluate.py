@@ -15,6 +15,7 @@ import yaml
 
 from app.engine.clarify import prepare_question
 from app.engine.clarify.session import ClarificationService, MemorySessionStore
+from app.engine.domain import BANK_MINI_DOMAIN
 from app.engine.execution import SQLiteExecutor
 from app.engine.query import QueryService
 from app.engine.scope import Scope
@@ -85,7 +86,12 @@ async def _evaluate_extraction() -> dict[str, Any]:
         record = _record(case["id"], elapsed_ms=0, model_calls=0)
         try:
             try:
-                result = await extract_intent(case["question"], semantic_catalog(), llm=llm)
+                result = await extract_intent(
+                    case["question"],
+                    semantic_catalog(),
+                    llm=llm,
+                    prompt_profile=BANK_MINI_DOMAIN.prompt_profile,
+                )
             except ExtractionError as exc:
                 verdict = judge_extraction(case, error=exc)
             else:
@@ -117,6 +123,7 @@ async def _evaluate_clarification() -> dict[str, Any]:
                 case["question"] if "question" in case else extraction_case["question"],
                 semantic_catalog(),
                 llm=llm,
+                prompt_profile=BANK_MINI_DOMAIN.prompt_profile,
             )
             expected_status = (
                 "slots_complete" if case["expected_status"] == "slots_complete" else "needs_clarification"
@@ -188,7 +195,9 @@ async def _evaluate_execution() -> dict[str, Any]:
         seed_business(business)
         llm = ReplayLLM(AQ_001_CASSETTE, inner=None, strict=True)
         service = QueryService(
-            ClarificationService(store=MemorySessionStore(), llm=llm),
+            ClarificationService(
+                store=MemorySessionStore(), llm=llm, prompt_profile=BANK_MINI_DOMAIN.prompt_profile
+            ),
             semantic_catalog(),
             validation_catalog(),
             SQLiteExecutor(business),

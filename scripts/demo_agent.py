@@ -13,6 +13,7 @@ from app.engine.agent import ReActAgent
 from app.engine.audit import SqliteAuditStore
 from app.engine.clarify.session import ClarificationService, SessionResult
 from app.engine.clarify.session.store import MemorySessionStore
+from app.engine.domain import BANK_MINI_DOMAIN
 from app.engine.execution import SQLiteExecutor
 from app.engine.query import QueryService
 from app.engine.scope import Scope
@@ -39,12 +40,14 @@ async def run(llm: LLMClient) -> dict:
         catalogs = load_runtime_catalogs(catalog_db)
         audit = SqliteAuditStore(directory / "audit.sqlite")
         service = QueryService(
-            ClarificationService(store=MemorySessionStore(), llm=llm),
+            ClarificationService(
+                store=MemorySessionStore(), llm=llm, prompt_profile=BANK_MINI_DOMAIN.prompt_profile
+            ),
             catalogs.semantic,
             catalogs.physical,
             SQLiteExecutor(business_db),
             audit,
-            agent=ReActAgent(llm),
+            agent=ReActAgent(llm, prompt_profile=BANK_MINI_DOMAIN.prompt_profile),
         )
         outcome = await service.start(
             QUESTION,

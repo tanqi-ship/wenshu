@@ -23,6 +23,7 @@ from app.engine.agent import ReActAgent
 from app.engine.audit import SqliteAuditStore
 from app.engine.chat import SqliteChatStore
 from app.engine.clarify.session import ClarificationService, SQLiteSessionStore
+from app.engine.domain import BANK_MINI_DOMAIN
 from app.engine.execution import SQLiteExecutor
 from app.engine.principals import PrincipalRegistry, demo_principals
 from app.engine.query import QueryService
@@ -112,12 +113,17 @@ def build_app(
     audit.initialize()
     llm = real_llm if real_llm is not None else CassetteChain(cassettes)
     service = QueryService(
-        ClarificationService(store=SQLiteSessionStore(session_db), llm=llm, max_rounds=max_rounds),
+        ClarificationService(
+            store=SQLiteSessionStore(session_db),
+            llm=llm,
+            max_rounds=max_rounds,
+            prompt_profile=BANK_MINI_DOMAIN.prompt_profile,
+        ),
         catalogs.semantic,
         catalogs.physical,
         SQLiteExecutor(business_db),
         audit,
-        agent=ReActAgent(llm),
+        agent=ReActAgent(llm, prompt_profile=BANK_MINI_DOMAIN.prompt_profile),
     )
     app = create_app(
         service=service,

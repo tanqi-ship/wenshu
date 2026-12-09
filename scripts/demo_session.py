@@ -15,6 +15,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from app.engine.clarify.session import ClarificationService, SessionError, SQLiteSessionStore
+from app.engine.domain import BANK_MINI_DOMAIN
 from app.engine.semantic.bank_mini import semantic_catalog
 from app.engine.understanding import ExtractionError
 from app.llm.fake import FakeLLM
@@ -35,12 +36,19 @@ async def run(args):
     store = SQLiteSessionStore(path)
     if args.command == "show":
         # 不构造回放客户端；Fake只是满足注入接口，show不会访问它。
-        service = ClarificationService(store=store, llm=FakeLLM([]))
+        service = ClarificationService(
+            store=store, llm=FakeLLM([]), prompt_profile=BANK_MINI_DOMAIN.prompt_profile
+        )
         return service.show(args.session_id, owner_key=DEMO_OWNER)
     case = find_case(args.case, Path(args.cases_dir))
     if args.command == "start":
         llm = ReplayLLM(case["start_cassette"], inner=None, strict=True)
-        service = ClarificationService(store=store, llm=llm, max_rounds=args.max_rounds)
+        service = ClarificationService(
+            store=store,
+            llm=llm,
+            max_rounds=args.max_rounds,
+            prompt_profile=BANK_MINI_DOMAIN.prompt_profile,
+        )
         return await service.start(
             case["question"], semantic_catalog(), owner_key=DEMO_OWNER, catalog_revision=args.catalog_revision
         )
@@ -48,7 +56,7 @@ async def run(args):
         raise SessionError("SESSION_INPUT_INVALID", "该样本没有对应补答步骤。")
     step = case["replies"][args.step - 1]
     llm = ReplayLLM(step["cassette"], inner=None, strict=True)
-    service = ClarificationService(store=store, llm=llm)
+    service = ClarificationService(store=store, llm=llm, prompt_profile=BANK_MINI_DOMAIN.prompt_profile)
     return await service.reply(
         args.session_id,
         step["answer"],

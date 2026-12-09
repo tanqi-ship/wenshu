@@ -15,6 +15,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from app.engine.clarify import prepare_question
+from app.engine.domain import BANK_MINI_DOMAIN
 from app.engine.semantic.bank_mini import semantic_catalog
 from app.engine.understanding import ExtractionError
 from app.llm.protocol import LLMError
@@ -28,7 +29,9 @@ DEFAULT_EXTRACTION_CASES_DIR = Path("tests/fixtures/intent_extraction")
 async def run_case(case: dict, *, case_id: str) -> int:
     try:
         llm = ReplayLLM(case["cassette"], inner=None, strict=True)
-        result = await prepare_question(case["question"], semantic_catalog(), llm=llm)
+        result = await prepare_question(
+            case["question"], semantic_catalog(), llm=llm, prompt_profile=BANK_MINI_DOMAIN.prompt_profile
+        )
     except (ExtractionError, LLMError) as exc:
         print(f"{case_id}: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1

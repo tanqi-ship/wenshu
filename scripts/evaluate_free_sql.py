@@ -22,6 +22,7 @@ from app.engine.audit import scope_digest
 from app.engine.clarify.session import ClarificationService
 from app.engine.clarify.session.store import MemorySessionStore
 from app.engine.compiler.errors import CompileError
+from app.engine.domain import BANK_MINI_DOMAIN
 from app.engine.execution import ExecutionError, QueryRows, SQLiteExecutor
 from app.engine.principals import demo_principals
 from app.engine.query import QueryAnswer, QueryRejection, QueryService, QueryValidationError
@@ -119,7 +120,9 @@ async def _compiler(
     case: dict, catalogs: RuntimeCatalogs, scope: Scope, executor: SQLiteExecutor, llm: LLMClient
 ) -> Outcome:
     service = QueryService(
-        ClarificationService(store=MemorySessionStore(), llm=llm),
+        ClarificationService(
+            store=MemorySessionStore(), llm=llm, prompt_profile=BANK_MINI_DOMAIN.prompt_profile
+        ),
         catalogs.semantic,
         catalogs.physical,
         executor,

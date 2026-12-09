@@ -10,6 +10,7 @@ from pathlib import Path
 from app.engine.audit import SqliteAuditStore
 from app.engine.clarify.session import ClarificationService, SessionError, SQLiteSessionStore
 from app.engine.compiler import CompileError
+from app.engine.domain import BANK_MINI_DOMAIN
 from app.engine.execution import ExecutionError, SQLiteExecutor
 from app.engine.query import QueryService, QueryValidationError
 from app.engine.scope import RowPolicy, Scope
@@ -62,7 +63,9 @@ async def run(args: argparse.Namespace):
     catalogs = load_runtime_catalogs(args.catalog_db)
     audit = SqliteAuditStore(args.audit_db)
     service = QueryService(
-        ClarificationService(store=SQLiteSessionStore(session), llm=llm),
+        ClarificationService(
+            store=SQLiteSessionStore(session), llm=llm, prompt_profile=BANK_MINI_DOMAIN.prompt_profile
+        ),
         catalogs.semantic,
         catalogs.physical,
         executor,

@@ -3,7 +3,7 @@
 > **用途**：换会话也不丢背景的交接文档。这里只保留**当前状态、下一步和已知坑**；
 > 里程碑历史与落地细节在 `docs/ROADMAP.md`，架构在 `docs/ARCHITECTURE.md`，决策在 `docs/DECISIONS.md`。
 >
-> **最后更新** 2026-12-09，新增 Chinook PostgreSQL 第二业务域最小闭环 Spec/Plan，当前待评审、未实施；此前路由 B 增加 Intent 语义保持边界，聊天页支持当次 SQL 与流水线调试视图。
+> **最后更新** 2026-12-09，完成 Chinook 第二业务域阶段 1（领域与提示词解耦，银行回归不变，Chinook 尚不能启动出数）；此前路由 B 增加 Intent 语义保持边界。
 
 ---
 
@@ -101,7 +101,7 @@
 
 **下一步**
 
-1. 评审 Chinook 最小业务域 [设计 Spec](superpowers/specs/2026-12-09-chinook-domain-design.md) 与 [实施 Plan](superpowers/plans/2026-12-09-chinook-domain-plan.md)。当前只完成文档，未修改运行代码、未连接 PostgreSQL；评审通过后从阶段 1“领域与提示词解耦”开始。
+1. 进入 Chinook 阶段 2（PostgreSQL 物理采集与标识符安全），按 [实施 Plan](superpowers/plans/2026-12-09-chinook-domain-plan.md) 落地；真实扫描需要提供本地只读 DSN（`WENSHU_CHINOOK_DATABASE_URL`）。
 2. 报表仍按 ADR-0010 的固定粒度查询。L2 遇到已登记的报表粒度、时间或排名问题时，通过原会话请求重述，用户可按报表粒度提问或显式选择明细口径。
 3. M5.5 四项的 `eval/blind/` 三个契约回归集已就绪，真实模型复测仍是人工步骤；全局 Top N 不需要新题集（抽取层早已产出正确 Intent）。
 4. 在聊天页真实模式验收自由问法及替代指标补答。在初始回放版本以总行复现路由 B 的三次工具调用，确认候选维度改写只触发完整重述、不返回 SQL/数据行，刷新后仍能恢复轨迹。随后按第九节的评测边界验证真实模型的 Agent 路由和工具选择效果。

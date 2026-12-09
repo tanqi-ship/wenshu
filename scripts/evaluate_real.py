@@ -27,6 +27,7 @@ import yaml
 from app.config import Settings
 from app.engine.clarify.session import ClarificationService, MemorySessionStore
 from app.engine.compiler import CompileError, compile_sql
+from app.engine.domain import BANK_MINI_DOMAIN
 from app.engine.execution import ExecutionError, SQLiteExecutor
 from app.engine.query import QueryAnswer, QueryService, QueryValidationError
 from app.engine.scope import Scope
@@ -276,7 +277,12 @@ async def _run_extraction(
             started = time.perf_counter()
             call_start = recorder.call_count
             try:
-                result = await extract_intent(case["question"], semantic_catalog(), llm=recorder)
+                result = await extract_intent(
+                    case["question"],
+                    semantic_catalog(),
+                    llm=recorder,
+                    prompt_profile=BANK_MINI_DOMAIN.prompt_profile,
+                )
             except ExtractionError as exc:
                 verdict = judge_extraction(case, error=exc)
             except LLMTransportError as exc:
@@ -335,7 +341,9 @@ async def _run_execution(
             started = time.perf_counter()
             call_start = recorder.call_count
             service = QueryService(
-                ClarificationService(store=MemorySessionStore(), llm=recorder),
+                ClarificationService(
+                    store=MemorySessionStore(), llm=recorder, prompt_profile=BANK_MINI_DOMAIN.prompt_profile
+                ),
                 semantic_catalog(),
                 validation_catalog(),
                 SQLiteExecutor(database),
