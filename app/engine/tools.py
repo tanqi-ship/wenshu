@@ -21,6 +21,7 @@ from app.engine.semantic.models import Intent, MetricDef
 from app.engine.understanding.errors import ExtractionError
 from app.engine.understanding.schema import MAX_RESPONSE_CHARS, parse_intent
 from app.engine.validation import validate_sql
+from app.engine.validation.policy import ValidationPolicy
 
 ToolStatus = Literal["ok", "error", "clarification"]
 TOOL_NAMES = ("lookup_semantics", "check_intent", "execute_intent", "request_clarification")
@@ -93,12 +94,19 @@ class QueryTools:
     question: str = field(repr=False)
     #: 仅路由 B 绑定。MCP 的直接结构化 Intent 调用没有上游自然语言意图。
     initial_intent: Intent | None = field(default=None, repr=False)
+    #: 当次业务域的 SQL 方言与校验/时间策略。
+    dialect: str = "sqlite"
+    policy: ValidationPolicy = field(default_factory=ValidationPolicy)
 
     def __post_init__(self) -> None:
         if not isinstance(self.scope, Scope):
             raise TypeError("查询工具必须显式提供 Scope。")
         if self.initial_intent is not None and not isinstance(self.initial_intent, Intent):
             raise TypeError("Agent 初始 Intent 必须是 Intent。")
+        if self.dialect not in {"sqlite", "postgresql"}:
+            raise ValueError("QueryTools.dialect 只能是 sqlite 或 postgresql。")
+        if not isinstance(self.policy, ValidationPolicy):
+            raise TypeError("QueryTools.policy 必须是 ValidationPolicy。")
         # Scope 的列集合由可信调用方提供。在工具调用之间固定其快照。
         object.__setattr__(
             self,
@@ -225,13 +233,24 @@ class QueryTools:
         if intent.metric is None or intent.time_range is None:
             return self._result("error", "INCOMPLETE_INTENT")
         try:
-            sql = compile_sql(intent, self.catalogs.semantic, scope=self.scope, dialect="sqlite")
+            sql = compile_sql(
+                intent,
+                self.catalogs.semantic,
+                scope=self.scope,
+                dialect=self.dialect,
+                policy=self.policy,
+            )
         except CompileError as exc:
             if exc.stage == "scope":
                 return self._result("error", "OUT_OF_SCOPE")
             return self._result("error", "COMPILE_FAILED", reason=exc.code)
         validation = validate_sql(
-            sql, catalog=self.catalogs.physical, scope=self.scope, intent=intent, dialect="sqlite"
+            sql,
+            catalog=self.catalogs.physical,
+            scope=self.scope,
+            intent=intent,
+            dialect=self.dialect,
+            policy=self.policy,
         )
         if validation.problems:
             return self._result(

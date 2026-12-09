@@ -126,6 +126,8 @@ async def _compiler(
         catalogs.semantic,
         catalogs.physical,
         executor,
+        dialect=BANK_MINI_DOMAIN.dialect,
+        policy=BANK_MINI_DOMAIN.policy,
     )
     try:
         result = await service.start(

@@ -48,6 +48,8 @@ async def run(llm: LLMClient) -> dict:
             SQLiteExecutor(business_db),
             audit,
             agent=ReActAgent(llm, prompt_profile=BANK_MINI_DOMAIN.prompt_profile),
+            dialect=BANK_MINI_DOMAIN.dialect,
+            policy=BANK_MINI_DOMAIN.policy,
         )
         outcome = await service.start(
             QUESTION,

@@ -124,6 +124,8 @@ def build_app(
         SQLiteExecutor(business_db),
         audit,
         agent=ReActAgent(llm, prompt_profile=BANK_MINI_DOMAIN.prompt_profile),
+        dialect=BANK_MINI_DOMAIN.dialect,
+        policy=BANK_MINI_DOMAIN.policy,
     )
     app = create_app(
         service=service,

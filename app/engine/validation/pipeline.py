@@ -14,6 +14,7 @@ from collections.abc import Iterable
 
 from sqlglot import exp
 
+from app.engine.dialects import sqlglot_dialect
 from app.engine.semantic.models import Intent
 from app.engine.validation.catalog import Catalog
 from app.engine.validation.names import check_columns, check_tables
@@ -60,7 +61,7 @@ def validate_sql(
     policy = policy or ValidationPolicy()
     result = ValidationResult(sql=sql)
 
-    statement, parse_problems = parse_single_statement(sql, dialect)
+    statement, parse_problems = parse_single_statement(sql, sqlglot_dialect(dialect) if dialect else None)
     result.statement = statement
     result.extend(parse_problems)
     if statement is None or parse_problems:

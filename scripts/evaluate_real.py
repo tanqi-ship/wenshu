@@ -347,6 +347,8 @@ async def _run_execution(
                 semantic_catalog(),
                 validation_catalog(),
                 SQLiteExecutor(database),
+                dialect=BANK_MINI_DOMAIN.dialect,
+                policy=BANK_MINI_DOMAIN.policy,
             )
             try:
                 result = await service.start(

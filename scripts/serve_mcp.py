@@ -8,6 +8,7 @@ from pathlib import Path
 
 from mcp.server.stdio import stdio_server
 
+from app.engine.domain import BANK_MINI_DOMAIN
 from app.engine.execution import SQLiteExecutor
 from app.engine.principals import PrincipalError, demo_principals
 from app.engine.semantic.bank_mini import TABLE
@@ -37,7 +38,14 @@ def main(argv: list[str] | None = None) -> int:
         catalogs = load_runtime_catalogs(args.catalog_db)
     except (PrincipalError, LoadingError, OSError) as exc:
         parser.error(str(exc))
-    tools = QueryTools(catalogs, principal.scope, SQLiteExecutor(args.business_db), question="")
+    tools = QueryTools(
+        catalogs,
+        principal.scope,
+        SQLiteExecutor(args.business_db),
+        question="",
+        dialect=BANK_MINI_DOMAIN.dialect,
+        policy=BANK_MINI_DOMAIN.policy,
+    )
     asyncio.run(serve(tools))
     return 0
 

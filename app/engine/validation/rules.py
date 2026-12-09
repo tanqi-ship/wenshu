@@ -150,7 +150,7 @@ def comparison_uses_subquery(
     典型错误形状：外层 ``etl_dt = 当期``，再用标量子查询 ``etl_dt = 基准期``。
     这种写法在数据有缺失时静默返回 NULL 或 0，数字看上去居然还有模有样。
     """
-    column = policy.snapshot_column
+    column = policy.time_column
     if not column:
         return []
 

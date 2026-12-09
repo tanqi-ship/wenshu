@@ -47,6 +47,7 @@ from app.engine.compiler.errors import (
     AST_INVALID,
     JOIN_OUTPUT_COLLISION,
     ORG_CONTEXT_UNRESOLVED,
+    TIME_UNSUPPORTED,
     UNKNOWN_METRIC,
     CompileError,
     CompileStage,
@@ -64,6 +65,7 @@ from app.engine.compiler.topn import (
     resolve_topn_shape,
     wrap_monthly_topn,
 )
+from app.engine.dialects import sqlglot_dialect
 from app.engine.scope import Scope
 from app.engine.semantic.catalog import SemanticCatalog
 from app.engine.semantic.models import Intent, MetricDef
@@ -92,9 +94,13 @@ def compile_intent(
     抛 :class:`CompileError`，``stage`` 说明该由谁修（见 ``errors.py``）。
     """
     policy = policy or ValidationPolicy()
+    # 外部配置用 postgresql，sqlglot 用 postgres；只在这里换一次名字。
+    dialect = sqlglot_dialect(dialect)
 
     # ① resolve —— 符号表查找
     metric = _resolve_metric(intent, catalog)
+    if policy.time_semantics == "event_timestamp":
+        _check_event_timestamp_shape(intent)
     if intent.share is not None:
         return compile_share(
             intent, metric, catalog, scope=scope, policy=policy, alias=alias, dialect=dialect
@@ -120,7 +126,7 @@ def compile_intent(
     if monthly_points is not None:
         time_condition = (
             build_point_condition(
-                exp.column(policy.snapshot_column, table=alias), monthly_points, dialect=dialect
+                exp.column(policy.time_column, table=alias), monthly_points, dialect=dialect
             )
             if monthly_points
             else exp.EQ(this=exp.Literal.number(1), expression=exp.Literal.number(0))
@@ -141,7 +147,7 @@ def compile_intent(
         points=points,
         comparison=intent.comparison,
         alias=alias,
-        snapshot_column=policy.snapshot_column,
+        snapshot_column=policy.time_column,
         dialect=dialect,
     )
 
@@ -161,8 +167,8 @@ def compile_intent(
             projections.append(display_projection)
         group_columns.append(group_column)
     if monthly_points is not None:
-        snapshot = exp.column(policy.snapshot_column, table=alias)
-        projections.insert(0, exp.alias_(snapshot.copy(), policy.snapshot_column))
+        snapshot = exp.column(policy.time_column, table=alias)
+        projections.insert(0, exp.alias_(snapshot.copy(), policy.time_column))
         group_columns.insert(0, snapshot)
     projections.extend(metric_projections)
 
@@ -189,7 +195,7 @@ def compile_intent(
     if monthly_points is not None:
         select = wrap_monthly_topn(
             select,
-            snapshot_column=policy.snapshot_column,
+            snapshot_column=policy.time_column,
             group_columns=group_columns[1:],
             metric_alias=metric.code,
             limit=intent.top_n,
@@ -231,7 +237,7 @@ def compile_sql(
         policy=policy,
         dialect=dialect,
     )
-    return statement.sql(dialect=dialect, pretty=pretty)
+    return statement.sql(dialect=sqlglot_dialect(dialect), pretty=pretty)
 
 
 # ---------------------------------------------------------------------------
@@ -250,6 +256,24 @@ def _resolve_metric(intent: Intent, catalog: SemanticCatalog) -> MetricDef:
             f"语义层里没有指标「{intent.metric}」，无法确认口径。",
         )
     return metric
+
+
+def _check_event_timestamp_shape(intent: Intent) -> None:
+    """事件时间首批只允许普通明细 + 明确日期区间。
+
+    这里在造任何节点之前就拒绝：month_end、delta、Top N、占比和报表要的是
+    完全不同的 SQL 形状，不能先套银行快照规则再指望执行器报错。
+    """
+    if intent.share is not None:
+        raise CompileError("intent", TIME_UNSUPPORTED, "事件时间首批不支持占比。")
+    if intent.source_mode in {"report", "union"}:
+        raise CompileError("intent", TIME_UNSUPPORTED, "事件时间首批不支持报表或 UNION 来源。")
+    if intent.comparison is not None:
+        raise CompileError("intent", TIME_UNSUPPORTED, "事件时间首批不支持时点对比（delta 等）。")
+    if intent.top_n is not None:
+        raise CompileError("intent", TIME_UNSUPPORTED, "事件时间首批不支持 Top N。")
+    if intent.time_range is not None and intent.time_range.grain != "range":
+        raise CompileError("intent", TIME_UNSUPPORTED, "事件时间首批只支持明确日期区间（range）。")
 
 
 def _dimension_items(

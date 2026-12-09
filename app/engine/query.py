@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from time import monotonic
 from typing import TYPE_CHECKING, Literal
 
@@ -17,6 +17,7 @@ from app.engine.semantic.loading import RuntimeCatalogs
 from app.engine.tools import QueryTools
 from app.engine.understanding.context import stable_json
 from app.engine.validation import validate_sql
+from app.engine.validation.policy import ValidationPolicy
 from app.llm.protocol import ReplayMiss
 
 if TYPE_CHECKING:
@@ -72,6 +73,15 @@ class QueryService:
     #: 包括被拒绝和校验失败的——只记成功的审计等于没有审计。
     audit: SqliteAuditStore | None = None
     agent: ReActAgent | None = None
+    #: 当次业务域的 SQL 方言与校验/时间策略；不依赖“默认像银行”的隐式行为。
+    dialect: str = "sqlite"
+    policy: ValidationPolicy = field(default_factory=ValidationPolicy)
+
+    def __post_init__(self) -> None:
+        if self.dialect not in {"sqlite", "postgresql"}:
+            raise ValueError("QueryService.dialect 只能是 sqlite 或 postgresql。")
+        if not isinstance(self.policy, ValidationPolicy):
+            raise TypeError("QueryService.policy 必须是 ValidationPolicy。")
 
     async def start(
         self, question: str, *, owner_key: str, catalog_revision: str, scope: Scope
@@ -116,7 +126,9 @@ class QueryService:
             raise TypeError("业务查询必须显式提供 Scope。")
         compile_started = monotonic()
         try:
-            sql = compile_sql(session.intent, self.semantic, scope=scope, dialect="sqlite")
+            sql = compile_sql(
+                session.intent, self.semantic, scope=scope, dialect=self.dialect, policy=self.policy
+            )
         except CompileError as exc:
             decision = route_compile_failure(exc)
             if decision is None:
@@ -143,7 +155,12 @@ class QueryService:
         compile_ms = _elapsed_ms(compile_started)
         validate_started = monotonic()
         validation = validate_sql(
-            sql, catalog=self.physical, scope=scope, intent=session.intent, dialect="sqlite"
+            sql,
+            catalog=self.physical,
+            scope=scope,
+            intent=session.intent,
+            dialect=self.dialect,
+            policy=self.policy,
         )
         validate_ms = _elapsed_ms(validate_started)
         if validation.problems:
@@ -203,6 +220,8 @@ class QueryService:
             scope,
             self.executor,
             accepted.accepted_question,
+            dialect=self.dialect,
+            policy=self.policy,
         )
         agent_started = monotonic()
         try:

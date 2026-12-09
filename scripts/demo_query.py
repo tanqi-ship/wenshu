@@ -70,6 +70,8 @@ async def run(args: argparse.Namespace):
         catalogs.physical,
         executor,
         audit,
+        dialect=BANK_MINI_DOMAIN.dialect,
+        policy=BANK_MINI_DOMAIN.policy,
     )
     scope = demo_scope(args.scope)
     if args.command == "start":

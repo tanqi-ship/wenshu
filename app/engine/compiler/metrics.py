@@ -28,6 +28,7 @@ import sqlglot
 from sqlglot import exp
 
 from app.engine.compiler.errors import FORMULA_INVALID, JOIN_FORMULA_UNSUPPORTED, CompileError
+from app.engine.dialects import sqlglot_dialect
 from app.engine.semantic.models import MetricDef
 
 #: 公式里可以用这些占位符表示"当前表别名"。
@@ -61,7 +62,11 @@ def parse_metric_formula(
 
 def _parse_projection(text: str, *, metric: MetricDef, dialect: str) -> exp.Expression:
     try:
-        statements = [node for node in sqlglot.parse(f"SELECT {text}", read=dialect) if node is not None]
+        statements = [
+            node
+            for node in sqlglot.parse(f"SELECT {text}", read=sqlglot_dialect(dialect))
+            if node is not None
+        ]
         parsed = statements[0] if len(statements) == 1 else None
     except Exception as exc:  # sqlglot 的异常类型随版本变动，统一收口
         raise CompileError(

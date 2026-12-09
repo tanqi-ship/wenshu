@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
+from typing import Literal
 
 from app.engine.understanding.profile import (
     BANK_MINI_PROMPT_PROFILE,
     CHINOOK_PROMPT_PROFILE,
     PromptProfile,
 )
+from app.engine.validation.policy import ValidationPolicy
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,6 +20,9 @@ class DomainSpec:
     source_id: str
     default_revision: str
     prompt_profile: PromptProfile
+    #: SQL 方言与时间/校验策略都由调用方显式注入，编译器不读环境变量或数据库配置。
+    dialect: Literal["sqlite", "postgresql"] = "sqlite"
+    policy: ValidationPolicy = field(default_factory=ValidationPolicy)
 
     def __post_init__(self) -> None:
         for name in ("code", "source_id", "default_revision"):
@@ -28,6 +33,10 @@ class DomainSpec:
             raise TypeError("DomainSpec.prompt_profile 必须是 PromptProfile。")
         if self.prompt_profile.domain != self.code:
             raise ValueError("DomainSpec.code 必须与 PromptProfile.domain 一致。")
+        if self.dialect not in {"sqlite", "postgresql"}:
+            raise ValueError("DomainSpec.dialect 只能是 sqlite 或 postgresql。")
+        if not isinstance(self.policy, ValidationPolicy):
+            raise TypeError("DomainSpec.policy 必须是 ValidationPolicy。")
 
 
 BANK_MINI_DOMAIN = DomainSpec(
@@ -35,12 +44,20 @@ BANK_MINI_DOMAIN = DomainSpec(
     source_id="demo-domain",
     default_revision="bank-mini-v1",
     prompt_profile=BANK_MINI_PROMPT_PROFILE,
+    dialect="sqlite",
+    policy=ValidationPolicy(),
 )
 CHINOOK_DOMAIN = DomainSpec(
     code="chinook",
     source_id="chinook-postgresql",
     default_revision="chinook-v1",
     prompt_profile=CHINOOK_PROMPT_PROFILE,
+    dialect="postgresql",
+    policy=ValidationPolicy(
+        snapshot_column="invoice_date",
+        time_semantics="event_timestamp",
+        org_columns={},
+    ),
 )
 DOMAIN_SPECS = MappingProxyType({domain.code: domain for domain in (BANK_MINI_DOMAIN, CHINOOK_DOMAIN)})
 

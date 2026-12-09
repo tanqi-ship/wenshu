@@ -15,11 +15,11 @@
 from __future__ import annotations
 
 import calendar
-from datetime import date
+from datetime import date, timedelta
 
 from sqlglot import exp
 
-from app.engine.compiler.errors import TIME_UNRESOLVED, TIME_UNSUPPORTED, CompileError
+from app.engine.compiler.errors import AST_INVALID, TIME_UNRESOLVED, TIME_UNSUPPORTED, CompileError
 from app.engine.semantic.models import TimeRange
 from app.engine.validation.policy import ValidationPolicy
 
@@ -50,8 +50,11 @@ def build_time_condition(
     if time_range is None:
         raise CompileError("intent", TIME_UNRESOLVED, "问题没有时间条件，无法确定统计时点。")
 
-    column = exp.column(policy.snapshot_column, table=alias)
+    column = exp.column(policy.time_column, table=alias)
     grain = time_range.grain
+
+    if policy.time_semantics == "event_timestamp":
+        return _build_event_timestamp_condition(time_range, column, dialect=dialect)
 
     if grain in {"month_end", "day"}:
         points = tuple(time_range.points)
@@ -83,6 +86,57 @@ def build_time_condition(
         "intent",
         TIME_UNSUPPORTED,
         f"时间粒度 {grain} 尚未支持（M2 实现：需要保留月份维度的 GROUP BY）。",
+    )
+
+
+def _build_event_timestamp_condition(
+    time_range: TimeRange,
+    column: exp.Expression,
+    *,
+    dialect: str,
+) -> exp.Expression:
+    """事件时间首批只接受闭区间，编译为 PostgreSQL 半开区间 ``[start, end + 1 day)``。
+
+    不能对 timestamp 直接写 ``BETWEEN start AND end``：那会把结束日白天
+    的数据漏掉。日期加一天由确定性代码完成；不猜时区，也不把数据库的
+    naive timestamp 擅自解释为 UTC。
+    """
+    if dialect not in {"postgres", "postgresql"}:
+        raise CompileError(
+            "internal",
+            AST_INVALID,
+            f"event_timestamp 时间语义只支持 PostgreSQL 方言，当前是 {dialect!r}。",
+        )
+    grain = time_range.grain
+    if grain != "range":
+        raise CompileError(
+            "intent",
+            TIME_UNSUPPORTED,
+            f"事件时间（{time_range.raw or grain}）首批只支持明确日期区间（range），当前粒度是 {grain}。",
+        )
+    if time_range.start is None or time_range.end is None:
+        raise CompileError(
+            "intent",
+            TIME_UNRESOLVED,
+            f"时间区间（{time_range.raw or grain}）缺少起止日期，需要先澄清。",
+        )
+    if time_range.start > time_range.end:
+        raise CompileError(
+            "intent",
+            TIME_UNRESOLVED,
+            f"时间区间的开始日期 {time_range.start} 晚于结束日期 {time_range.end}，需要先澄清。",
+        )
+    try:
+        upper = time_range.end + timedelta(days=1)
+    except OverflowError as exc:
+        raise CompileError(
+            "intent",
+            TIME_UNSUPPORTED,
+            "结束日期过大，无法安全加一天形成半开区间。",
+        ) from exc
+    return exp.And(
+        this=exp.GTE(this=column.copy(), expression=exp.Literal.string(time_range.start.isoformat())),
+        expression=exp.LT(this=column, expression=exp.Literal.string(upper.isoformat())),
     )
 
 

@@ -19,8 +19,9 @@ from typing import Literal
 from app.engine.scope import RowPolicy, Scope
 
 SourceMode = Literal["plain", "report", "union"]
+TimeSemantics = Literal["snapshot_date", "event_timestamp"]
 
-__all__ = ["RowPolicy", "Scope", "SourceMode", "ValidationPolicy"]
+__all__ = ["RowPolicy", "Scope", "SourceMode", "TimeSemantics", "ValidationPolicy"]
 
 
 def _default_org_columns() -> Mapping[str, frozenset[str]]:
@@ -47,8 +48,13 @@ _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 class ValidationPolicy:
     """校验规则的可配置项。"""
 
-    #: 时点快照列名。时点对比规则 R-COMP-001 依赖它。
+    #: 业务时间对应的物理列。历史名字 ``snapshot_column`` 保留为兼容别名，
+    #: 新代码统一读 :attr:`time_column`。银行默认 ``etl_dt``。
     snapshot_column: str = "etl_dt"
+
+    #: 时间语义：``snapshot_date`` 是银行快照日期，``event_timestamp`` 是事件时间戳。
+    #: 两者对区间端点的处理不同（见 ``compiler/time.py``），不能只换列名。
+    time_semantics: TimeSemantics = "snapshot_date"
 
     #: 名称类字段的后缀。这些字段禁止出现在 GROUP BY 里（规则 R-NAME-001）。
     name_field_suffixes: tuple[str, ...] = ("_nm", "_name")
@@ -104,6 +110,10 @@ class ValidationPolicy:
     org_columns: Mapping[str, frozenset[str]] = field(default_factory=_default_org_columns)
 
     def __post_init__(self) -> None:
+        if self.snapshot_column and not _IDENTIFIER.fullmatch(self.snapshot_column):
+            raise ValueError("snapshot_column 必须是合法列标识符。")
+        if self.time_semantics not in {"snapshot_date", "event_timestamp"}:
+            raise ValueError("time_semantics 只能是 snapshot_date 或 event_timestamp。")
         if not isinstance(self.org_columns, Mapping):
             raise ValueError("org_columns 必须是全限定表名到列集合的映射。")
         copied: dict[str, frozenset[str]] = {}
@@ -119,3 +129,8 @@ class ValidationPolicy:
             key = table.lower()
             copied[key] = copied.get(key, frozenset()) | frozenset(col.lower() for col in columns)
         object.__setattr__(self, "org_columns", MappingProxyType(copied))
+
+    @property
+    def time_column(self) -> str:
+        """业务时间对应的物理列；``snapshot_column`` 是历史兼容名字。"""
+        return self.snapshot_column

@@ -201,6 +201,8 @@ async def _evaluate_execution() -> dict[str, Any]:
             semantic_catalog(),
             validation_catalog(),
             SQLiteExecutor(business),
+            dialect=BANK_MINI_DOMAIN.dialect,
+            policy=BANK_MINI_DOMAIN.policy,
         )
         case = {"expected": {"result": 20210000.0}}
         try:
