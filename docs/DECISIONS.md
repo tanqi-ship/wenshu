@@ -1421,6 +1421,20 @@ BL-015/BL-016 和 EX-019 的抽取早就正确：模型输出 `top_n` 且不填 
 
 ---
 
+## ADR-0036：可见关联表上的行策略必须进入来源计划，不能静默跳过
+
+- 状态：已接受（2026-12-09）。
+- 背景：Chinook 国家受限用户通过 `customer.country` 行策略限制销售数据。旧编译器只把指标来源表和维度/过滤表纳入 `SourcePlan`；`build_policy_conditions` 对不在查询中的表直接跳过。实测：指标来源只有 `invoice`、Scope 带 `customer.country = 'USA'` 时，生成的 SQL 不含 `customer`，国家策略完全丢失，受限用户会看到所有国家的汇总。这是权限漏洞，不是展示差异。
+- 决策：
+  1. `resolve_sources` 在请求表之外检查 `Scope.row_policies` 中的表；若该表在当前 Scope 可见、且不是主表，则按声明关系将其加入来源计划。新增表必须通过既有 `_resolve_relation` 的关系唯一性、JOIN 类型和 `many_to_one` / `one_to_one` 基数检查；任一失败都以 `scope/POLICY_JOIN_UNSUPPORTED` 拒绝，绝不退化成“策略不适用”。
+  2. 不在当前 Scope 可见范围内的策略表，沿用银行既有契约：不加入、不过滤。策略只约束调用方可见的表；可见但无法安全关联时才 fail-closed。
+  3. 两表上限仍生效。查询已占用两张表、策略又需要第三张表时拒绝，不为了加策略隐式扩大 JOIN 形状。
+  4. 占比和报表分支本轮不改为策略加 JOIN；Chinook 首批本就拒绝这些形状，银行相关策略仍落在被查询的表上。
+- 后果：Chinook 国家受限用户即使只问“总销售额”，SQL 也会确定性地 `INNER JOIN customer` 并带上国家条件；L4 独立复核。银行黄金 SQL 与 Scope 行为不变；新增 `POLICY_JOIN_UNSUPPORTED` 映射到 `OUT_OF_SCOPE`，不向客户端暴露表名或策略原文。该修复的前提是演示身份把 `customer` 放进可见表。
+- 翻案条件：当需要支持多跳策略关联、复合键关联或超过两表时，另开 ADR 重新设计来源计划；不能在本规则上直接“顺手支持”。
+
+---
+
 ## 待决事项（尚未形成 ADR）
 
 | 议题 | 卡在哪 |

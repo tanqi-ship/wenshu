@@ -48,7 +48,9 @@ def build_policy_conditions(
         if sources is not None:
             policy_alias = sources.aliases.get(row_policy.table.casefold())
             if policy_alias is None:
-                continue  # 非本次查询的表，不能为应用策略而偷偷新增关联。
+                # 主查询路径已由 resolve_sources 把行策略表纳入来源计划；
+                # 占比/报表分支仍只应用自身表上的策略，不能在这里临时加关联改变查询形状。
+                continue
         conditions.append(_policy_condition(row_policy, alias=policy_alias))
     return conditions
 

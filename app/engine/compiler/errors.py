@@ -70,6 +70,8 @@ DELTA_NOT_ADDITIVE = "DELTA_NOT_ADDITIVE"
 
 # scope：越权
 METRIC_OUT_OF_SCOPE = "METRIC_OUT_OF_SCOPE"
+# scope：行策略所在表可见但无法安全加入查询（无关系或基数不安全），必须 fail-closed。
+POLICY_JOIN_UNSUPPORTED = "POLICY_JOIN_UNSUPPORTED"
 
 # internal：编译器 bug
 FORMULA_INVALID = "FORMULA_INVALID"

@@ -18,6 +18,7 @@ from app.engine.compiler.errors import (
     JOIN_TABLE_LIMIT,
     JOIN_TYPE_UNSUPPORTED,
     METRIC_OUT_OF_SCOPE,
+    POLICY_JOIN_UNSUPPORTED,
     TABLE_NOT_IN_SCOPE,
     UNKNOWN_DIMENSION,
     UNKNOWN_SOURCE,
@@ -99,6 +100,27 @@ def resolve_sources(
             if not scope.allows(table):
                 code = METRIC_OUT_OF_SCOPE if i == 0 else TABLE_NOT_IN_SCOPE
                 raise CompileError("scope", code, f"来源表 {table} 不在当前可见范围内。")
+    # 行策略所在表必须进入来源计划，否则 ``build_policy_conditions`` 会跳过它。
+    # 新增表只能是主表的一个安全关联表：可见、有唯一侧关联、且不突破两表上限；
+    # 任一条件不满足都 fail-closed，不能把“策略没加上”当成“策略不适用”。
+    policy_tables: set[str] = set()
+    if scope is not None:
+        for row_policy in scope.row_policies:
+            policy_table = row_policy.table.strip().casefold()
+            if not policy_table or policy_table in tables:
+                continue
+            if not scope.allows(policy_table):
+                # 策略表不在本次可见范围：沿用既有契约，不加入、不过滤。
+                continue
+            if len(tables) >= 2:
+                raise CompileError(
+                    "scope",
+                    POLICY_JOIN_UNSUPPORTED,
+                    f"行策略表 {policy_table} 无法加入当前查询：已达两张表上限。",
+                )
+            tables.setdefault(policy_table, None)
+            policy_tables.add(policy_table)
+    names = tuple(tables)
     secondary_alias = "t2" if alias.casefold() != "t2" else "t3"
     aliases = MappingProxyType(dict(zip(names, (alias, secondary_alias), strict=False)))
     relation = None
@@ -112,7 +134,16 @@ def resolve_sources(
             raise CompileError(
                 "intent", JOIN_SHAPE_UNSUPPORTED, "双表 JOIN 暂不与对比、Top N 或报表分支组合。"
             )
-        relation = _resolve_relation(catalog, *names)
+        try:
+            relation = _resolve_relation(catalog, *names)
+        except CompileError as exc:
+            if policy_tables & set(names[1:]):
+                raise CompileError(
+                    "scope",
+                    POLICY_JOIN_UNSUPPORTED,
+                    f"行策略表 {names[1]} 无法安全关联到主表：{exc.message}",
+                ) from exc
+            raise
     return SourcePlan(tables=names, aliases=aliases, relation=relation)
 
 

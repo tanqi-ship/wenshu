@@ -43,6 +43,7 @@ def route_compile_failure(error: codes.CompileError) -> RouteDecision | None:
         codes.METRIC_OUT_OF_SCOPE,
         codes.TABLE_NOT_IN_SCOPE,
         codes.COLUMN_NOT_IN_SCOPE,
+        codes.POLICY_JOIN_UNSUPPORTED,
     }:
         return RouteDecision("refuse", "OUT_OF_SCOPE", "当前权限无法完成该查询。")
     if (stage, code) == ("symbol_table", codes.UNKNOWN_METRIC):
