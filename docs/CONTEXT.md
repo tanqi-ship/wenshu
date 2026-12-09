@@ -3,7 +3,7 @@
 > **用途**：换会话也不丢背景的交接文档。这里只保留**当前状态、下一步和已知坑**；
 > 里程碑历史与落地细节在 `docs/ROADMAP.md`，架构在 `docs/ARCHITECTURE.md`，决策在 `docs/DECISIONS.md`。
 >
-> **最后更新** 2026-12-09，完成 Chinook 第二业务域阶段 3（显式方言与业务时间策略，真实 PostgreSQL 半开区间边界已验收；Chinook 尚不能启动出数）；此前阶段 2 完成物理采集并核对实际 schema，阶段 1 完成领域与提示词解耦。
+> **最后更新** 2026-12-09，Chinook 阶段 4 进行中：语义目录、bootstrap 与黄金 CLI 已落地，黄金 SQL/真值草稿 24/24 通过、等待人工评审；Chinook 尚不能启动出数。
 
 ---
 
@@ -54,7 +54,7 @@
 | **M7b** | 语义配置页面、版本发布页面、编译器回归和自由 SQL 对照 | ✅ 配置页已验收，离线与真实模型同题对照均已运行 |
 | **M8** | L2 确定性路由、Tools、ReAct agent 和工具回放 | ✅ L2、工具、ReAct 与轨迹离线回放已验收 |
 | **M9** | MCP Server 和独立运行的完整闭环演示 | ✅ 受控 MCP 和完整离线演示均已验收 |
-| **Chinook** | 第二业务域：阶段 1 领域/提示词解耦、阶段 2 PostgreSQL 物理采集、阶段 3 方言与时间策略 | ✅ 1-3 完成；阶段 4 未开始；尚不能出数 |
+| **Chinook** | 第二业务域：阶段 1 领域/提示词解耦、阶段 2 PostgreSQL 物理采集、阶段 3 方言与时间策略、阶段 4 最小语义与黄金草稿 | 1-3 完成；阶段 4 黄金待人工评审；尚不能出数 |
 
 **现在能做什么**
 
@@ -90,6 +90,8 @@
 
 - 2026-12-09 Chinook 阶段 3（显式方言与业务时间策略）：`ValidationPolicy` 增加 `time_semantics`（`snapshot_date` / `event_timestamp`），新代码统一读 `time_column`，银行默认 `snapshot_date + etl_dt` 不变；`DomainSpec` 显式携带方言与策略，`CHINOOK_DOMAIN` 为 `postgresql + event_timestamp + invoice_date`。Chinook 的 `range` 编译为 PostgreSQL 半开区间 `>= start AND < end + 1 day`，结束日 00:00/12:00/23:59:59 计入、次日 00:00 排除；`month_end`、`day`、`month`、`quarter`、`year`、delta、Top N、占比和报表在编译期报 `TIME_UNSUPPORTED`，执行器零调用。`QueryService`/`QueryTools` 显式接收 dialect/policy；`sqlglot_dialect` 只把 `postgresql` 映射成 sqlglot 的 `postgres`，银行 `sqlite`/`oracle` 渲染路径不变。真实 PostgreSQL 已用 VALUES 时间点验收边界；真实模型未运行。阶段 4 未开始，Chinook 仍不能出数。
 
+- 2026-12-09 Chinook 阶段 4（最小语义、黄金 SQL 与业务真值）：`fixtures/chinook/catalog.yaml` 定义销售额、订单数、平均订单金额，客户国家/城市/客户维度，`invoice→customer` 参与销售查询、`customer→employee` 仅证据；`scripts/bootstrap_chinook.py` 经同一治理门禁发布 `chinook-v1`（3 指标/3 维度/2 关系，内容哈希 `d20b3f7a27ccdb88…`），发布失败不切当前版本。`scripts.check_golden --domain chinook` 使用已发布目录、PostgreSQL 方言与 `CHINOOK_DOMAIN.policy`，独立报告写入本地 `eval/chinook/`（不提交）。**黄金 SQL/真值草稿 24/24 通过、11/11 评测覆盖，等待人工评审后才纳入提交；实际数据指纹仍为 `3c9bdfa6a3bf…`。** 另修复行策略关联表缺口（ADR-0036）。
+
 **现在还不能做什么**
 
 - 真实用户问法的准确率和 Agent 路由效果待验证。
@@ -103,11 +105,11 @@
 
 - M7b 配置页闭环（批次 2）：运行 `uv run python -m scripts.serve`，在聊天页选「总行」后点「语义治理」。可编辑整份 JSON 草稿、定位校验问题、发布、比较版本和回滚。查询服务与对应版本一起切换，重启保留当前版本和草稿。用户已确认浏览器验收通过。贷款余额从 20,210,000 元变为 40,420,000 元，回滚后恢复为 20,210,000 元。
 - 还没有“接入实际业务库并扫描物理目录”的界面：数据库扫描目前是库函数/CLI（`scan_sqlite`、`scripts.scan_chinook.py`），银行演示域物理目录仍由 `scripts/build_physical_catalog.py` 按演示常量装载；语义配置页仍是整份 YAML 文本，不是结构化表单（P1/P2 未做）。
-- Chinook 目前只完成了领域装配（阶段 1）、物理目录扫描（阶段 2）和方言/时间策略（阶段 3）；尚未接入 Chinook 语义发布、PostgreSQL 查询执行和 `--domain chinook` 启动，不能出数。
+- Chinook 目前完成了领域装配（阶段 1）、物理目录扫描（阶段 2）、方言/时间策略（阶段 3）与语义目录/bootstrap（阶段 4a）；黄金 SQL/真值草稿等待人工评审，尚未接入 PostgreSQL 查询执行和 `--domain chinook` 启动，不能出数。
 
 **下一步**
 
-1. Chinook 阶段 3 已完成；下一步阶段 4（Chinook 最小语义、黄金 SQL 与业务真值），按 [实施 Plan](superpowers/plans/2026-12-09-chinook-domain-plan.md) 建立 `fixtures/chinook/catalog.yaml`、`scripts/bootstrap_chinook.py` 和 Chinook 黄金集。真实扫描 DSN 只放在本地 `.env`，未提交。
+1. Chinook 阶段 4a 已提交：语义目录、bootstrap 与黄金 CLI 已落地；黄金 SQL/真值草稿已跑通 24/24，等待人工评审后再提交。评审通过后进入阶段 5（PostgreSQL 只读执行器），按 [实施 Plan](superpowers/plans/2026-12-09-chinook-domain-plan.md) 继续。真实扫描 DSN 只放在本地 `.env`，未提交。
 2. 报表仍按 ADR-0010 的固定粒度查询。L2 遇到已登记的报表粒度、时间或排名问题时，通过原会话请求重述，用户可按报表粒度提问或显式选择明细口径。
 3. M5.5 四项的 `eval/blind/` 三个契约回归集已就绪，真实模型复测仍是人工步骤；全局 Top N 不需要新题集（抽取层早已产出正确 Intent）。
 4. 在聊天页真实模式验收自由问法及替代指标补答。在初始回放版本以总行复现路由 B 的三次工具调用，确认候选维度改写只触发完整重述、不返回 SQL/数据行，刷新后仍能恢复轨迹。随后按第九节的评测边界验证真实模型的 Agent 路由和工具选择效果。
