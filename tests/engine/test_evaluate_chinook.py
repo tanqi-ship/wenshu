@@ -7,11 +7,11 @@ from pathlib import Path
 import yaml
 
 from app.engine.semantic.models import intent_from_mapping
-from scripts.evaluate_real import CHINOOK_BLIND_CASES, _load_execution_cases
+from scripts.evaluate_real import CHINOOK_BLIND_V2_CASES, _load_execution_cases
 
 
 def _payload() -> dict:
-    return yaml.safe_load(CHINOOK_BLIND_CASES.read_text(encoding="utf-8"))
+    return yaml.safe_load(CHINOOK_BLIND_V2_CASES.read_text(encoding="utf-8"))
 
 
 def test_blind_extraction_cases_are_parseable_and_unique() -> None:
@@ -28,7 +28,7 @@ def test_blind_extraction_cases_are_parseable_and_unique() -> None:
 def test_blind_execution_cases_are_subset_and_readable() -> None:
     payload = _payload()
     extraction_ids = {str(case["id"]) for case in payload["cases"]}
-    execution = _load_execution_cases(CHINOOK_BLIND_CASES)
+    execution = _load_execution_cases(CHINOOK_BLIND_V2_CASES)
     assert len(execution) == 14
     assert {str(case["id"]) for case in execution} < extraction_ids
     for case in execution:
@@ -55,4 +55,4 @@ def test_blind_cases_do_not_reuse_demo_questions() -> None:
 
 
 def test_execution_cases_path_supports_combined_blind_file() -> None:
-    assert Path(CHINOOK_BLIND_CASES).is_file()
+    assert Path(CHINOOK_BLIND_V2_CASES).is_file()

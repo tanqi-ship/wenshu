@@ -171,6 +171,17 @@ uv run python -m scripts.evaluate_real                            # 全量
 - 2026-12-10 基线 `run_id=20261210T063336Z-a2bda9f`（`deepseek-flash`，temperature 0，3 次重复，87 次调用，93,704 tokens）：抽取 **15/15、100%**；执行 **14/14、100%**；无不稳定题、无未完成题、无 transport 失败。
 - v2 结论只覆盖这 29 条小题和一个模型版本；不能外推真实用户准确率、Agent 路由效果或生产可用性。v1 保留为失败归因/回归材料，不再作为盲测。
 
+### 6.2.3 Chinook 盲测 v3（2026-12-10）
+
+- 题集：`eval/chinook/blind/cases_v3.yaml`，20 条抽取 + 19 条执行；独立于 v1/v2，新增相对时间、只有月份、季度、delta、多指标、缺指标、闰日 NULL、权限组合和更多未知形状。
+- 运行：`uv run --env-file .env python -m scripts.evaluate_real --domain chinook --repeats 3`。v3 现为 Chinook 默认盲测集；v2 保留为回归材料。
+- 2026-12-10 基线 `run_id=20261210T072242Z-868024e`（`deepseek-flash`，temperature 0，3 次重复，117 次调用，125,874 tokens）：抽取 **16/20、80%**；执行 **18/19、94.74%**，执行尝试准确率 96.49%；不稳定题为 `V3-017`，无 transport 失败。
+- 失败归因：
+  - `V3-012`“2024年12月”与 `V3-013`“2024年第一季度”：模型自行补成整月/整季 range，违反“只有月份/未支持季度保持 unresolved”的契约。
+  - `V3-017` delta：模型忽略 comparison，或输出非法 comparison 对象；执行层因此不稳定。
+  - `V3-019` 缺指标：模型把“是多少”放进 unresolved，而不是保留 `metrics=[]` 并走缺指标澄清。
+- v3 没有修改 prompt 或预期来变绿；这些是下一轮契约/提示词迭代的输入。若继续修改，必须建立 v4 盲测集，不能在 v3 上调参。
+
 ### 6.3 双路由与语义发布验收（规划）
 
 - 发布验收使用固定业务库与人工预期，覆盖草稿校验失败、版本切换、关系扩行和回滚后的结果复现。
