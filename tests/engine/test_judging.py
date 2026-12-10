@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -21,7 +22,7 @@ from app.engine.query import QueryAnswer, QueryRejection
 from app.engine.semantic.bank_mini import semantic_catalog
 from app.engine.semantic.models import intent_from_mapping
 from app.engine.understanding import ExtractionError
-from scripts.judging import judge_execution, judge_extraction
+from scripts.judging import judge_execution, judge_extraction, match_scalar, match_single_null
 from scripts.seed_sqlite_business import seed_business
 
 _EVAL_CASES = Path(__file__).resolve().parents[2] / "eval/cases/asset_quality.yaml"
@@ -442,3 +443,16 @@ def test_self_check_compiled_result_is_judged_ok(case_id: str) -> None:
 
     verdict = judge_execution({"expected": expected}, _answer(rows))
     assert verdict.ok, json.dumps(verdict.details, ensure_ascii=False, default=str)
+
+
+def test_match_scalar_accepts_decimal_and_numeric_string() -> None:
+    rows = QueryRows(("sales_amount",), ((Decimal("2328.60"),),), False)
+    assert match_scalar(rows, "2328.60")
+    assert match_scalar(rows, 2328.6)
+    assert not match_scalar(rows, "2328.61")
+
+
+def test_match_single_null_requires_exactly_one_null_cell() -> None:
+    assert match_single_null(QueryRows(("sales_amount",), ((None,),), False))
+    assert not match_single_null(QueryRows(("sales_amount",), ((Decimal("0"),),), False))
+    assert not match_single_null(QueryRows(("a", "b"), ((None, None),), False))

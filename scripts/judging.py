@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from app.engine.clarify.session.models import SessionResult
@@ -21,6 +22,7 @@ from app.engine.semantic.models import Intent, intent_from_mapping
 from app.engine.understanding import ExtractionError
 from app.engine.validation import validate_sql
 from app.engine.validation.catalog import Catalog
+from app.engine.validation.policy import ValidationPolicy
 
 #: 数值容差。与 Spec 一致：1e-6 以内算相等。
 TOLERANCE = 1e-6
@@ -47,17 +49,38 @@ def _fail(stage: str, code: str, message: str, **details: Any) -> Verdict:
     return Verdict(ok=False, stage=stage, code=code, message=message, details=dict(details))
 
 
-def _numbers_close(actual: object, expected: float) -> bool:
-    if isinstance(actual, bool) or not isinstance(actual, (int, float)):
+def _as_decimal(value: object) -> Decimal | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, Decimal):
+        return value
+    if isinstance(value, (int, float)):
+        return Decimal(str(value))
+    if isinstance(value, str):
+        try:
+            return Decimal(value.strip())
+        except (InvalidOperation, ValueError):
+            return None
+    return None
+
+
+def _numbers_close(actual: object, expected: object) -> bool:
+    left, right = _as_decimal(actual), _as_decimal(expected)
+    if left is None or right is None:
         return False
-    return abs(float(actual) - expected) <= TOLERANCE
+    return abs(left - right) <= Decimal(str(TOLERANCE))
 
 
-def match_scalar(rows: QueryRows, expected: float) -> bool:
+def match_scalar(rows: QueryRows, expected: object) -> bool:
     """标量：首行至少有一个数值单元格在容差内等于预期。"""
     if not rows.rows:
         return False
-    return any(_numbers_close(cell, float(expected)) for cell in rows.rows[0])
+    return any(_numbers_close(cell, expected) for cell in rows.rows[0])
+
+
+def match_single_null(rows: QueryRows) -> bool:
+    """聚合无数据：恰好一行一列且值为 NULL。"""
+    return len(rows.rows) == 1 and len(rows.rows[0]) == 1 and rows.rows[0][0] is None
 
 
 def match_by_row_key(rows: QueryRows, expected: Mapping[str, object]) -> bool:
@@ -82,12 +105,10 @@ def match_by_row_key(rows: QueryRows, expected: Mapping[str, object]) -> bool:
         if not all(len(indexes) == 1 for indexes in matches.values()):
             continue
         for key, value in expected.items():
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
+            if _as_decimal(value) is None:
                 return False
             row = rows.rows[matches[str(key)][0]]
-            if not any(
-                _numbers_close(cell, float(value)) for index, cell in enumerate(row) if index != key_index
-            ):
+            if not any(_numbers_close(cell, value) for index, cell in enumerate(row) if index != key_index):
                 return False
         return True
     return False
@@ -97,14 +118,14 @@ def match_by_column_name(rows: QueryRows, expected: Mapping[str, object]) -> boo
     """按列名映射：首行各指定列在容差内等于预期。"""
     if not rows.rows or not expected:
         return False
-    if any(isinstance(value, bool) or not isinstance(value, (int, float)) for value in expected.values()):
+    if any(_as_decimal(value) is None for value in expected.values()):
         return False
     try:
         indexes = {str(key): rows.columns.index(str(key)) for key in expected}
     except ValueError:
         return False
     first = rows.rows[0]
-    return all(_numbers_close(first[indexes[str(key)]], float(value)) for key, value in expected.items())
+    return all(_numbers_close(first[indexes[str(key)]], value) for key, value in expected.items())
 
 
 def match_rows(rows: QueryRows, expected: Sequence[Mapping[str, object]]) -> bool:
@@ -117,8 +138,8 @@ def match_rows(rows: QueryRows, expected: Sequence[Mapping[str, object]]) -> boo
             if name not in rows.columns:
                 return False
             cell = actual[rows.columns.index(name)]
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
-                if not _numbers_close(cell, float(value)):
+            if _as_decimal(value) is not None:
+                if not _numbers_close(cell, value):
                     return False
             elif cell != value:
                 return False
@@ -126,10 +147,12 @@ def match_rows(rows: QueryRows, expected: Sequence[Mapping[str, object]]) -> boo
 
 
 def _matches_result(rows: QueryRows, expected: object) -> bool:
+    if expected is None:
+        return match_single_null(rows)
     if isinstance(expected, bool):
         return False
-    if isinstance(expected, (int, float)):
-        return match_scalar(rows, float(expected))
+    if _as_decimal(expected) is not None:
+        return match_scalar(rows, expected)
     if isinstance(expected, Sequence) and not isinstance(expected, str):
         return match_rows(rows, expected)
     if isinstance(expected, Mapping):
@@ -181,6 +204,8 @@ def judge_extraction(
     error: ExtractionError | None = None,
     semantic: SemanticCatalog | None = None,
     physical: Catalog | None = None,
+    dialect: str = "sqlite",
+    policy: ValidationPolicy | None = None,
 ) -> Verdict:
     """判定一条抽取样本；规则与离线评测原有逻辑一致。"""
     expected_error = case.get("expected_error")
@@ -204,7 +229,7 @@ def judge_extraction(
 
     if case.get("compile_error"):
         try:
-            compile_sql(intent, semantic)
+            compile_sql(intent, semantic, dialect=dialect, policy=policy)
         except CompileError as exc:
             if exc.code == case["compile_error"]:
                 return _ok(expected=case["compile_error"])
@@ -212,8 +237,8 @@ def judge_extraction(
         return _fail("compiler", "UNEXPECTED_SUCCESS", "预期编译失败，但编译成功。")
 
     if case.get("compile"):
-        sql = compile_sql(intent, semantic)
-        checked = validate_sql(sql, catalog=physical, intent=intent)
+        sql = compile_sql(intent, semantic, dialect=dialect, policy=policy)
+        checked = validate_sql(sql, catalog=physical, intent=intent, dialect=dialect, policy=policy)
         if checked.ok:
             return _ok()
         return _fail("validation", checked.codes[0], "抽取结果生成的 SQL 未通过 L4。")
@@ -229,7 +254,7 @@ def _judge_error(error: Exception) -> Verdict:
     if isinstance(error, ExtractionError):
         return _fail("understanding", error.code, "模型输出不符合抽取协议。")
     if isinstance(error, ExecutionError):
-        return _fail("execution", error.code, "本地业务 SQLite 执行失败。")
+        return _fail("execution", error.code, "业务查询执行失败。")
     if isinstance(error, QueryValidationError):
         return _fail("validation", "QUERY_VALIDATION_FAILED", "查询未通过独立校验。")
     return _fail("compiler", type(error).__name__, "端到端样本执行异常。")

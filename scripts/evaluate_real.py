@@ -27,13 +27,20 @@ import yaml
 from app.config import Settings
 from app.engine.clarify.session import ClarificationService, MemorySessionStore
 from app.engine.compiler import CompileError, compile_sql
-from app.engine.domain import BANK_MINI_DOMAIN
-from app.engine.execution import ExecutionError, SQLiteExecutor
+from app.engine.domain import BANK_MINI_DOMAIN, CHINOOK_DOMAIN
+from app.engine.execution import ExecutionError, ReadOnlyExecutor, SQLiteExecutor
+from app.engine.postgres_execution import PostgresExecutor
+from app.engine.principals import chinook_principals
 from app.engine.query import QueryAnswer, QueryService, QueryValidationError
 from app.engine.scope import Scope
 from app.engine.semantic.bank_mini import semantic_catalog, validation_catalog
+from app.engine.semantic.catalog import SemanticCatalog
+from app.engine.semantic.loading import LoadingError, load_runtime_catalogs
 from app.engine.understanding import ExtractionError, extract_intent
 from app.engine.understanding.context import PROTOCOL_VERSION
+from app.engine.understanding.profile import PromptProfile
+from app.engine.validation.catalog import Catalog
+from app.engine.validation.policy import ValidationPolicy
 from app.llm.factory import build_llm
 from app.llm.protocol import LLMClient, LLMTransportError
 from scripts.call_recorder import BudgetExhausted, CallRecord, RecordingLLM, RunAborted
@@ -45,6 +52,10 @@ ROOT = Path(__file__).resolve().parents[1]
 EXTRACTION_CASES = ROOT / "tests/fixtures/intent_extraction/cases.yaml"
 EXECUTION_CASES = ROOT / "eval/cases/asset_quality.yaml"
 GOLDEN_DIR = ROOT / "eval/golden"
+CHINOOK_BLIND_CASES = ROOT / "eval/chinook/blind/cases.yaml"
+CHINOOK_GOLDEN_DIR = ROOT / "eval/chinook/golden"
+CHINOOK_CATALOG_DB = ROOT / "build/chinook/catalog.sqlite"
+CHINOOK_SOURCE_ID = "chinook-postgresql"
 REAL_DIR = ROOT / "eval/real"
 
 CATALOG_REVISION = "bank-mini-v1"
@@ -55,6 +66,10 @@ TIMEOUT_S = 30.0
 CONCLUSION_BOUNDARY = (
     "题集只有 30 题且都是规范问法；只测了一个模型的一个版本；temperature 为 0 也不保证逐字可复现；"
     "结论不代表真实用户问法的表现，也不代表可以上生产。"
+)
+CHINOOK_CONCLUSION_BOUNDARY = (
+    "Chinook 盲测集规模小且只测一个模型的一个版本；回放通过率不是真实模型准确率；"
+    "结论不代表真实用户问法、Agent 路由或生产可用。"
 )
 
 ClientFactory = Callable[[Settings], LLMClient]
@@ -76,11 +91,13 @@ def _load_extraction_cases(path: Path = EXTRACTION_CASES) -> list[dict[str, Any]
     return list(payload["cases"])
 
 
-def _load_execution_cases() -> list[dict[str, Any]]:
-    payload = _load_yaml(EXECUTION_CASES)
-    if not isinstance(payload, list):
-        raise ValueError(f"{EXECUTION_CASES} 结构不符合预期。")
-    return list(payload)
+def _load_execution_cases(path: Path = EXECUTION_CASES) -> list[dict[str, Any]]:
+    payload = _load_yaml(path)
+    if isinstance(payload, list):
+        return list(payload)
+    if isinstance(payload, dict) and isinstance(payload.get("execution_cases"), list):
+        return list(payload["execution_cases"])
+    raise ValueError(f"{path} 结构不符合预期。")
 
 
 def _select(cases: Sequence[dict[str, Any]], case_ids: Sequence[str] | None) -> list[dict[str, Any]]:
@@ -91,10 +108,12 @@ def _select(cases: Sequence[dict[str, Any]], case_ids: Sequence[str] | None) -> 
 
 
 def _filtered_cases(
-    case_ids: Sequence[str] | None, extraction_cases_path: Path = EXTRACTION_CASES
+    case_ids: Sequence[str] | None,
+    extraction_cases_path: Path = EXTRACTION_CASES,
+    execution_cases_path: Path = EXECUTION_CASES,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     extraction = _load_extraction_cases(extraction_cases_path)
-    execution = _load_execution_cases()
+    execution = _load_execution_cases(execution_cases_path)
     if case_ids:
         known = {str(case["id"]) for case in (*extraction, *execution)}
         unknown = sorted(set(case_ids) - known)
@@ -245,23 +264,30 @@ def _fixture_scope() -> Scope:
     return Scope.of(tables)
 
 
-def _golden_map() -> dict[str, Any]:
+def _golden_map(golden_dir: Path = GOLDEN_DIR) -> dict[str, Any]:
     return {
         case.eval_case: case
-        for case in load_cases(GOLDEN_DIR)
+        for case in load_cases(golden_dir)
         if case.eval_case and case.sql_path is not None
     }
 
 
 def _golden_matches(
-    case_id: str, answer: QueryAnswer, *, scope: Scope, golden_cases: dict[str, Any]
+    case_id: str,
+    answer: QueryAnswer,
+    *,
+    scope: Scope,
+    golden_cases: dict[str, Any],
+    semantic: SemanticCatalog,
+    dialect: str,
+    policy: ValidationPolicy | None,
 ) -> bool | None:
     golden = golden_cases.get(case_id)
     if golden is None or golden.sql_path is None or answer.session.intent is None:
         return None
     try:
-        produced = compile_sql(answer.session.intent, semantic_catalog(), scope=scope, dialect="sqlite")
-        return compare(golden.sql_path.read_text(encoding="utf-8"), produced).matches
+        produced = compile_sql(answer.session.intent, semantic, scope=scope, dialect=dialect, policy=policy)
+        return compare(golden.sql_path.read_text(encoding="utf-8"), produced, dialect=dialect).matches
     except Exception:
         return None
 
@@ -271,6 +297,12 @@ async def _run_extraction(
     cases: Sequence[dict[str, Any]],
     repeats: int,
     attempts: list[dict[str, Any]],
+    *,
+    semantic: SemanticCatalog,
+    physical: Catalog,
+    prompt_profile: PromptProfile,
+    dialect: str,
+    policy: ValidationPolicy | None,
 ) -> None:
     for case in cases:
         for attempt_no in range(1, repeats + 1):
@@ -279,9 +311,9 @@ async def _run_extraction(
             try:
                 result = await extract_intent(
                     case["question"],
-                    semantic_catalog(),
+                    semantic,
                     llm=recorder,
-                    prompt_profile=BANK_MINI_DOMAIN.prompt_profile,
+                    prompt_profile=prompt_profile,
                 )
             except ExtractionError as exc:
                 verdict = judge_extraction(case, error=exc)
@@ -303,7 +335,14 @@ async def _run_extraction(
                 verdict = _error_verdict(exc)
             else:
                 try:
-                    verdict = judge_extraction(case, intent=result.intent)
+                    verdict = judge_extraction(
+                        case,
+                        intent=result.intent,
+                        semantic=semantic,
+                        physical=physical,
+                        dialect=dialect,
+                        policy=policy,
+                    )
                 except Exception as exc:
                     verdict = _error_verdict(exc)
             attempts.append(
@@ -324,8 +363,15 @@ async def _run_execution(
     repeats: int,
     attempts: list[dict[str, Any]],
     *,
-    database: Path,
-    scope: Scope,
+    semantic: SemanticCatalog,
+    physical: Catalog,
+    executor: ReadOnlyExecutor,
+    prompt_profile: PromptProfile,
+    dialect: str,
+    policy: ValidationPolicy | None,
+    catalog_revision: str,
+    scope: Scope | None,
+    scope_for: Callable[[Mapping[str, Any]], Scope] | None,
     golden_cases: dict[str, Any],
     excluded_cases: list[dict[str, Any]],
 ) -> None:
@@ -337,25 +383,26 @@ async def _run_execution(
         else:
             excluded_cases.append({"suite": "execution", "case_id": str(case["id"]), "reason": reason})
     for case in measured:
+        case_scope = scope_for(case) if scope_for is not None else scope
+        if case_scope is None:
+            raise ValueError(f"用例 {case['id']} 没有 Scope。")
         for attempt_no in range(1, repeats + 1):
             started = time.perf_counter()
             call_start = recorder.call_count
             service = QueryService(
-                ClarificationService(
-                    store=MemorySessionStore(), llm=recorder, prompt_profile=BANK_MINI_DOMAIN.prompt_profile
-                ),
-                semantic_catalog(),
-                validation_catalog(),
-                SQLiteExecutor(database),
-                dialect=BANK_MINI_DOMAIN.dialect,
-                policy=BANK_MINI_DOMAIN.policy,
+                ClarificationService(store=MemorySessionStore(), llm=recorder, prompt_profile=prompt_profile),
+                semantic,
+                physical,
+                executor,
+                dialect=dialect,
+                policy=policy or ValidationPolicy(),
             )
             try:
                 result = await service.start(
                     case["question"],
                     owner_key=f"evaluate-real-{case['id']}-{attempt_no}",
-                    catalog_revision=CATALOG_REVISION,
-                    scope=scope,
+                    catalog_revision=catalog_revision,
+                    scope=case_scope,
                 )
             except LLMTransportError as exc:
                 attempts.append(
@@ -386,7 +433,15 @@ async def _run_execution(
                     golden_matches = None
                 else:
                     golden_matches = (
-                        _golden_matches(str(case["id"]), result, scope=scope, golden_cases=golden_cases)
+                        _golden_matches(
+                            str(case["id"]),
+                            result,
+                            scope=case_scope,
+                            golden_cases=golden_cases,
+                            semantic=semantic,
+                            dialect=dialect,
+                            policy=policy,
+                        )
                         if isinstance(result, QueryAnswer)
                         else None
                     )
@@ -423,17 +478,23 @@ def _metadata(
     abort_reason: str,
     status: str,
     extraction_cases_path: Path = EXTRACTION_CASES,
+    execution_cases_path: Path = EXECUTION_CASES,
+    domain: str = "bank-mini",
+    catalog_revision: str = CATALOG_REVISION,
+    data_fingerprint: str = "",
 ) -> dict[str, Any]:
     return {
         "run_id": run_id,
         "started_at": started_at.isoformat(),
         "finished_at": finished_at.isoformat(),
         "git_commit": _git_commit(),
+        "domain": domain,
         "model_requested": settings.llm_model,
         "model_versions": sorted({record.model for record in calls if record.model}),
         "api_host": urlsplit(settings.llm_base_url).netloc,
         "protocol_version": PROTOCOL_VERSION,
-        "catalog_revision": CATALOG_REVISION,
+        "catalog_revision": catalog_revision,
+        "data_fingerprint": data_fingerprint,
         "temperature": TEMPERATURE,
         "max_tokens": MAX_TOKENS,
         "timeout_s": TIMEOUT_S,
@@ -443,7 +504,8 @@ def _metadata(
         "case_filter": list(case_ids) if case_ids else None,
         "extraction_cases_sha256": _sha256(extraction_cases_path),
         "extraction_cases_path": str(extraction_cases_path),
-        "execution_cases_sha256": _sha256(EXECUTION_CASES),
+        "execution_cases_sha256": _sha256(execution_cases_path),
+        "execution_cases_path": str(execution_cases_path),
         "total_calls": len(calls),
         "total_tokens": sum(record.total_tokens for record in calls),
         "aborted": aborted,
@@ -489,6 +551,10 @@ def _build_report(
     budget_exhausted: bool,
     abort_reason: str,
     extraction_cases_path: Path = EXTRACTION_CASES,
+    execution_cases_path: Path = EXECUTION_CASES,
+    domain: str = "bank-mini",
+    catalog_revision: str = CATALOG_REVISION,
+    data_fingerprint: str = "",
 ) -> dict[str, Any]:
     suites = [
         summarize_suite("extraction", extraction_attempts, repeats),
@@ -522,6 +588,10 @@ def _build_report(
             abort_reason=abort_reason,
             status=status,
             extraction_cases_path=extraction_cases_path,
+            execution_cases_path=execution_cases_path,
+            domain=domain,
+            catalog_revision=catalog_revision,
+            data_fingerprint=data_fingerprint,
         ),
         "suites": suites,
         "status": status,
@@ -534,6 +604,7 @@ def _render_markdown(report: dict[str, Any]) -> str:
         "# 真实模型基线报告",
         "",
         f"- run_id：`{metadata['run_id']}`",
+        f"- 领域：`{metadata.get('domain', 'bank-mini')}`；语义版本：`{metadata.get('catalog_revision', '')}`",
         f"- 模型：`{metadata['model_requested']}`（实际返回：`{', '.join(metadata['model_versions']) or '未记录'}`）",
         f"- git commit：`{metadata['git_commit']}`",
         f"- thinking：`{metadata['thinking']}`；temperature：{metadata['temperature']}；重复：{metadata['repeats']}",
@@ -593,7 +664,13 @@ def _render_markdown(report: dict[str, Any]) -> str:
     ]
     lines.append("\n".join(excluded) if excluded else "无。")
 
-    lines += ["", "## 结论边界", "", CONCLUSION_BOUNDARY, ""]
+    lines += [
+        "",
+        "## 结论边界",
+        "",
+        (CHINOOK_CONCLUSION_BOUNDARY if metadata.get("domain") == "chinook" else CONCLUSION_BOUNDARY),
+        "",
+    ]
     return "\n".join(lines)
 
 
@@ -721,6 +798,19 @@ async def run(
     output_root: Path = REAL_DIR,
     run_id: str | None = None,
     extraction_cases_path: Path = EXTRACTION_CASES,
+    execution_cases_path: Path = EXECUTION_CASES,
+    domain: str = "bank-mini",
+    semantic: SemanticCatalog | None = None,
+    physical: Catalog | None = None,
+    executor: ReadOnlyExecutor | None = None,
+    prompt_profile: PromptProfile | None = None,
+    dialect: str = "sqlite",
+    policy: ValidationPolicy | None = None,
+    catalog_revision: str = CATALOG_REVISION,
+    golden_dir: Path = GOLDEN_DIR,
+    scope: Scope | None = None,
+    scope_for: Callable[[Mapping[str, Any]], Scope] | None = None,
+    data_fingerprint: str = "",
 ) -> int:
     if type(repeats) is not int or repeats <= 0:
         _warn("--repeats 必须是正整数。")
@@ -731,8 +821,13 @@ async def run(
     if not _preflight(settings):
         return 2
 
+    semantic = semantic or semantic_catalog()
+    physical = physical or validation_catalog()
+    prompt_profile = prompt_profile or BANK_MINI_DOMAIN.prompt_profile
     try:
-        extraction_cases, execution_cases = _filtered_cases(case_ids, extraction_cases_path)
+        extraction_cases, execution_cases = _filtered_cases(
+            case_ids, extraction_cases_path, execution_cases_path
+        )
     except ValueError as exc:
         _warn(str(exc))
         return 2
@@ -758,18 +853,40 @@ async def run(
 
     try:
         with TemporaryDirectory(prefix="wenshu-real-eval-") as directory:
-            database = Path(directory) / "business.db"
-            seed_business(database)
-            scope = _fixture_scope()
-            golden_cases = _golden_map()
-            await _run_extraction(recorder, extraction_cases, repeats, extraction_attempts)
+            if executor is None:
+                database = Path(directory) / "business.db"
+                seed_business(database)
+                active_executor: ReadOnlyExecutor = SQLiteExecutor(database)
+            else:
+                active_executor = executor
+            if scope is None and scope_for is None:
+                scope = _fixture_scope()
+            golden_cases = _golden_map(golden_dir)
+            await _run_extraction(
+                recorder,
+                extraction_cases,
+                repeats,
+                extraction_attempts,
+                semantic=semantic,
+                physical=physical,
+                prompt_profile=prompt_profile,
+                dialect=dialect,
+                policy=policy,
+            )
             await _run_execution(
                 recorder,
                 execution_cases,
                 repeats,
                 execution_attempts,
-                database=database,
+                semantic=semantic,
+                physical=physical,
+                executor=active_executor,
+                prompt_profile=prompt_profile,
+                dialect=dialect,
+                policy=policy,
+                catalog_revision=catalog_revision,
                 scope=scope,
+                scope_for=scope_for,
                 golden_cases=golden_cases,
                 excluded_cases=excluded_cases,
             )
@@ -801,6 +918,10 @@ async def run(
             budget_exhausted=budget_exhausted,
             abort_reason=abort_reason,
             extraction_cases_path=extraction_cases_path,
+            execution_cases_path=execution_cases_path,
+            domain=domain,
+            catalog_revision=catalog_revision,
+            data_fingerprint=data_fingerprint,
         )
         _write_outputs(
             output_dir,
@@ -824,26 +945,86 @@ async def run(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--domain", choices=("bank-mini", "chinook"), default="bank-mini")
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--case", action="append", dest="cases", metavar="CASE_ID")
     parser.add_argument("--max-calls", type=int, default=200)
     parser.add_argument(
         "--extraction-cases",
         type=Path,
-        default=EXTRACTION_CASES,
+        default=None,
         metavar="PATH",
-        help="抽取题集 YAML（默认回归题集；盲测集用 eval/blind/blind_extraction_v1.yaml）",
+        help="抽取题集 YAML（银行默认回归题集；Chinook 默认盲测集）",
     )
+    parser.add_argument(
+        "--execution-cases",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="执行题集 YAML（银行默认 eval/cases；Chinook 默认同一盲测集）",
+    )
+    parser.add_argument("--catalog-db", type=Path, default=CHINOOK_CATALOG_DB)
     args = parser.parse_args(argv)
     if args.repeats <= 0 or args.max_calls <= 0:
         parser.error("--repeats 和 --max-calls 必须是正整数。")
+
+    settings = Settings.from_env()
+    if args.domain == "bank-mini":
+        return asyncio.run(
+            run(
+                settings,
+                repeats=args.repeats,
+                case_ids=args.cases,
+                max_calls=args.max_calls,
+                extraction_cases_path=args.extraction_cases or EXTRACTION_CASES,
+                execution_cases_path=args.execution_cases or EXECUTION_CASES,
+            )
+        )
+
+    dsn = settings.chinook_database_url
+    if not dsn:
+        parser.error("Chinook 真实评测需要 WENSHU_CHINOOK_DATABASE_URL。")
+    try:
+        runtime = load_runtime_catalogs(args.catalog_db, source_id=CHINOOK_SOURCE_ID)
+        executor = PostgresExecutor(dsn)
+        executor.execute("SELECT 1 AS ok")
+    except (LoadingError, ExecutionError, OSError, ValueError) as exc:
+        parser.error(f"Chinook 评测准备失败：{getattr(exc, 'code', type(exc).__name__)}")
+    registry = chinook_principals()
+    blind = args.extraction_cases or CHINOOK_BLIND_CASES
+    execution = args.execution_cases or blind
+    data_fingerprint = ""
+    scan_report = ROOT / "build/chinook/scan_report.json"
+    if scan_report.is_file():
+        try:
+            data_fingerprint = str(
+                json.loads(scan_report.read_text(encoding="utf-8")).get("fingerprint") or ""
+            )
+        except (OSError, ValueError):
+            data_fingerprint = ""
+
+    def scope_for(case: Mapping[str, Any]) -> Scope:
+        return registry.resolve(str(case.get("principal") or "chinook-manager")).scope
+
     return asyncio.run(
         run(
-            Settings.from_env(),
+            settings,
             repeats=args.repeats,
             case_ids=args.cases,
             max_calls=args.max_calls,
-            extraction_cases_path=args.extraction_cases,
+            extraction_cases_path=blind,
+            execution_cases_path=execution,
+            domain="chinook",
+            semantic=runtime.semantic,
+            physical=runtime.physical,
+            executor=executor,
+            prompt_profile=CHINOOK_DOMAIN.prompt_profile,
+            dialect="postgresql",
+            policy=CHINOOK_DOMAIN.policy,
+            catalog_revision=runtime.revision,
+            golden_dir=CHINOOK_GOLDEN_DIR,
+            scope_for=scope_for,
+            data_fingerprint=data_fingerprint,
         )
     )
 
