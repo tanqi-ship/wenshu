@@ -56,7 +56,9 @@ from app.engine.compiler.errors import (
     CompileError,
 )
 from app.engine.compiler.metrics import parse_metric_formula
+from app.engine.compiler.time import build_event_timestamp_point_condition
 from app.engine.semantic.models import Comparison, Intent, MetricDef
+from app.engine.validation.policy import TimeSemantics
 
 __all__ = [
     "BASE_BALANCE_ALIAS",
@@ -137,6 +139,7 @@ def build_metric_projections(
     alias: str,
     snapshot_column: str,
     dialect: str = "sqlite",
+    time_semantics: TimeSemantics = "snapshot_date",
 ) -> list[exp.Expression]:
     """产出指标投影。
 
@@ -171,8 +174,22 @@ def build_metric_projections(
             "M2.1 只支持可加总指标（余额、金额这类）。",
         )
 
-    current = _point_sum(metric_expr, points[0], alias=alias, snapshot_column=snapshot_column)
-    base = _point_sum(metric_expr, points[1], alias=alias, snapshot_column=snapshot_column)
+    current = _point_sum(
+        metric_expr,
+        points[0],
+        alias=alias,
+        snapshot_column=snapshot_column,
+        dialect=dialect,
+        time_semantics=time_semantics,
+    )
+    base = _point_sum(
+        metric_expr,
+        points[1],
+        alias=alias,
+        snapshot_column=snapshot_column,
+        dialect=dialect,
+        time_semantics=time_semantics,
+    )
 
     # 用 copy 而不是复用同一个节点：exp.alias_ 会给节点挂上 alias，
     # 同一棵子树既当独立投影又当差值的一部分，必须互不影响。
@@ -190,6 +207,8 @@ def _point_sum(
     *,
     alias: str,
     snapshot_column: str,
+    dialect: str,
+    time_semantics: TimeSemantics,
 ) -> exp.Sum:
     """把时点条件注入聚合**参数**：``SUM(x)`` → ``SUM(CASE WHEN etl_dt = '<p>' THEN x ELSE 0 END)``。
 
@@ -197,10 +216,14 @@ def _point_sum(
     "缺失快照就是零"的业务语义**（见 ``eval/golden/G-008.sql`` 的口径提醒）：
     它在数学上是"分段求和"的正确写法，业务上是"没有数据就当 0"，两者要分开谈。
     """
-    point_condition = exp.EQ(
-        this=exp.column(snapshot_column, table=alias),
-        expression=exp.Literal.string(point.isoformat()),
-    )
+    column = exp.column(snapshot_column, table=alias)
+    if time_semantics == "event_timestamp":
+        point_condition = build_event_timestamp_point_condition(column, point, dialect=dialect)
+    else:
+        point_condition = exp.EQ(
+            this=column,
+            expression=exp.Literal.string(point.isoformat()),
+        )
     guarded = exp.Case(
         ifs=[exp.If(this=point_condition, true=metric_expr.this.copy())],
         default=exp.Literal.number(0),

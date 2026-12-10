@@ -379,3 +379,31 @@
   covers: [R-CODE-001]
   why_hard: |
     客户名称是高基数值，首批未登记精确码表；必须 fail-closed，不能模糊匹配。
+
+- id: G-125
+  shape: event_timestamp_delta
+  intent:
+    metric: 销售额
+    time:
+      grain: day
+      points: ["2024-12-30", "2024-12-29"]
+    comparison: delta
+  golden: G-125.sql
+  eval_case: CH-012
+  covers: [R-TIME-001, R-COMP-001]
+  why_hard: |
+    事件时间 delta 的两个时点必须各自编译成单日半开区间；当前/基准顺序固定，
+    WHERE 用 OR 一次筛出两日，CASE 条件必须放在 SUM 参数内部。
+
+- id: G-126
+  shape: event_timestamp_delta_non_additive
+  intent:
+    metric: 订单数
+    time:
+      grain: day
+      points: ["2024-12-30", "2024-12-29"]
+    comparison: delta
+  expected_compile_error: type_check/DELTA_NOT_ADDITIVE
+  covers: [R-COMP-001]
+  why_hard: |
+    COUNT 不是 SUM，分段计数相减没有既定的 delta 口径；必须拒绝而不是生成可执行 SQL。

@@ -57,7 +57,12 @@ from app.engine.compiler.permissions import check_column_scope
 from app.engine.compiler.reports import compile_report
 from app.engine.compiler.share import compile_share
 from app.engine.compiler.sources import SourcePlan, dimension_level, resolve_sources
-from app.engine.compiler.time import build_point_condition, build_time_condition, month_end_range
+from app.engine.compiler.time import (
+    build_event_timestamp_points_condition,
+    build_point_condition,
+    build_time_condition,
+    month_end_range,
+)
 from app.engine.compiler.topn import (
     apply_global_topn,
     resolve_global_topn,
@@ -132,12 +137,17 @@ def compile_intent(
             else exp.EQ(this=exp.Literal.number(1), expression=exp.Literal.number(0))
         )
     else:
-        time_condition = build_time_condition(
-            intent.time_range,
-            alias=alias,
-            policy=policy,
-            dialect=dialect,
-        )
+        if policy.time_semantics == "event_timestamp" and intent.comparison == "delta":
+            time_condition = build_event_timestamp_points_condition(
+                exp.column(policy.time_column, table=alias), points, dialect=dialect
+            )
+        else:
+            time_condition = build_time_condition(
+                intent.time_range,
+                alias=alias,
+                policy=policy,
+                dialect=dialect,
+            )
     conditions: list[exp.Expression] = [time_condition]
     conditions.extend(build_business_conditions(intent, catalog, alias=alias, sources=sources))
     conditions.extend(build_policy_conditions(scope, alias=alias, sources=sources))
@@ -149,6 +159,7 @@ def compile_intent(
         alias=alias,
         snapshot_column=policy.time_column,
         dialect=dialect,
+        time_semantics=policy.time_semantics,
     )
 
     if sources.joined:
@@ -269,10 +280,18 @@ def _check_event_timestamp_shape(intent: Intent) -> None:
     if intent.source_mode in {"report", "union"}:
         raise CompileError("intent", TIME_UNSUPPORTED, "事件时间首批不支持报表或 UNION 来源。")
     if intent.comparison is not None:
-        raise CompileError("intent", TIME_UNSUPPORTED, "事件时间首批不支持时点对比（delta 等）。")
+        if intent.comparison != "delta":
+            raise CompileError("intent", TIME_UNSUPPORTED, "事件时间首批只支持 delta，不支持其他比较方式。")
+        time = intent.time_range
+        if time is None or time.grain != "day" or len(time.points) != 2:
+            raise CompileError(
+                "intent",
+                TIME_UNSUPPORTED,
+                "事件时间 delta 只支持两个明确的单日时点（当前、基准）。",
+            )
     if intent.top_n is not None:
         raise CompileError("intent", TIME_UNSUPPORTED, "事件时间首批不支持 Top N。")
-    if intent.time_range is not None and intent.time_range.grain != "range":
+    if intent.time_range is not None and intent.time_range.grain != "range" and intent.comparison != "delta":
         raise CompileError("intent", TIME_UNSUPPORTED, "事件时间首批只支持明确日期区间（range）。")
 
 

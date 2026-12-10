@@ -1493,6 +1493,21 @@ BL-015/BL-016 和 EX-019 的抽取早就正确：模型输出 `top_n` 且不填 
 
 ---
 
+## ADR-0041：Chinook L1 契约 v3 与事件时间 delta
+
+- 状态：已接受（2026-12-10）。
+- 背景：v3 盲测显示模型会把只有月份/季度补成区间、忽略 delta、把通用疑问词放进 unresolved；用户确认支持自然月/自然季度与 delta，并要求 prompt 与确定性保护同时存在。
+- 决策：
+  1. Chinook prompt/reply 升为 `chinook-intent-extraction-v3` / `slot-reply-v3`；自然月、自然季度、单日、半年、全年归一为明确 range；月末保留 `month_end`，不改整月。
+  2. 事件时间 delta 只接受两个明确单日时点（当前、基准），每个时点编译为 `[day, day+1)`；WHERE 用 OR，CASE 条件在 SUM 参数内；只允许顶层 SUM，非可加指标报 `DELTA_NOT_ADDITIVE`。
+  3. 缺指标规定 `metrics=[]`、`unresolved=[]`，由槽位检查追问；通用疑问词不进入 unresolved。
+  4. prompt 负责目标形状，确定性保护守住 delta 线索、相对时间和通用疑问词；保护只回到 unresolved/澄清，不猜答案。
+  5. v3 盲测已用于本轮契约迭代，不再作为盲测；下一轮使用 v4。
+- 后果：Chinook 黄金 26/26、真实 PostgreSQL 12/12；银行 profile、时间和 cassette 不变。v4 真实模型结果待运行。
+- 翻案条件：如果业务需要 delta 的月份/季度区间、COUNT/AVG 差值或同比/环比，必须新增语义与编译器形状，不能扩大当前词法保护。
+
+---
+
 ## 待决事项（尚未形成 ADR）
 
 | 议题 | 卡在哪 |

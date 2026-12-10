@@ -205,3 +205,25 @@
   why_hard: |
     空行策略是显式“看不到任何行”；SUM 返回 NULL，绝不能退化成全量。
   covers: [R-POLICY-001]
+
+- id: CH-012
+  question: "2024年12月30日销售额比2024年12月29日多多少？"
+  difficulty: hard
+  standard_sql: |
+    SELECT
+      SUM(CASE WHEN t1.invoice_date >= '2024-12-30' AND t1.invoice_date < '2024-12-31' THEN t1.total ELSE 0 END) AS cur_balance,
+      SUM(CASE WHEN t1.invoice_date >= '2024-12-29' AND t1.invoice_date < '2024-12-30' THEN t1.total ELSE 0 END) AS base_balance,
+      SUM(CASE WHEN t1.invoice_date >= '2024-12-30' AND t1.invoice_date < '2024-12-31' THEN t1.total ELSE 0 END)
+        - SUM(CASE WHEN t1.invoice_date >= '2024-12-29' AND t1.invoice_date < '2024-12-30' THEN t1.total ELSE 0 END) AS delta
+    FROM invoice AS t1
+    WHERE (t1.invoice_date >= '2024-12-30' AND t1.invoice_date < '2024-12-31')
+      OR (t1.invoice_date >= '2024-12-29' AND t1.invoice_date < '2024-12-30')
+  expected:
+    tables: [invoice]
+    answer_path: event_timestamp
+    columns: [cur_balance, base_balance, delta]
+    rows:
+      - ["5.94", "3.96", "1.98"]
+  why_hard: |
+    两个事件时点必须各自使用单日半开区间；当前值、基准值和差值三列都要返回。
+  covers: [R-TIME-001, R-COMP-001]

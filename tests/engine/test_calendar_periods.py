@@ -25,9 +25,9 @@ def _payload(fragment: str, **extra: object) -> dict:
     return payload
 
 
-def test_chinook_profile_enables_calendar_periods_and_v2_protocols() -> None:
-    assert CHINOOK_PROMPT_PROFILE.protocol_version == "chinook-intent-extraction-v2"
-    assert CHINOOK_PROMPT_PROFILE.reply_protocol_version == "slot-reply-v2"
+def test_chinook_profile_enables_calendar_periods_and_v3_protocols() -> None:
+    assert CHINOOK_PROMPT_PROFILE.protocol_version == "chinook-intent-extraction-v3"
+    assert CHINOOK_PROMPT_PROFILE.reply_protocol_version == "slot-reply-v3"
     assert CHINOOK_PROMPT_PROFILE.calendar_periods is True
     assert BANK_MINI_PROMPT_PROFILE.calendar_periods is False
 
@@ -53,6 +53,32 @@ def test_full_year_phrase_is_a_closed_range() -> None:
     assert intent.time_range is not None
     assert intent.time_range.start == date(2023, 1, 1)
     assert intent.time_range.end == date(2023, 12, 31)
+
+
+def test_natural_month_is_a_closed_range() -> None:
+    intent = _parse("2024年12月销售额是多少？", _payload("2024年12月"))
+    assert intent.time_range is not None
+    assert intent.time_range.start == date(2024, 12, 1)
+    assert intent.time_range.end == date(2024, 12, 31)
+
+
+def test_natural_quarter_is_a_closed_range() -> None:
+    intent = _parse("2024年第一季度销售额是多少？", _payload("2024年第一季度"))
+    assert intent.time_range is not None
+    assert intent.time_range.start == date(2024, 1, 1)
+    assert intent.time_range.end == date(2024, 3, 31)
+
+
+def test_explicit_period_overrides_a_wrong_model_range() -> None:
+    payload = _payload(
+        "2024年第一季度",
+        time={"grain": "range", "start": "2024-04-01", "end": "2024-06-30"},
+    )
+    intent = _parse("2024年第一季度销售额是多少？", payload)
+    assert intent.time_range is not None
+    assert intent.time_range.start == date(2024, 1, 1)
+    assert intent.time_range.end == date(2024, 3, 31)
+    assert intent.raw["unresolved"] == []
 
 
 def test_single_day_is_a_range_with_equal_bounds() -> None:

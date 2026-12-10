@@ -10,6 +10,7 @@ from datetime import date
 
 from app.engine.semantic.models import Intent, intent_from_mapping
 from app.engine.understanding.calendar_periods import normalize_calendar_periods
+from app.engine.understanding.contract_guards import apply_chinook_contract_guards
 from app.engine.understanding.dimension_suffix import strip_classification_suffix
 from app.engine.understanding.errors import ExtractionError
 from app.engine.understanding.inheritance import inherit_month_end_fragment
@@ -193,12 +194,16 @@ def parse_intent(
     if unresolved:
         data = inherit_month_end_fragment(question, data)
         data = strip_classification_suffix(data)
-        if calendar_periods:
-            data = normalize_calendar_periods(question, data)
+    if calendar_periods:
+        # Chinook 的明确日历与契约保护即使模型没填 unresolved 也要运行；
+        # 保护可能新增 unresolved，随后统一走既有澄清边界。
+        data = normalize_calendar_periods(question, data)
+        data = apply_chinook_contract_guards(question, data)
+    if unresolved or calendar_periods:
         data = drop_resolved_fragments(data)
         unresolved = strings(data.get("unresolved"), "unresolved")
         if data.get("time") is not None:
-            # 继承只追加合法月末点，仍按原边界复核一次。
+            # 继承/归一化只追加合法时间形状，仍按原边界复核一次。
             validate_time(data["time"])
     if unresolved:
         raise ExtractionError(

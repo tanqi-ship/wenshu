@@ -140,6 +140,51 @@ def _build_event_timestamp_condition(
     )
 
 
+def build_event_timestamp_point_condition(
+    column: exp.Expression,
+    point: date,
+    *,
+    dialect: str,
+) -> exp.Expression:
+    """事件时间的单日条件：``>= 当日 AND < 次日``。"""
+    if dialect not in {"postgres", "postgresql"}:
+        raise CompileError(
+            "internal",
+            AST_INVALID,
+            f"event_timestamp 时间语义只支持 PostgreSQL 方言，当前是 {dialect!r}。",
+        )
+    try:
+        upper = point + timedelta(days=1)
+    except OverflowError as exc:
+        raise CompileError(
+            "intent",
+            TIME_UNSUPPORTED,
+            "时点日期过大，无法安全加一天形成半开区间。",
+        ) from exc
+    return exp.And(
+        this=exp.GTE(this=column.copy(), expression=exp.Literal.string(point.isoformat())),
+        expression=exp.LT(this=column, expression=exp.Literal.string(upper.isoformat())),
+    )
+
+
+def build_event_timestamp_points_condition(
+    column: exp.Expression,
+    points: tuple[date, ...],
+    *,
+    dialect: str,
+) -> exp.Expression:
+    """事件时间 delta 的 WHERE：多个单日半开区间用 OR 连接。"""
+    if not points:
+        raise CompileError("intent", TIME_UNRESOLVED, "delta 没有可用的时点。")
+    condition = build_event_timestamp_point_condition(column.copy(), points[0], dialect=dialect)
+    for point in points[1:]:
+        condition = exp.Or(
+            this=condition,
+            expression=build_event_timestamp_point_condition(column.copy(), point, dialect=dialect),
+        )
+    return condition
+
+
 def build_point_condition(
     column: exp.Expression,
     points: tuple[date, ...],

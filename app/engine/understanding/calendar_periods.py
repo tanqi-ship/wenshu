@@ -14,7 +14,10 @@ from datetime import date
 _HALF_YEAR = re.compile(r"(?P<year>\d{4})年(?P<half>上半年|下半年)")
 _FULL_YEAR = re.compile(r"(?P<year>\d{4})年(?:全年|一整年|整年)")
 _SINGLE_DAY = re.compile(r"(?P<year>\d{4})年(?P<month>\d{1,2})月(?P<day>\d{1,2})日(?:这一天)?")
+_MONTH = re.compile(r"(?P<year>\d{4})年(?P<month>\d{1,2})月")
+_QUARTER = re.compile(r"(?P<year>\d{4})年(?P<quarter>第?[一二三四1-4]季度)")
 _MONTH_END = re.compile(r"(?P<year>\d{4})年(?P<month>\d{1,2})月(?:末|底)")
+_QUARTER_NUMBERS = {"一": 1, "二": 2, "三": 3, "四": 4, "1": 1, "2": 2, "3": 3, "4": 4}
 
 
 def _range(start: date, end: date, raw: str) -> dict:
@@ -34,6 +37,29 @@ def _month_end(year: int, month: int, raw: str) -> dict | None:
         "points": [date(year, month, calendar.monthrange(year, month)[1]).isoformat()],
         "raw": raw,
     }
+
+
+def _month_range(year: int, month: int, raw: str) -> dict | None:
+    if not 1 <= month <= 12:
+        return None
+    return _range(
+        date(year, month, 1),
+        date(year, month, calendar.monthrange(year, month)[1]),
+        raw,
+    )
+
+
+def _quarter_range(year: int, quarter: str, raw: str) -> dict | None:
+    number = _QUARTER_NUMBERS.get(quarter.removeprefix("第").removesuffix("季度"))
+    if number is None:
+        return None
+    start_month = (number - 1) * 3 + 1
+    end_month = number * 3
+    return _range(
+        date(year, start_month, 1),
+        date(year, end_month, calendar.monthrange(year, end_month)[1]),
+        raw,
+    )
 
 
 def _explicit_period(fragment: str) -> dict | None:
@@ -60,19 +86,15 @@ def _explicit_period(fragment: str) -> dict | None:
     match = _MONTH_END.fullmatch(fragment)
     if match is not None:
         return _month_end(int(match["year"]), int(match["month"]), fragment)
+
+    match = _MONTH.fullmatch(fragment)
+    if match is not None:
+        return _month_range(int(match["year"]), int(match["month"]), fragment)
+
+    match = _QUARTER.fullmatch(fragment)
+    if match is not None:
+        return _quarter_range(int(match["year"]), match["quarter"], fragment)
     return None
-
-
-def _month_range(time: object) -> tuple[date, date] | None:
-    if not isinstance(time, dict) or time.get("grain") != "range":
-        return None
-    start, end = time.get("start"), time.get("end")
-    if not isinstance(start, str) or not isinstance(end, str):
-        return None
-    try:
-        return date.fromisoformat(start), date.fromisoformat(end)
-    except ValueError:
-        return None
 
 
 def normalize_calendar_periods(question: str, data: dict) -> dict:
@@ -84,24 +106,8 @@ def normalize_calendar_periods(question: str, data: dict) -> dict:
     if not isinstance(fragment, str) or fragment not in question:
         return data
 
-    time = data.get("time")
-    if time is None:
-        period = _explicit_period(fragment)
-        if period is None:
-            return data
-        return {**data, "time": period, "unresolved": []}
-
-    # “12月末”被写成整月 range 时不能当作已解析；改回 month_end 让下游拒绝/澄清。
-    month_end = _MONTH_END.fullmatch(fragment)
-    if month_end is None:
+    period = _explicit_period(fragment)
+    if period is None:
         return data
-    period = _month_end(int(month_end["year"]), int(month_end["month"]), fragment)
-    month_range = _month_range(time)
-    if period is None or month_range is None:
-        return data
-    year, month = int(month_end["year"]), int(month_end["month"])
-    first = date(year, month, 1)
-    last = date(year, month, calendar.monthrange(year, month)[1])
-    if month_range != (first, last):
-        return data
+    # 明确日历片段优先于模型留下的其他时间形状；月末因此不会被当成整月。
     return {**data, "time": period, "unresolved": []}
