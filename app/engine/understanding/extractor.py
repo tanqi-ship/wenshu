@@ -25,5 +25,9 @@ async def extract_intent(
 ) -> ExtractionResult:
     messages = build_messages(question, catalog, prompt_profile=prompt_profile)
     completion = await llm.complete(messages, temperature=0, max_tokens=2048, timeout_s=30)
-    intent = parse_intent(completion.text, question=question)
+    intent = parse_intent(
+        completion.text,
+        question=question,
+        calendar_periods=prompt_profile.calendar_periods,
+    )
     return ExtractionResult(intent=intent, completion=completion)

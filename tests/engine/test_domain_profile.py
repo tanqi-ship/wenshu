@@ -62,8 +62,10 @@ def test_chinook_prompt_profile_has_no_bank_rules_or_examples() -> None:
         CHINOOK_PROMPT_PROFILE.time_question,
         *CHINOOK_PROMPT_PROFILE.time_examples,
     )
-    for forbidden in ("贷款", "不良", "支行", "机构", "month_end", "银行业务"):
+    for forbidden in ("贷款", "不良", "支行", "机构", "银行业务"):
         assert all(forbidden not in text for text in texts), forbidden
+    # Chinook 明确表示 month_end，但把它交给下游拒绝/澄清，不使用银行月末规则。
+    assert "month_end" in CHINOOK_PROMPT_PROFILE.system_prompt
 
 
 def test_build_messages_uses_explicit_chinook_profile_and_matched_values() -> None:
@@ -87,7 +89,7 @@ async def test_clarification_and_agent_accept_explicit_chinook_profile() -> None
     prepared = await prepare_question("销售额是多少", catalog, llm=llm, prompt_profile=CHINOOK_PROMPT_PROFILE)
     assert prepared.status == "needs_clarification"
     assert prepared.clarification is not None
-    assert "起止日期" in prepared.clarification.question
+    assert "起止范围" in prepared.clarification.question
     assert "4月末" not in prepared.clarification.question
 
     session_llm = FakeLLM(

@@ -9,6 +9,7 @@ from dataclasses import replace
 from datetime import date
 
 from app.engine.semantic.models import Intent, intent_from_mapping
+from app.engine.understanding.calendar_periods import normalize_calendar_periods
 from app.engine.understanding.dimension_suffix import strip_classification_suffix
 from app.engine.understanding.errors import ExtractionError
 from app.engine.understanding.inheritance import inherit_month_end_fragment
@@ -132,7 +133,12 @@ def _check_depth(text: str) -> None:
             depth -= 1
 
 
-def parse_intent(text: str, *, question: str) -> Intent:
+def parse_intent(
+    text: str,
+    *,
+    question: str,
+    calendar_periods: bool = False,
+) -> Intent:
     """完整验证所有字段之后，才检查多指标、未解决片段并构造 Intent。"""
     if not isinstance(text, str) or len(text) > MAX_RESPONSE_CHARS:
         fail("SCHEMA_INVALID", "响应必须是长度不超过 32768 字符的字符串。", "response")
@@ -187,6 +193,8 @@ def parse_intent(text: str, *, question: str) -> Intent:
     if unresolved:
         data = inherit_month_end_fragment(question, data)
         data = strip_classification_suffix(data)
+        if calendar_periods:
+            data = normalize_calendar_periods(question, data)
         data = drop_resolved_fragments(data)
         unresolved = strings(data.get("unresolved"), "unresolved")
         if data.get("time") is not None:

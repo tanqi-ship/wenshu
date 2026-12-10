@@ -96,7 +96,7 @@ def build_reply_messages(
         "share": {"dimension": intent.share.dimension} if intent.share else None,
     }
     payload = {
-        "protocol_version": REPLY_VERSION,
+        "protocol_version": prompt_profile.reply_protocol_version,
         "question": state.accepted_question,
         "clarification": state.clarification.question,
         "pending_slot": state.pending_slot,

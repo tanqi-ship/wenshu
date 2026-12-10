@@ -189,7 +189,7 @@ def test_group_boundary_and_clarification_flow(chinook) -> None:
 
     started = ask(chinook.client, "chinook-manager", CHINOOK_CLARIFY_QUESTION)
     assert started["kind"] == "clarification"
-    assert "起止日期" in started["message"]
+    assert "起止范围" in started["message"]
     replied = ask(
         chinook.client,
         "chinook-manager",

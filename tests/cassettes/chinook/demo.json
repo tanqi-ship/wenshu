@@ -2,32 +2,32 @@
   "version": 1,
   "model": "synthetic/handwritten-fixture",
   "entries": {
-    "2f73f3bb98f1e550": {
+    "2c4927c855868479": {
+      "text": "{\"slot\": \"time_range\", \"status\": \"filled\", \"value\": {\"grain\": \"range\", \"start\": \"2021-01-01\", \"end\": \"2025-12-31\"}, \"unresolved\": []}",
+      "model": "synthetic/handwritten-fixture",
+      "prompt_tokens": 0,
+      "completion_tokens": 0
+    },
+    "c75cb8a319886d8d": {
       "text": "{\"metrics\": [\"销售额\"], \"time\": {\"grain\": \"range\", \"start\": \"2021-01-01\", \"end\": \"2025-12-31\"}, \"dimensions\": [\"客户国家\"], \"unresolved\": []}",
       "model": "synthetic/handwritten-fixture",
       "prompt_tokens": 0,
       "completion_tokens": 0
     },
-    "856491048e159fd0": {
-      "text": "{\"metrics\": [\"销售额\"], \"time\": {\"grain\": \"range\", \"start\": \"2021-01-01\", \"end\": \"2025-12-31\"}, \"unresolved\": []}",
-      "model": "synthetic/handwritten-fixture",
-      "prompt_tokens": 0,
-      "completion_tokens": 0
-    },
-    "a124d1e6dd426293": {
+    "d10f9e2fcc5b9013": {
       "text": "{\"metrics\": [\"销售额\"], \"time\": {\"grain\": \"range\", \"start\": \"2025-12-22\", \"end\": \"2025-12-22\"}, \"unresolved\": []}",
       "model": "synthetic/handwritten-fixture",
       "prompt_tokens": 0,
       "completion_tokens": 0
     },
-    "d7ee9ef2e422fecc": {
+    "e0d47543d0a34de9": {
       "text": "{\"metrics\": [\"销售额\"], \"unresolved\": []}",
       "model": "synthetic/handwritten-fixture",
       "prompt_tokens": 0,
       "completion_tokens": 0
     },
-    "efa1fcf31ef5550c": {
-      "text": "{\"slot\": \"time_range\", \"status\": \"filled\", \"value\": {\"grain\": \"range\", \"start\": \"2021-01-01\", \"end\": \"2025-12-31\"}, \"unresolved\": []}",
+    "eed0c45b31e6fba4": {
+      "text": "{\"metrics\": [\"销售额\"], \"time\": {\"grain\": \"range\", \"start\": \"2021-01-01\", \"end\": \"2025-12-31\"}, \"unresolved\": []}",
       "model": "synthetic/handwritten-fixture",
       "prompt_tokens": 0,
       "completion_tokens": 0

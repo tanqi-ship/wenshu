@@ -1478,6 +1478,21 @@ BL-015/BL-016 和 EX-019 的抽取早就正确：模型输出 `top_n` 且不填 
 
 ---
 
+## ADR-0040：Chinook 时间契约 v2 与明确日历期间归一化
+
+- 状态：已接受（2026-12-10）。
+- 背景：v1 盲测暴露三类 L1 时间问题：单日表达与 prompt 规则冲突；“上半年”未归一；“月末”被模型改写成整月 range。直接放宽提示词会把错误日期静默变成错误业务口径。
+- 决策：
+  1. Chinook prompt 升为 `chinook-intent-extraction-v2`，补答升为 `slot-reply-v2`；完整日期用 `range` 且 `start=end`，上半年/下半年/全年用明确闭区间。
+  2. `YYYY年M月末/底` 保留为 `month_end` 形状，由下游 `TIME_UNSUPPORTED` 拒绝或澄清，禁止改成整月 `range`。
+  3. `PromptProfile.calendar_periods` 只对 Chinook 开启；确定性归一化只接受唯一 unresolved 片段与明确年份/日期/半年/全年/月末词法，relative、无年份、多片段保持 unresolved。
+  4. 模型把月末写成恰好覆盖该月的 range 时，确定性层纠正回 `month_end`；其他已存在的时间形状不覆盖。
+  5. v1 盲测不再作为盲测；新题集使用 `cases_v2.yaml`，prompt/reply 变化后重新生成 Chinook cassette。
+- 后果：银行 profile 保持 `calendar_periods=False`、原有时间和 cassette 不变；Chinook 回放与真实库 HTTP 已通过新 cassette。v2 真实模型结果在本轮运行后记录。
+- 翻案条件：如果业务需要财年半年、季度或月末快照统计，应新增语义/编译器能力与独立 ADR，不能继续扩大词法归一化范围。
+
+---
+
 ## 待决事项（尚未形成 ADR）
 
 | 议题 | 卡在哪 |
