@@ -13,7 +13,7 @@ from app.engine.clarify.session.errors import SessionError
 from app.engine.clarify.session.json_boundary import encode_json, strict_loads
 from app.engine.compiler import compile_sql
 from app.engine.compiler.errors import CompileError
-from app.engine.execution import ExecutionError, QueryRows, SQLiteExecutor
+from app.engine.execution import ExecutionError, QueryRows, ReadOnlyExecutor
 from app.engine.scope import Scope
 from app.engine.semantic.dimension import DimensionDef
 from app.engine.semantic.loading import RuntimeCatalogs
@@ -90,7 +90,7 @@ class ToolResult:
 class QueryTools:
     catalogs: RuntimeCatalogs
     scope: Scope = field(repr=False)
-    executor: SQLiteExecutor = field(repr=False)
+    executor: ReadOnlyExecutor = field(repr=False)
     question: str = field(repr=False)
     #: 仅路由 B 绑定。MCP 的直接结构化 Intent 调用没有上游自然语言意图。
     initial_intent: Intent | None = field(default=None, repr=False)

@@ -6,8 +6,11 @@ import math
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 from time import monotonic
+from typing import Protocol
 
 _QUERY_ACTIONS = frozenset({sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ})
 _QUERY_FUNCTIONS = frozenset({"sum", "max", "min", "count", "avg", "nullif", "coalesce", "row_number"})
@@ -15,13 +18,21 @@ _DENIED = frozenset({sqlite3.SQLITE_AUTH, sqlite3.SQLITE_READONLY, sqlite3.SQLIT
 _UNAVAILABLE = frozenset({sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT})
 
 SQLiteValue = None | int | float | str | bytes
+#: 跨数据库的只读结果值；PostgreSQL 的 numeric/timestamp 会返回 Decimal/date/datetime。
+QueryValue = None | int | float | str | bytes | bool | Decimal | date | datetime
 
 
 @dataclass(frozen=True, slots=True)
 class QueryRows:
     columns: tuple[str, ...]
-    rows: tuple[tuple[SQLiteValue, ...], ...]
+    rows: tuple[tuple[QueryValue, ...], ...]
     truncated: bool
+
+
+class ReadOnlyExecutor(Protocol):
+    """QueryService / QueryTools 依赖的最小只读执行接口。"""
+
+    def execute(self, sql: str) -> QueryRows: ...
 
 
 class ExecutionError(Exception):

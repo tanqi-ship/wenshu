@@ -22,7 +22,7 @@ from app.llm.protocol import ReplayMiss
 
 if TYPE_CHECKING:
     from app.engine.clarify.session import ClarificationService, SessionResult
-    from app.engine.execution import QueryRows, SQLiteExecutor
+    from app.engine.execution import QueryRows, ReadOnlyExecutor
     from app.engine.scope import Scope
     from app.engine.semantic.catalog import SemanticCatalog
     from app.engine.validation.catalog import Catalog
@@ -68,7 +68,7 @@ class QueryService:
     clarification: ClarificationService
     semantic: SemanticCatalog
     physical: Catalog
-    executor: SQLiteExecutor
+    executor: ReadOnlyExecutor
     #: 可选审计存储。不传则行为与以前完全一致；传了则每次运行都留痕，
     #: 包括被拒绝和校验失败的——只记成功的审计等于没有审计。
     audit: SqliteAuditStore | None = None

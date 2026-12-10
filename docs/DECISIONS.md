@@ -1435,6 +1435,20 @@ BL-015/BL-016 和 EX-019 的抽取早就正确：模型输出 `top_n` 且不填 
 
 ---
 
+## ADR-0037：PostgreSQL 只读执行器用 READ ONLY 事务与稳定错误码
+
+- 状态：已接受（2026-12-09）。
+- 背景：Chinook 需要真实 PostgreSQL 执行；SQLiteExecutor 的错误契约不能泄漏 DSN 或驱动原文，也不能在超时/失败时返回部分行。
+- 决策：
+  1. `PostgresExecutor` 只接收已过 L4 的 SQL 文本；每次连接 `read_only=True`，在事务内设置 `statement_timeout` / `lock_timeout`，用 `fetchmany(max_rows + 1)` 实现与 SQLite 一致的截断语义。
+  2. 连接失败/超时/只读或权限拒绝/普通失败映射为 `EXECUTION_DB_UNAVAILABLE` / `EXECUTION_TIMEOUT` / `EXECUTION_DENIED` / `EXECUTION_FAILED`；DSN 只作为构造参数，`repr` 与错误消息都不出现。
+  3. `QueryService` / `QueryTools` 依赖 `ReadOnlyExecutor` Protocol，不绑定 SQLite 或 PostgreSQL 具体类；`SQLiteExecutor` 行为与现有错误契约不变。
+  4. `scripts.check_chinook` 用真实 DSN 执行已评审黄金 SQL 与编译 SQL，比较两者结果及人工真值；缺 DSN 明确报告“未运行”，不把 skip 写成通过。
+- 后果：真实 PostgreSQL `check_chinook` 11/11、执行器集成 5/5；CI 不运行真实库；数据库账号自身的只读权限仍是独立防线，行数上限不是扫描量或内存上限。
+- 翻案条件：需要多语句、事务写、流式大结果或连接池时，另开 ADR 重新设计执行器。
+
+---
+
 ## 待决事项（尚未形成 ADR）
 
 | 议题 | 卡在哪 |
