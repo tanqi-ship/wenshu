@@ -182,6 +182,14 @@ uv run python -m scripts.evaluate_real                            # 全量
   - `V3-019` 缺指标：模型把“是多少”放进 unresolved，而不是保留 `metrics=[]` 并走缺指标澄清。
 - v3 没有修改 prompt 或预期来变绿；这些是下一轮契约/提示词迭代的输入。若继续修改，必须建立 v4 盲测集，不能在 v3 上调参。
 
+### 6.2.4 Chinook 盲测 v4（2026-12-10）
+
+- 题集：`eval/chinook/blind/cases_v4.yaml`，20 条抽取 + 19 条执行；独立于 v1/v2/v3，覆盖自然月/自然季度、delta、非可加 delta、缺指标、相对时间、权限和未知形状。
+- 运行：`uv run --env-file .env python -m scripts.evaluate_real --domain chinook --repeats 3`。v4 现为 Chinook 默认盲测集；v1/v2/v3 保留为归因/回归材料。
+- 2026-12-10 基线 `run_id=20261210T075901Z-9b4da78`（`deepseek-flash`，temperature 0，3 次重复，117 次调用，145,531 tokens）：抽取 **19/20、95%**；执行 **19/19、100%**；无不稳定题、无未完成题、无 transport 失败。
+- 唯一失败是 `V4-015`“按唱片公司看销售额”：模型把未知维度放进 unresolved，而不是填入 dimensions；执行层仍按契约澄清。未修改 v4 预期或 prompt；若要增加未知维度保护，下一轮必须建立 v5 盲测集。
+- v4 结论只覆盖这 39 条小题和一个模型版本；不能外推真实用户准确率、Agent 路由效果或生产可用性。
+
 ### 6.3 双路由与语义发布验收（规划）
 
 - 发布验收使用固定业务库与人工预期，覆盖草稿校验失败、版本切换、关系扩行和回滚后的结果复现。

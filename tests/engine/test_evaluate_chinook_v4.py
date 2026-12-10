@@ -8,6 +8,7 @@ import yaml
 
 from app.engine.semantic.models import intent_from_mapping
 from scripts.evaluate_real import (
+    CHINOOK_BLIND_CASES,
     CHINOOK_BLIND_V1_CASES,
     CHINOOK_BLIND_V2_CASES,
     CHINOOK_BLIND_V3_CASES,
@@ -44,6 +45,10 @@ def test_v4_execution_cases_are_subset_and_readable() -> None:
     for case in execution:
         assert case["principal"] in {"chinook-manager", "chinook-us", "chinook-no-access"}
         assert "result" in case["expected"] or "behavior" in case["expected"]
+
+
+def test_v4_is_the_default_chinook_blind_set() -> None:
+    assert CHINOOK_BLIND_CASES == CHINOOK_BLIND_V4_CASES
 
 
 def test_v4_questions_do_not_reuse_previous_blind_sets() -> None:

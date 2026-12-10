@@ -1503,7 +1503,7 @@ BL-015/BL-016 和 EX-019 的抽取早就正确：模型输出 `top_n` 且不填 
   3. 缺指标规定 `metrics=[]`、`unresolved=[]`，由槽位检查追问；通用疑问词不进入 unresolved。
   4. prompt 负责目标形状，确定性保护守住 delta 线索、相对时间和通用疑问词；保护只回到 unresolved/澄清，不猜答案。
   5. v3 盲测已用于本轮契约迭代，不再作为盲测；下一轮使用 v4。
-- 后果：Chinook 黄金 26/26、真实 PostgreSQL 12/12；银行 profile、时间和 cassette 不变。v4 真实模型结果待运行。
+- 后果：Chinook 黄金 26/26、真实 PostgreSQL 12/12；银行 profile、时间和 cassette 不变。v4 真实模型 run `20261210T075901Z-9b4da78`：抽取 19/20、执行 19/19；唯一失败是未知维度仍被模型放进 unresolved。
 - 翻案条件：如果业务需要 delta 的月份/季度区间、COUNT/AVG 差值或同比/环比，必须新增语义与编译器形状，不能扩大当前词法保护。
 
 ---
