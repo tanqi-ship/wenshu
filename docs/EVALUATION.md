@@ -164,6 +164,13 @@ uv run python -m scripts.evaluate_real                            # 全量
 - 结论边界：这是 `deepseek-flash` 在 15/14 条小题集上的单次基线，不是真实用户准确率、不是 Agent 路由结果，也不代表可以上生产。盲测集不用于调提示词；下一轮若改 prompt/契约，必须换新盲测集。
 - 2026-12-10 后续修复：ADR-0039 对已解析字段的重复 `unresolved` 做确定性去重；定向复测 `CHB-007`/`CHB-011`，抽取与执行各 2/2 全对（各 3 次，12 次调用，9,594 tokens）。这不是全量 v1 复测，且 v1 已不再作为盲测；全量准确率需用新的 v2 题集复测。
 
+### 6.2.2 Chinook 盲测 v2（2026-12-10）
+
+- 题集：`eval/chinook/blind/cases_v2.yaml`，15 条抽取 + 14 条执行；问题是独立新写，不复用 v1 或回放演示题。覆盖全年/半年/单日、国家/城市码值、行策略、无可见表、未知指标/维度、Top N、`month_end` 和缺时间澄清。
+- 运行：`uv run --env-file .env python -m scripts.evaluate_real --domain chinook --repeats 3`。需要 Chinook prompt/reply v2、已发布 `chinook-v1`、只读 DSN 和真实模型。
+- 2026-12-10 基线 `run_id=20261210T063336Z-a2bda9f`（`deepseek-flash`，temperature 0，3 次重复，87 次调用，93,704 tokens）：抽取 **15/15、100%**；执行 **14/14、100%**；无不稳定题、无未完成题、无 transport 失败。
+- v2 结论只覆盖这 29 条小题和一个模型版本；不能外推真实用户准确率、Agent 路由效果或生产可用性。v1 保留为失败归因/回归材料，不再作为盲测。
+
 ### 6.3 双路由与语义发布验收（规划）
 
 - 发布验收使用固定业务库与人工预期，覆盖草稿校验失败、版本切换、关系扩行和回滚后的结果复现。

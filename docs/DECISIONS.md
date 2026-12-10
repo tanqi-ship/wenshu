@@ -1488,7 +1488,7 @@ BL-015/BL-016 和 EX-019 的抽取早就正确：模型输出 `top_n` 且不填 
   3. `PromptProfile.calendar_periods` 只对 Chinook 开启；确定性归一化只接受唯一 unresolved 片段与明确年份/日期/半年/全年/月末词法，relative、无年份、多片段保持 unresolved。
   4. 模型把月末写成恰好覆盖该月的 range 时，确定性层纠正回 `month_end`；其他已存在的时间形状不覆盖。
   5. v1 盲测不再作为盲测；新题集使用 `cases_v2.yaml`，prompt/reply 变化后重新生成 Chinook cassette。
-- 后果：银行 profile 保持 `calendar_periods=False`、原有时间和 cassette 不变；Chinook 回放与真实库 HTTP 已通过新 cassette。v2 真实模型结果在本轮运行后记录。
+- 后果：银行 profile 保持 `calendar_periods=False`、原有时间和 cassette 不变；Chinook 回放与真实库 HTTP 已通过新 cassette。v2 真实模型 run `20261210T063336Z-a2bda9f`：抽取 15/15、执行 14/14 均 3 次全对，87 次调用，93,704 tokens；v2 题集仍很小，结论不代表生产可用。
 - 翻案条件：如果业务需要财年半年、季度或月末快照统计，应新增语义/编译器能力与独立 ADR，不能继续扩大词法归一化范围。
 
 ---
