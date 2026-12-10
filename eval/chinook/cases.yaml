@@ -1,0 +1,207 @@
+# Chinook 自然语言与结果题集
+#
+# expected 是从真实 PostgreSQL 聚合查询独立算出的结果，不是编译器产物。
+# 金额用字符串保存 Decimal，避免浮点展示误差；NULL 用 null。
+# 本文件在阶段 5 的 PostgreSQL 只读执行验收中使用。
+
+- id: CH-001
+  question: "2021年1月1日至2025年12月31日销售额是多少？"
+  difficulty: easy
+  standard_sql: |
+    SELECT SUM(t1.total) AS sales_amount
+    FROM invoice AS t1
+    WHERE t1.invoice_date >= '2021-01-01' AND t1.invoice_date < '2026-01-01'
+  expected:
+    tables: [invoice]
+    answer_path: event_timestamp
+    result: "2328.60"
+  why_hard: |
+    全量口径；结束日 2025-12-31 必须计入，次日 2026-01-01 排除。
+  covers: [R-TIME-001]
+
+- id: CH-002
+  question: "同一时间范围内订单数是多少？"
+  difficulty: easy
+  standard_sql: |
+    SELECT COUNT(t1.invoice_id) AS order_count
+    FROM invoice AS t1
+    WHERE t1.invoice_date >= '2021-01-01' AND t1.invoice_date < '2026-01-01'
+  expected:
+    tables: [invoice]
+    answer_path: event_timestamp
+    result: 412
+  why_hard: |
+    发票主键计数；如果 JOIN 扩行，订单数会虚高。
+  covers: [R-TIME-001]
+
+- id: CH-003
+  question: "同一时间范围平均订单金额是多少？"
+  difficulty: medium
+  standard_sql: |
+    SELECT SUM(t1.total) / NULLIF(COUNT(t1.invoice_id), 0) AS average_order_amount
+    FROM invoice AS t1
+    WHERE t1.invoice_date >= '2021-01-01' AND t1.invoice_date < '2026-01-01'
+  expected:
+    tables: [invoice]
+    answer_path: event_timestamp
+    result: "5.6519417475728155"
+  why_hard: |
+    2328.60 / 412；分母必须是订单数，不能是客户数或行数。
+  covers: [R-TIME-001]
+
+- id: CH-004
+  question: "按客户国家看同一时间范围的销售额。"
+  difficulty: medium
+  standard_sql: |
+    SELECT t2.country AS country, SUM(t1.total) AS sales_amount
+    FROM invoice AS t1
+    INNER JOIN customer AS t2 ON t1.customer_id = t2.customer_id
+    WHERE t1.invoice_date >= '2021-01-01' AND t1.invoice_date < '2026-01-01'
+    GROUP BY t2.country
+  expected:
+    tables: [invoice, customer]
+    answer_path: event_timestamp
+    columns: [country, sales_amount]
+    rows:
+      - [Argentina, "37.62"]
+      - [Australia, "37.62"]
+      - [Austria, "42.62"]
+      - [Belgium, "37.62"]
+      - [Brazil, "190.10"]
+      - [Canada, "303.96"]
+      - [Chile, "46.62"]
+      - [Czech Republic, "90.24"]
+      - [Denmark, "37.62"]
+      - [Finland, "41.62"]
+      - [France, "195.10"]
+      - [Germany, "156.48"]
+      - [Hungary, "45.62"]
+      - [India, "75.26"]
+      - [Ireland, "45.62"]
+      - [Italy, "37.62"]
+      - [Netherlands, "40.62"]
+      - [Norway, "39.62"]
+      - [Poland, "37.62"]
+      - [Portugal, "77.24"]
+      - [Spain, "37.62"]
+      - [Sweden, "38.62"]
+      - [USA, "523.06"]
+      - [United Kingdom, "112.86"]
+  why_hard: |
+    24 个国家分组，各组总和必须等于 2328.60；名称列不能进 GROUP BY。
+  covers: [R-JOIN-001]
+
+- id: CH-005
+  question: "美国客户在同一时间范围的销售额是多少？"
+  difficulty: medium
+  standard_sql: |
+    SELECT SUM(t1.total) AS sales_amount
+    FROM invoice AS t1
+    INNER JOIN customer AS t2 ON t1.customer_id = t2.customer_id
+    WHERE t1.invoice_date >= '2021-01-01' AND t1.invoice_date < '2026-01-01'
+      AND t2.country = 'USA'
+  expected:
+    tables: [invoice, customer]
+    answer_path: event_timestamp
+    result: "523.06"
+  why_hard: |
+    「美国」必须翻译成 USA；country 可空，NULL 不能命中。
+  covers: [R-JOIN-001, R-CODE-001]
+
+- id: CH-006
+  question: "美国和加拿大客户在同一时间范围的销售额是多少？"
+  difficulty: medium
+  standard_sql: |
+    SELECT SUM(t1.total) AS sales_amount
+    FROM invoice AS t1
+    INNER JOIN customer AS t2 ON t1.customer_id = t2.customer_id
+    WHERE t1.invoice_date >= '2021-01-01' AND t1.invoice_date < '2026-01-01'
+      AND t2.country IN ('USA', 'Canada')
+  expected:
+    tables: [invoice, customer]
+    answer_path: event_timestamp
+    result: "827.02"
+  why_hard: |
+    523.06 + 303.96；多值过滤不能漏项或重复。
+  covers: [R-JOIN-001, R-CODE-001]
+
+- id: CH-007
+  question: "国家受限用户（USA）问同一时间范围的总销售额是多少？"
+  difficulty: hard
+  standard_sql: |
+    SELECT SUM(t1.total) AS sales_amount
+    FROM invoice AS t1
+    INNER JOIN customer AS t2 ON t1.customer_id = t2.customer_id
+    WHERE t1.invoice_date >= '2021-01-01' AND t1.invoice_date < '2026-01-01'
+      AND t2.country = 'USA'
+  expected:
+    tables: [invoice, customer]
+    answer_path: event_timestamp
+    result: "523.06"
+  why_hard: |
+    用户没提国家；行策略必须把 Customer 加入查询并生效，否则会返回全量 2328.60。
+  covers: [R-POLICY-001]
+
+- id: CH-008
+  question: "2025年12月22日当天销售额是多少？"
+  difficulty: medium
+  standard_sql: |
+    SELECT SUM(t1.total) AS sales_amount
+    FROM invoice AS t1
+    WHERE t1.invoice_date >= '2025-12-22' AND t1.invoice_date < '2025-12-23'
+  expected:
+    tables: [invoice]
+    answer_path: event_timestamp
+    result: "1.99"
+  why_hard: |
+    单日区间；结束日全天的数据必须计入，次日零点必须排除。
+  covers: [R-TIME-001]
+
+- id: CH-009
+  question: "2020年1月1日至2020年1月31日平均订单金额是多少？"
+  difficulty: medium
+  standard_sql: |
+    SELECT SUM(t1.total) / NULLIF(COUNT(t1.invoice_id), 0) AS average_order_amount
+    FROM invoice AS t1
+    WHERE t1.invoice_date >= '2020-01-01' AND t1.invoice_date < '2020-02-01'
+  expected:
+    tables: [invoice]
+    answer_path: event_timestamp
+    result: null
+  why_hard: |
+    该区间没有发票；COUNT=0 时平均值必须是 NULL，不是 0 或除零错误。
+  covers: [R-TIME-001]
+
+- id: CH-010
+  question: "柏林客户在同一时间范围的销售额是多少？"
+  difficulty: medium
+  standard_sql: |
+    SELECT SUM(t1.total) AS sales_amount
+    FROM invoice AS t1
+    INNER JOIN customer AS t2 ON t1.customer_id = t2.customer_id
+    WHERE t1.invoice_date >= '2021-01-01' AND t1.invoice_date < '2026-01-01'
+      AND t2.city = 'Berlin'
+  expected:
+    tables: [invoice, customer]
+    answer_path: event_timestamp
+    result: "75.24"
+  why_hard: |
+    「柏林」必须翻译成 Berlin；城市与国家的码表不能串用。
+  covers: [R-JOIN-001, R-CODE-001]
+
+- id: CH-011
+  question: "空国家行策略下同一时间范围的销售额是多少？"
+  difficulty: hard
+  standard_sql: |
+    SELECT SUM(t1.total) AS sales_amount
+    FROM invoice AS t1
+    INNER JOIN customer AS t2 ON t1.customer_id = t2.customer_id
+    WHERE t1.invoice_date >= '2021-01-01' AND t1.invoice_date < '2026-01-01'
+      AND 1 = 0
+  expected:
+    tables: [invoice, customer]
+    answer_path: event_timestamp
+    result: null
+  why_hard: |
+    空行策略是显式“看不到任何行”；SUM 返回 NULL，绝不能退化成全量。
+  covers: [R-POLICY-001]

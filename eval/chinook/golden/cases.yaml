@@ -1,0 +1,381 @@
+# Chinook 黄金集：手写标准 SQL + 对应 Intent
+#
+# 与 eval/golden 分开编号、分开展示；默认银行门禁不受影响。
+# 时间统一为明确日期区间（event_timestamp），结束日按半开区间编译。
+# 黄金 SQL 是人工写的，不从编译器一键刷新。
+
+- id: G-101
+  shape: event_timestamp_global_sum
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+  golden: G-101.sql
+  eval_case: CH-001
+  covers: [R-TIME-001]
+  why_hard: |
+    全量数据集、单表聚合；时间必须以半开区间包含结束日 2025-12-31，
+    不能用 BETWEEN 把 2025-12-31 之后的时间戳排除。
+
+- id: G-102
+  shape: event_timestamp_global_count
+  intent:
+    metric: 订单数
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+  golden: G-102.sql
+  eval_case: CH-002
+  covers: [R-TIME-001]
+  why_hard: |
+    订单数按发票主键计数；Invoice -> Customer 唯一关联不得扩行。
+
+- id: G-103
+  shape: event_timestamp_global_average
+  intent:
+    metric: 平均订单金额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+  golden: G-103.sql
+  eval_case: CH-003
+  covers: [R-TIME-001]
+  why_hard: |
+    分子分母必须同口径；分母用 NULLIF 保护，无订单时返回 NULL 而不是零。
+
+- id: G-104
+  shape: event_timestamp_country_group
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+    dimensions: [客户国家]
+  golden: G-104.sql
+  eval_case: CH-004
+  covers: [R-JOIN-001]
+  why_hard: |
+    国家来自唯一维表 Customer；只能按 country 分组，不能把名称列放进 GROUP BY。
+
+- id: G-105
+  shape: event_timestamp_city_group
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+    dimensions: [客户城市]
+  golden: G-105.sql
+  covers: [R-JOIN-001]
+  why_hard: |
+    城市与 invoice 的关联仍走 Customer；不能从 billing_city 取数。
+
+- id: G-106
+  shape: event_timestamp_customer_group
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+    dimensions: [客户]
+  golden: G-106.sql
+  covers: [R-JOIN-001]
+  why_hard: |
+    客户分组必须按 customer_id 稳定编号；last_name 只能放在 MAX() 里展示。
+
+- id: G-107
+  shape: event_timestamp_country_eq
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+    filters:
+      - dimension: 客户国家
+        value: 美国
+  golden: G-107.sql
+  eval_case: CH-005
+  covers: [R-JOIN-001, R-CODE-001]
+  why_hard: |
+    业务值「美国」必须精确翻译成 USA；不能把中文原样送进 country 列。
+
+- id: G-108
+  shape: event_timestamp_country_in
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+    filters:
+      - dimension: 客户国家
+        operator: in
+        value: [美国, 加拿大]
+  golden: G-108.sql
+  eval_case: CH-006
+  covers: [R-JOIN-001, R-CODE-001]
+  why_hard: |
+    多值过滤必须逐值翻译，IN 列表顺序保持登记顺序。
+
+- id: G-109
+  shape: event_timestamp_country_policy
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+  scope:
+    tables: [invoice, customer]
+    row_policies:
+      - table: customer
+        column: country
+        operator: eq
+        values: [USA]
+  golden: G-109.sql
+  eval_case: CH-007
+  covers: [R-POLICY-001]
+  why_hard: |
+    用户没有提国家，但行策略在 customer 上；编译器必须把 customer 纳入来源计划，
+    否则策略会被静默跳过，受限用户看到所有国家的汇总。
+
+- id: G-110
+  shape: event_timestamp_empty_policy
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+  scope:
+    tables: [invoice, customer]
+    row_policies:
+      - table: customer
+        column: country
+        operator: eq
+        values: []
+  golden: G-110.sql
+  eval_case: CH-011
+  covers: [R-POLICY-001]
+  why_hard: |
+    空行策略表示一行都看不到，必须生成恒假条件；跳过它就是把 fail-closed 变成越权。
+
+- id: G-111
+  shape: event_timestamp_end_day_boundary
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2025-12-22"
+      end: "2025-12-22"
+  golden: G-111.sql
+  eval_case: CH-008
+  covers: [R-TIME-001]
+  why_hard: |
+    单日闭区间必须编译成 >= 当日 AND < 次日；结束日的 23:59:59 不能被漏掉。
+
+- id: G-112
+  shape: event_timestamp_empty_average
+  intent:
+    metric: 平均订单金额
+    time:
+      grain: range
+      start: "2020-01-01"
+      end: "2020-01-31"
+  golden: G-112.sql
+  eval_case: CH-009
+  covers: [R-TIME-001]
+  why_hard: |
+    没有发票时 COUNT 为 0，NULLIF 必须让平均值为 NULL，而不是除零或返回 0。
+
+- id: G-113
+  shape: event_timestamp_country_group_policy
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+    dimensions: [客户国家]
+  scope:
+    tables: [invoice, customer]
+    row_policies:
+      - table: customer
+        column: country
+        operator: eq
+        values: [USA]
+  golden: G-113.sql
+  covers: [R-POLICY-001, R-JOIN-001]
+  why_hard: |
+    国家维度与行策略落在同一列时，WHERE 与 GROUP BY 都要保留，不能把策略合并进展示分组。
+
+- id: G-114
+  shape: event_timestamp_city_eq
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+    filters:
+      - dimension: 客户城市
+        value: 柏林
+  golden: G-114.sql
+  eval_case: CH-010
+  covers: [R-JOIN-001, R-CODE-001]
+  why_hard: |
+    城市码值「柏林」必须翻译成 Berlin；与客户国家走同一张维表但不同列。
+
+- id: G-115
+  shape: unsupported_topn
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+    top_n: 5
+  expected_compile_error: intent/TIME_UNSUPPORTED
+  covers: [R-SHAPE-001]
+  why_hard: |
+    Chinook 首批不支持 Top N；必须在编译期拒绝，执行器零调用。
+
+- id: G-116
+  shape: unsupported_delta
+  intent:
+    metric: 销售额
+    time:
+      grain: month_end
+      points: ["2025-12-31", "2024-12-31"]
+    comparison: delta
+  expected_compile_error: intent/TIME_UNSUPPORTED
+  covers: [R-SHAPE-001]
+  why_hard: |
+    event_timestamp 不做银行快照 delta；不能先套 CASE WHEN 再交给执行器。
+
+- id: G-117
+  shape: unsupported_month_end
+  intent:
+    metric: 销售额
+    time:
+      grain: month_end
+      points: ["2025-12-31"]
+  expected_compile_error: intent/TIME_UNSUPPORTED
+  covers: [R-TIME-001]
+  why_hard: |
+    Chinook 只接受明确日期区间；月末快照是银行时间语义，不能直接复用。
+
+- id: G-118
+  shape: unsupported_employee_dimension
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+    dimensions: [员工]
+  expected_compile_error: symbol_table/UNKNOWN_DIMENSION
+  covers: [R-SHAPE-001]
+  why_hard: |
+    Employee 只作 Customer 关系的唯一性证据，不开放员工姓名问数。
+
+- id: G-119
+  shape: unsupported_invoice_line_metric
+  intent:
+    metric: 曲目销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+  expected_compile_error: symbol_table/UNKNOWN_METRIC
+  covers: [R-SHAPE-001]
+  why_hard: |
+    InvoiceLine 明细指标不在首批语义层；未登记指标必须拒答。
+
+- id: G-120
+  shape: missing_customer_permission
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+    dimensions: [客户国家]
+  scope:
+    tables: [invoice]
+  expected_compile_error: scope/TABLE_NOT_IN_SCOPE
+  covers: [R-PERM-001]
+  why_hard: |
+    国家维度需要 Customer；Scope 只有 invoice 时必须在编译期拒绝，不能偷偷加关联。
+
+- id: G-121
+  shape: missing_column_permission
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+  scope:
+    tables: [invoice]
+    columns:
+      invoice: [invoice_date]
+  expected_compile_error: scope/COLUMN_NOT_IN_SCOPE
+  covers: [R-PERM-001]
+  why_hard: |
+    没有 total 列权限时，不能编译出 SUM(total)；列白名单必须生效。
+
+- id: G-122
+  shape: metric_out_of_scope
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+  scope:
+    tables: [customer]
+  expected_compile_error: scope/METRIC_OUT_OF_SCOPE
+  covers: [R-PERM-001]
+  why_hard: |
+    指标主表 invoice 不可见时，指标整体越权，不能只凭可见维表放行。
+
+- id: G-123
+  shape: unknown_country_code
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+    filters:
+      - dimension: 客户国家
+        value: 日本
+  expected_compile_error: symbol_table/UNKNOWN_CODE
+  covers: [R-CODE-001]
+  why_hard: |
+    日本未登记在首批码值表；必须精确拒绝，不能把中文原样透传给数据库。
+
+- id: G-124
+  shape: high_cardinality_customer_without_map
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+    filters:
+      - dimension: 客户
+        value: Smith
+  expected_compile_error: type_check/EXACT_VALUE_MAP_MISSING
+  covers: [R-CODE-001]
+  why_hard: |
+    客户名称是高基数值，首批未登记精确码表；必须 fail-closed，不能模糊匹配。
