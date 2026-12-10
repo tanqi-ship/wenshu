@@ -1,0 +1,183 @@
+"""控制注册表的记录模型。
+
+控制库只存"装配与接入"所需的事实：域、数据源连接、扫描任务与结构差异。
+
+**DSN 只出现在** ``DataSourceConnection``，并且不进 ``repr``：日志、异常文本和任何
+默认打印都不能把它带出去。给界面与 CLI 的读回一律走 ``public_view()``。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from app.engine.control.errors import ControlError
+
+#: 只支持已实现扫描与执行器的两种数据源。
+CONNECTION_KINDS = frozenset({"sqlite", "postgresql"})
+SCAN_STATUSES = frozenset({"succeeded", "failed"})
+SCAN_DIFF_KINDS = frozenset(
+    {
+        "table_added",
+        "table_removed",
+        "column_added",
+        "column_removed",
+        "column_changed",
+        "key_added",
+        "key_removed",
+        "evidence_added",
+        "evidence_removed",
+        "evidence_changed",
+    }
+)
+
+
+def _text(value: object, what: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ControlError("INPUT_INVALID", f"{what} 不能为空。")
+    return value
+
+
+def _flag(value: object, what: str) -> bool:
+    if type(value) is not bool:
+        raise ControlError("INPUT_INVALID", f"{what} 必须是布尔值。")
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class DomainRecord:
+    """一个业务域的装配记录。
+
+    ``domain_code`` 指向代码里的 ``DomainSpec``（方言、时间策略、提示词 profile 由它决定），
+    ``principal_set`` 指向代码里的 principal 工厂；注册表不存提示词文本与权限策略。
+    """
+
+    domain_id: str
+    name: str
+    domain_code: str
+    catalog_db: str
+    app_db: str
+    session_db: str
+    source_id: str
+    principal_set: str
+    cassettes: tuple[str, ...] = ()
+    enabled: bool = True
+    created_at: str = ""
+
+    def __post_init__(self) -> None:
+        for name in (
+            "domain_id",
+            "name",
+            "domain_code",
+            "catalog_db",
+            "app_db",
+            "session_db",
+            "source_id",
+            "principal_set",
+        ):
+            _text(getattr(self, name), f"DomainRecord.{name}")
+        if len({self.catalog_db, self.app_db, self.session_db}) != 3:
+            raise ControlError("INPUT_INVALID", "目录库、应用库和会话库必须使用不同文件。")
+        if not isinstance(self.cassettes, tuple) or any(
+            not isinstance(item, str) or not item.strip() for item in self.cassettes
+        ):
+            raise ControlError("INPUT_INVALID", "DomainRecord.cassettes 必须是非空字符串元组。")
+        _flag(self.enabled, "DomainRecord.enabled")
+
+
+@dataclass(frozen=True, slots=True)
+class DataSourceConnection:
+    """一个业务数据源的连接配置。wenshu 只读它。
+
+    ``kind == "sqlite"`` 时 ``dsn`` 是业务库文件路径；``kind == "postgresql"`` 时是连接串。
+    """
+
+    source_id: str
+    domain_id: str
+    kind: str
+    dsn: str = field(repr=False)
+    default_schema: str = ""
+    allowed_schemas: tuple[str, ...] = ()
+    allowed_tables: tuple[tuple[str, str], ...] = ()
+    created_at: str = ""
+    updated_at: str = ""
+
+    def __post_init__(self) -> None:
+        _text(self.source_id, "DataSourceConnection.source_id")
+        _text(self.domain_id, "DataSourceConnection.domain_id")
+        _text(self.dsn, "DataSourceConnection.dsn")
+        if self.kind not in CONNECTION_KINDS:
+            raise ControlError(
+                "INPUT_INVALID", f"DataSourceConnection.kind 只能是 {sorted(CONNECTION_KINDS)}。"
+            )
+        if not isinstance(self.allowed_schemas, tuple) or any(
+            not isinstance(item, str) or not item.strip() for item in self.allowed_schemas
+        ):
+            raise ControlError("INPUT_INVALID", "allowed_schemas 必须是非空字符串元组。")
+        if not isinstance(self.allowed_tables, tuple):
+            raise ControlError("INPUT_INVALID", "allowed_tables 必须是 (schema, table) 元组。")
+        for item in self.allowed_tables:
+            if (
+                not isinstance(item, tuple)
+                or len(item) != 2
+                or not all(isinstance(part, str) and part.strip() for part in item)
+            ):
+                raise ControlError("INPUT_INVALID", "allowed_tables 的每一项必须是 (schema, table)。")
+
+    def public_view(self) -> dict[str, object]:
+        """给界面与 CLI 的读回：不含 DSN，只说它是否存在。"""
+        return {
+            "source_id": self.source_id,
+            "domain_id": self.domain_id,
+            "kind": self.kind,
+            "dsn_present": bool(self.dsn),
+            "default_schema": self.default_schema,
+            "allowed_schemas": list(self.allowed_schemas),
+            "allowed_tables": [list(item) for item in self.allowed_tables],
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ScanJob:
+    """一次扫描任务。结构快照以 JSON 文本保存，不含 DSN、不含业务数据行。"""
+
+    job_id: int
+    source_id: str
+    status: str
+    started_at: str
+    finished_at: str = ""
+    fingerprint: str = ""
+    structure_json: str = "{}"
+    error_code: str = ""
+    error_message: str = ""
+    applied_at: str = ""
+
+    def __post_init__(self) -> None:
+        if type(self.job_id) is not int or self.job_id < 1:
+            raise ControlError("INPUT_INVALID", "ScanJob.job_id 必须是正整数。")
+        _text(self.source_id, "ScanJob.source_id")
+        if self.status not in SCAN_STATUSES:
+            raise ControlError("INPUT_INVALID", f"ScanJob.status 只能是 {sorted(SCAN_STATUSES)}。")
+        _text(self.started_at, "ScanJob.started_at")
+
+
+@dataclass(frozen=True, slots=True)
+class ScanDiff:
+    """一条结构差异。``kind`` 限定在已登记的十类里。"""
+
+    job_id: int
+    seq: int
+    kind: str
+    schema_name: str = ""
+    table_name: str = ""
+    column_name: str = ""
+    detail: str = ""
+
+    def __post_init__(self) -> None:
+        if type(self.job_id) is not int or self.job_id < 1:
+            raise ControlError("INPUT_INVALID", "ScanDiff.job_id 必须是正整数。")
+        if type(self.seq) is not int or self.seq < 1:
+            raise ControlError("INPUT_INVALID", "ScanDiff.seq 必须是正整数。")
+        if self.kind not in SCAN_DIFF_KINDS:
+            raise ControlError("INPUT_INVALID", f"ScanDiff.kind 只能是 {sorted(SCAN_DIFF_KINDS)}。")
