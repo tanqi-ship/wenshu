@@ -48,6 +48,8 @@ def route_compile_failure(error: codes.CompileError) -> RouteDecision | None:
         return RouteDecision("refuse", "OUT_OF_SCOPE", "当前权限无法完成该查询。")
     if (stage, code) == ("symbol_table", codes.UNKNOWN_METRIC):
         return RouteDecision("refuse", "UNANSWERABLE", "当前不支持查询该指标。")
+    if (stage, code) == ("type_check", codes.DELTA_NOT_ADDITIVE):
+        return RouteDecision("refuse", "UNANSWERABLE", "当前指标不支持差值对比。")
     if (stage, code) == ("intent", codes.JOIN_SHAPE_UNSUPPORTED):
         return RouteDecision("agent", code, "当前暂不支持把跨表维度与这种统计方式组合查询。")
     if question := _CLARIFICATIONS.get((stage, code)):

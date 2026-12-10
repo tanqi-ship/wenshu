@@ -26,6 +26,7 @@ from app.llm.fake import FakeLLM
         ("symbol_table", errors.UNKNOWN_DIMENSION, "clarify", errors.UNKNOWN_DIMENSION),
         ("scope", errors.COLUMN_NOT_IN_SCOPE, "refuse", "OUT_OF_SCOPE"),
         ("symbol_table", errors.UNKNOWN_METRIC, "refuse", "UNANSWERABLE"),
+        ("type_check", errors.DELTA_NOT_ADDITIVE, "refuse", "UNANSWERABLE"),
         ("intent", errors.TOPN_UNSUPPORTED, "refuse", errors.TOPN_UNSUPPORTED),
         ("intent", errors.JOIN_SHAPE_UNSUPPORTED, "agent", errors.JOIN_SHAPE_UNSUPPORTED),
     ],
