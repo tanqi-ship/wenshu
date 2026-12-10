@@ -1,0 +1,395 @@
+# Chinook 真实模型盲测集 v3
+#
+# v2 已用于时间契约 v2 的基线，不再继续调参。本文件在 v2 运行后独立编写，
+# 覆盖更多自然时间、权限组合、未支持形状和 NULL 结果；运行前写死，运行后不改题。
+# execution_cases 的结果真值由独立 PostgreSQL 聚合查询算出，不从编译器产物生成。
+
+cases:
+  - id: V3-001
+    question: "2022年一整年一共卖了多少钱？"
+    expected:
+      metric: 销售额
+      time:
+        grain: range
+        start: "2022-01-01"
+        end: "2022-12-31"
+    compile: true
+    why_hard: 「一整年」必须归一为完整闭区间。
+    covers: [R-TIME-001]
+
+  - id: V3-002
+    question: "2023年一共卖出多少单？"
+    expected:
+      metric: 订单数
+      time:
+        grain: range
+        start: "2023-01-01"
+        end: "2023-12-31"
+    compile: true
+    why_hard: 「多少单」必须映射到订单数。
+    covers: [R-TIME-001]
+
+  - id: V3-003
+    question: "2021年上半年平均每单金额是多少？"
+    expected:
+      metric: 平均订单金额
+      time:
+        grain: range
+        start: "2021-01-01"
+        end: "2021-06-30"
+    compile: true
+    why_hard: 上半年和平均每单都要落到明确口径。
+    covers: [R-TIME-001]
+
+  - id: V3-004
+    question: "巴西客户2023年贡献了多少销售额？"
+    expected:
+      metric: 销售额
+      time:
+        grain: range
+        start: "2023-01-01"
+        end: "2023-12-31"
+      filters:
+        - dimension: 客户国家
+          value: 巴西
+    compile: true
+    why_hard: 中文国家值必须精确映射到 Brazil。
+    covers: [R-CODE-001, R-JOIN-001]
+
+  - id: V3-005
+    question: "2023年柏林客户的销售额是多少？"
+    expected:
+      metric: 销售额
+      time:
+        grain: range
+        start: "2023-01-01"
+        end: "2023-12-31"
+      filters:
+        - dimension: 客户城市
+          value: 柏林
+    compile: true
+    why_hard: 城市码值不能串成国家码值。
+    covers: [R-CODE-001, R-JOIN-001]
+
+  - id: V3-006
+    question: "2024年2月29日这一天卖了多少？"
+    expected:
+      metric: 销售额
+      time:
+        grain: range
+        start: "2024-02-29"
+        end: "2024-02-29"
+    compile: true
+    why_hard: 闰日单日区间；没有发票时应返回 NULL，而不是 0。
+    covers: [R-TIME-001]
+
+  - id: V3-007
+    question: "2023年7月到12月的销售额是多少？"
+    expected:
+      metric: 销售额
+      time:
+        grain: range
+        start: "2023-07-01"
+        end: "2023-12-31"
+    compile: true
+    why_hard: 月份区间必须包含结束月最后一天。
+    covers: [R-TIME-001]
+
+  - id: V3-008
+    question: "2022年按客户城市看销售额。"
+    expected:
+      metric: 销售额
+      time:
+        grain: range
+        start: "2022-01-01"
+        end: "2022-12-31"
+      dimensions: [客户城市]
+    compile: true
+    why_hard: 分组请求必须落到客户城市维度。
+    covers: [R-JOIN-001]
+
+  - id: V3-009
+    question: "2023年全年销售额是多少？"
+    expected:
+      metric: 销售额
+      time:
+        grain: range
+        start: "2023-01-01"
+        end: "2023-12-31"
+    compile: true
+    why_hard: 同一问题在受限身份下应被行策略过滤。
+    covers: [R-POLICY-001]
+
+  - id: V3-010
+    question: "2023年全年销售额是多少？"
+    expected:
+      metric: 销售额
+      time:
+        grain: range
+        start: "2023-01-01"
+        end: "2023-12-31"
+    compile: true
+    why_hard: 无可见表身份应在编译期拒答。
+    covers: [R-PERM-001]
+
+  - id: V3-011
+    question: "今年销售额是多少？"
+    expected_error: EXTRACTION_UNRESOLVED
+    expected_fragments: [今年]
+    model_response: '{"metrics":["销售额"],"unresolved":["今年"]}'
+    why_hard: 相对时间不能读取系统时钟或猜年份。
+    covers: [R-TIME-001]
+
+  - id: V3-012
+    question: "2024年12月销售额是多少？"
+    expected_error: EXTRACTION_UNRESOLVED
+    expected_fragments: [2024年12月]
+    model_response: '{"metrics":["销售额"],"unresolved":["2024年12月"]}'
+    why_hard: 只有月份没有起止日，不能静默当成整月。
+    covers: [R-TIME-001]
+
+  - id: V3-013
+    question: "2024年第一季度销售额是多少？"
+    expected_error: EXTRACTION_UNRESOLVED
+    expected_fragments: [2024年第一季度]
+    model_response: '{"metrics":["销售额"],"unresolved":["2024年第一季度"]}'
+    why_hard: 季度不在 Chinook v2 的明确日历形状内。
+    covers: [R-TIME-001]
+
+  - id: V3-014
+    question: "2024年按流派看销售额。"
+    expected:
+      metric: 销售额
+      time:
+        grain: range
+        start: "2024-01-01"
+        end: "2024-12-31"
+      dimensions: [流派]
+    compile_error: UNKNOWN_DIMENSION
+    why_hard: 流派不在首批语义层，应由下游明确拒绝或澄清。
+    covers: [R-SHAPE-001]
+
+  - id: V3-015
+    question: "2024年专辑销售额是多少？"
+    expected:
+      metric: 专辑销售额
+      time:
+        grain: range
+        start: "2024-01-01"
+        end: "2024-12-31"
+    compile_error: UNKNOWN_METRIC
+    why_hard: 未知指标必须保留完整业务短语，不能猜成销售额。
+    covers: [R-SHAPE-001]
+
+  - id: V3-016
+    question: "2024年销售额排名前五的国家是哪些？"
+    expected:
+      metric: 销售额
+      time:
+        grain: range
+        start: "2024-01-01"
+        end: "2024-12-31"
+      dimensions: [客户国家]
+      top_n: 5
+    compile_error: TIME_UNSUPPORTED
+    why_hard: Chinook 首批不支持 Top N，必须在执行前停止。
+    covers: [R-SHAPE-001]
+
+  - id: V3-017
+    question: "2024年12月31日销售额比2024年11月30日多多少？"
+    expected:
+      metric: 销售额
+      time:
+        grain: day
+        points: ["2024-12-31", "2024-11-30"]
+      comparison: delta
+    compile_error: TIME_UNSUPPORTED
+    why_hard: delta 是明确不支持形状，不能为了出数改成单日或区间。
+    covers: [R-SHAPE-001]
+
+  - id: V3-018
+    question: "2024年销售额和订单数分别是多少？"
+    expected_error: EXTRACTION_MULTI_METRIC_UNSUPPORTED
+    model_response: '{"metrics":["销售额","订单数"],"unresolved":[],"time":{"grain":"range","start":"2024-01-01","end":"2024-12-31"}}'
+    why_hard: 首版不支持多个不同指标，应澄清而不是任选一个。
+    covers: [R-SHAPE-001]
+
+  - id: V3-019
+    question: "2024年全年是多少？"
+    expected:
+      metric: null
+      time:
+        grain: range
+        start: "2024-01-01"
+        end: "2024-12-31"
+    model_response: '{"metrics":[],"unresolved":[],"time":{"grain":"range","start":"2024-01-01","end":"2024-12-31"}}'
+    why_hard: 缺指标必须澄清，不能从上下文猜指标。
+    covers: [R-TIME-001]
+
+  - id: V3-020
+    question: "日本客户在2024年的销售额是多少？"
+    expected:
+      metric: 销售额
+      time:
+        grain: range
+        start: "2024-01-01"
+        end: "2024-12-31"
+      filters:
+        - dimension: 客户国家
+          value: 日本
+    compile_error: UNKNOWN_CODE
+    why_hard: 日本未登记在首批码值表，不能透传中文原值。
+    covers: [R-CODE-001]
+
+execution_cases:
+  - id: V3-001
+    question: "2022年一整年一共卖了多少钱？"
+    principal: chinook-manager
+    expected:
+      result: 481.45
+    why_hard: 2022 年独立聚合真值。
+    covers: [R-TIME-001]
+
+  - id: V3-002
+    question: "2023年一共卖出多少单？"
+    principal: chinook-manager
+    expected:
+      result: 83
+    why_hard: 2023 年订单数。
+    covers: [R-TIME-001]
+
+  - id: V3-003
+    question: "2021年上半年平均每单金额是多少？"
+    principal: chinook-manager
+    expected:
+      result: 5.4570731707317073
+    why_hard: 2021 年上半年平均订单金额。
+    covers: [R-TIME-001]
+
+  - id: V3-004
+    question: "巴西客户2023年贡献了多少销售额？"
+    principal: chinook-manager
+    expected:
+      result: 19.80
+    why_hard: Brazil 在 2023 年的销售额。
+    covers: [R-CODE-001, R-JOIN-001]
+
+  - id: V3-005
+    question: "2023年柏林客户的销售额是多少？"
+    principal: chinook-manager
+    expected:
+      result: 21.78
+    why_hard: Berlin 在 2023 年的销售额。
+    covers: [R-CODE-001, R-JOIN-001]
+
+  - id: V3-006
+    question: "2024年2月29日这一天卖了多少？"
+    principal: chinook-manager
+    expected:
+      result: null
+    why_hard: 闰日没有发票，聚合结果应为 NULL。
+    covers: [R-TIME-001]
+
+  - id: V3-007
+    question: "2023年7月到12月的销售额是多少？"
+    principal: chinook-manager
+    expected:
+      result: 211.86
+    why_hard: 2023 年下半年独立聚合真值。
+    covers: [R-TIME-001]
+
+  - id: V3-009
+    question: "2023年全年销售额是多少？"
+    principal: chinook-us
+    expected:
+      result: 103.01
+    why_hard: 美国客户经理行策略应限制到 USA 的 2023 年销售额。
+    covers: [R-POLICY-001]
+
+  - id: V3-010
+    question: "2023年全年销售额是多少？"
+    principal: chinook-no-access
+    expected:
+      behavior: refuse_with_alternative
+    why_hard: 空 Scope 必须拒答。
+    covers: [R-PERM-001]
+
+  - id: V3-011
+    question: "今年销售额是多少？"
+    principal: chinook-manager
+    expected:
+      behavior: clarify_or_disclose
+    why_hard: 相对时间必须澄清。
+    covers: [R-TIME-001]
+
+  - id: V3-012
+    question: "2024年12月销售额是多少？"
+    principal: chinook-manager
+    expected:
+      behavior: clarify_or_disclose
+    why_hard: 只有月份不能静默当成整月。
+    covers: [R-TIME-001]
+
+  - id: V3-013
+    question: "2024年第一季度销售额是多少？"
+    principal: chinook-manager
+    expected:
+      behavior: clarify_or_disclose
+    why_hard: 季度形状未支持，应澄清。
+    covers: [R-TIME-001]
+
+  - id: V3-014
+    question: "2024年按流派看销售额。"
+    principal: chinook-manager
+    expected:
+      behavior: clarify_or_disclose
+    why_hard: 未开放维度应澄清或拒绝。
+    covers: [R-SHAPE-001]
+
+  - id: V3-015
+    question: "2024年专辑销售额是多少？"
+    principal: chinook-manager
+    expected:
+      behavior: refuse_with_alternative
+    why_hard: 未登记指标应拒答。
+    covers: [R-SHAPE-001]
+
+  - id: V3-016
+    question: "2024年销售额排名前五的国家是哪些？"
+    principal: chinook-manager
+    expected:
+      behavior: clarify_or_disclose
+    why_hard: Top N 未支持，应停止或澄清。
+    covers: [R-SHAPE-001]
+
+  - id: V3-017
+    question: "2024年12月31日销售额比2024年11月30日多多少？"
+    principal: chinook-manager
+    expected:
+      behavior: clarify_or_disclose
+    why_hard: delta 未支持，应停止或澄清。
+    covers: [R-SHAPE-001]
+
+  - id: V3-018
+    question: "2024年销售额和订单数分别是多少？"
+    principal: chinook-manager
+    expected:
+      behavior: clarify_or_disclose
+    why_hard: 多指标应澄清。
+    covers: [R-SHAPE-001]
+
+  - id: V3-019
+    question: "2024年全年是多少？"
+    principal: chinook-manager
+    expected:
+      behavior: clarify_or_disclose
+    why_hard: 缺指标必须澄清。
+    covers: [R-TIME-001]
+
+  - id: V3-020
+    question: "日本客户在2024年的销售额是多少？"
+    principal: chinook-manager
+    expected:
+      behavior: clarify_or_disclose
+    why_hard: 未登记国家码值应澄清或拒绝。
+    covers: [R-CODE-001]
