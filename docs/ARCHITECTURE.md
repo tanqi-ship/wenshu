@@ -300,6 +300,7 @@ source_mode  : plain | report | union
 问题/目录/响应分别最多 4096/32768/32768 字符；调用固定 temperature=0、max_tokens=2048、timeout_s=30，失败不重试。
 先完整 schema/日期验证，再拒绝多个不同指标，最后拒绝 unresolved；错误有稳定 EXTRACTION_* code 与定位。
 根 metrics/unresolved 必填，缺指标/时间可保留；未知名称不替换；含糊/相对时间用原问题片段 unresolved，不读时钟。
+在拒绝 unresolved 前，月份继承、分类后缀和已解析片段去重三类确定性收敛会先运行；只处理可判定词法，不放宽其余片段（ADR-0039）。
 Intent.raw 只诊断，confidence 不作判断；格式正确不证明语义正确或可答。具体结构见已批准的 M3.1 规格。
 
 20 条固定 handwritten_fixture 的响应与预期分别手写，strict replay 提示词漂移报 ReplayMiss，不联网。

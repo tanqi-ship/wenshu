@@ -1464,6 +1464,20 @@ BL-015/BL-016 和 EX-019 的抽取早就正确：模型输出 `top_n` 且不填 
 
 ---
 
+## ADR-0039：已解析字段的重复 unresolved 在 L1 确定性收敛
+
+- 状态：已接受（2026-12-10）。
+- 背景：真实 Chinook 盲测中，模型把已经正确解析的日期/维度再次放进 `unresolved`；旧 `parse_intent` 只要 `unresolved` 非空就拒绝，把可用 Intent 当成“未理解”（CHB-007、CHB-011）。
+- 决策：
+  1. `parse_intent` 在月份继承、分类后缀处理之后、抛 `EXTRACTION_UNRESOLVED` 之前调用 `understanding/reconciliation.py`。
+  2. 只删除与 `metrics`、`dimensions`、`filters[].raw/value`、`time.raw` **完全相等**的片段；不做包含、模糊或相似匹配。
+  3. 含“月末/月底”的片段只有在 `time.grain == month_end` 时才算已解析；`range` 保留该片段，避免把“12月末”静默改成整月区间。
+  4. 只删除被覆盖的片段；剩余片段仍触发原有澄清，不把整题自动标为已解决。
+- 后果：定向真实复测 CHB-007/CHB-011，抽取与执行各 2/2 全对（各 3 次，12 次调用，9,594 tokens）。全量 v1 未重跑，且本轮 v1 已用于归因，不再作为盲测；全量准确率需新的 v2 题集复测。
+- 翻案条件：如果合法问题需要同一句同时表达已解析字段和真正未解决歧义，应改为结构化 unresolved 分类，而不是放宽 equality 规则。
+
+---
+
 ## 待决事项（尚未形成 ADR）
 
 | 议题 | 卡在哪 |

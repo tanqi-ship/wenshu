@@ -12,6 +12,7 @@ from app.engine.semantic.models import Intent, intent_from_mapping
 from app.engine.understanding.dimension_suffix import strip_classification_suffix
 from app.engine.understanding.errors import ExtractionError
 from app.engine.understanding.inheritance import inherit_month_end_fragment
+from app.engine.understanding.reconciliation import drop_resolved_fragments
 
 MAX_RESPONSE_CHARS = 32768
 ROOT_KEYS = frozenset(
@@ -186,6 +187,7 @@ def parse_intent(text: str, *, question: str) -> Intent:
     if unresolved:
         data = inherit_month_end_fragment(question, data)
         data = strip_classification_suffix(data)
+        data = drop_resolved_fragments(data)
         unresolved = strings(data.get("unresolved"), "unresolved")
         if data.get("time") is not None:
             # 继承只追加合法月末点，仍按原边界复核一次。
