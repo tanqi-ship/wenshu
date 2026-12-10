@@ -123,3 +123,31 @@ def demo_principals(table: str, *, head_office_extra_tables: tuple[str, ...] = (
             Principal("no-access", "no-access", "无可见表", Scope()),
         ]
     )
+
+
+def chinook_principals() -> PrincipalRegistry:
+    """Chinook 首批演示身份；与银行 principal 完全分开，不混用。
+
+    国家受限用户显式包含 customer 表；否则编译器按既有契约不会加入它的行策略。
+    """
+    return PrincipalRegistry(
+        [
+            Principal(
+                "chinook-manager",
+                "chinook-manager",
+                "Chinook 管理员",
+                Scope.of(["invoice", "customer", "employee"]),
+                can_govern=True,
+            ),
+            Principal(
+                "chinook-us",
+                "chinook-us",
+                "美国客户经理",
+                Scope.of(
+                    ["invoice", "customer"],
+                    row_policies=(RowPolicy(table="customer", column="country", values=("USA",)),),
+                ),
+            ),
+            Principal("chinook-no-access", "chinook-no-access", "无可见表", Scope()),
+        ]
+    )

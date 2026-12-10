@@ -61,6 +61,8 @@ class Settings:
     # -- 数据库 ------------------------------------------------------------
     database_url: str = ""
     fixture_url: str = ""
+    #: Chinook 第二业务域的只读 PostgreSQL DSN；只从环境进入执行器。
+    chinook_database_url: str = ""
 
     # -- 模型 --------------------------------------------------------------
     llm_mode: LLMMode = "fake"
@@ -96,6 +98,7 @@ class Settings:
             env=_env("WENSHU_ENV", "local"),
             database_url=_env("WENSHU_DATABASE_URL"),
             fixture_url=_env("WENSHU_FIXTURE_URL"),
+            chinook_database_url=_env("WENSHU_CHINOOK_DATABASE_URL"),
             llm_mode=_llm_mode(_env("WENSHU_LLM_MODE", "fake")),
             llm_cassette_dir=Path(_env("WENSHU_LLM_CASSETTE_DIR", "tests/cassettes")),
             llm_strict_replay=_env_bool("WENSHU_LLM_STRICT_REPLAY", True),

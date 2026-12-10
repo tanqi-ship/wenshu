@@ -23,13 +23,14 @@ from app.engine.agent import ReActAgent
 from app.engine.audit import SqliteAuditStore
 from app.engine.chat import SqliteChatStore
 from app.engine.clarify.session import ClarificationService, SQLiteSessionStore
-from app.engine.domain import BANK_MINI_DOMAIN
-from app.engine.execution import SQLiteExecutor
-from app.engine.principals import PrincipalRegistry, demo_principals
+from app.engine.domain import BANK_MINI_DOMAIN, CHINOOK_DOMAIN
+from app.engine.execution import ExecutionError, SQLiteExecutor
+from app.engine.postgres_execution import PostgresExecutor
+from app.engine.principals import PrincipalRegistry, chinook_principals, demo_principals
 from app.engine.query import QueryService
 from app.engine.semantic.bank_mini import ORG_TABLE, TABLE
 from app.engine.semantic.governance import SemanticGovernance
-from app.engine.semantic.loading import load_runtime_catalogs
+from app.engine.semantic.loading import LoadingError, load_runtime_catalogs
 from app.engine.semantic.physical import SqlitePhysicalRepository
 from app.engine.semantic.repository import SqliteSemanticRepository
 from app.llm.factory import build_llm
@@ -47,6 +48,14 @@ SS002_ANSWER = "贷款余额"
 SS002_START = Path("tests/cassettes/intent_extraction/EX-018.json")
 SS002_REPLY = Path("tests/cassettes/clarification_session/SS-002-reply-1.json")
 DEFAULT_CASSETTES = (AQ_001_CASSETTE, SS002_START, SS002_REPLY, CASSETTE)
+
+CHINOOK_SOURCE_ID = "chinook-postgresql"
+CHINOOK_SALES_QUESTION = "2021年1月1日至2025年12月31日销售额是多少？"
+CHINOOK_GROUP_QUESTION = "按客户国家看2021年1月1日至2025年12月31日的销售额。"
+CHINOOK_BOUNDARY_QUESTION = "2025年12月22日销售额是多少？"
+CHINOOK_CLARIFY_QUESTION = "销售额是多少？"
+CHINOOK_CASSETTE = Path("tests/cassettes/chinook/demo.json")
+CHINOOK_CASSETTES = (CHINOOK_CASSETTE,)
 
 _STATIC = Path(__file__).resolve().parent.parent / "app" / "api" / "static"
 
@@ -163,34 +172,152 @@ def build_app(
     return app
 
 
+def build_chinook_app(
+    *,
+    catalog_db: Path,
+    app_db: Path,
+    session_db: Path,
+    dsn: str,
+    cassettes: Sequence[Path] = CHINOOK_CASSETTES,
+    max_rounds: int = 2,
+    principals: PrincipalRegistry | None = None,
+    real_llm: LLMClient | None = None,
+) -> FastAPI:
+    """装配 Chinook 域：只读 PostgreSQL + 独立状态库，不触碰银行 SQLite。"""
+    if len({catalog_db, app_db, session_db}) != 3:
+        raise ValueError("Chinook 目录库、应用库和会话库必须使用不同文件。")
+    governance = SemanticGovernance(
+        SqliteSemanticRepository(catalog_db),
+        SqlitePhysicalRepository(catalog_db),
+        source_id=CHINOOK_SOURCE_ID,
+    )
+    # 语义未发布时直接报错，不回退银行域。
+    catalogs = load_runtime_catalogs(catalog_db, source_id=CHINOOK_SOURCE_ID)
+    executor = PostgresExecutor(dsn)
+    try:
+        executor.execute("SELECT 1 AS ok")
+    except ExecutionError as exc:
+        raise RuntimeError(f"Chinook PostgreSQL 不可用（{exc.code}）。") from exc
+    if real_llm is None:
+        missing = [str(path) for path in cassettes if not path.is_file()]
+        if missing:
+            raise RuntimeError("Chinook 回放 cassette 不存在：" + "、".join(missing))
+    chat = SqliteChatStore(app_db)
+    chat.initialize()
+    audit = SqliteAuditStore(app_db)
+    audit.initialize()
+    llm = real_llm if real_llm is not None else CassetteChain(cassettes)
+    service = QueryService(
+        ClarificationService(
+            store=SQLiteSessionStore(session_db),
+            llm=llm,
+            max_rounds=max_rounds,
+            prompt_profile=CHINOOK_DOMAIN.prompt_profile,
+        ),
+        catalogs.semantic,
+        catalogs.physical,
+        executor,
+        audit,
+        agent=ReActAgent(llm, prompt_profile=CHINOOK_DOMAIN.prompt_profile),
+        dialect=CHINOOK_DOMAIN.dialect,
+        policy=CHINOOK_DOMAIN.policy,
+    )
+    app = create_app(
+        service=service,
+        chat=chat,
+        principals=principals or chinook_principals(),
+        catalog_revision=catalogs.revision,
+        governance=governance,
+    )
+
+    @app.get("/", response_class=HTMLResponse)
+    def page() -> str:
+        return (_STATIC / "index.html").read_text(encoding="utf-8")
+
+    @app.get("/governance", response_class=HTMLResponse)
+    def governance_page() -> str:
+        return (_STATIC / "governance.html").read_text(encoding="utf-8")
+
+    @app.get("/api/demo")
+    def demo_hints() -> dict[str, object]:
+        revision = app.state.active_query[1]
+        return {
+            "mode": "real" if real_llm is not None else "replay",
+            "domain": "chinook",
+            "catalog_revision": revision,
+            "questions": [
+                {
+                    "question": CHINOOK_SALES_QUESTION,
+                    "note": "全量销售额；美国客户经理会看到行策略结果",
+                },
+                {"question": CHINOOK_GROUP_QUESTION, "note": "按客户国家分组"},
+                {"question": CHINOOK_BOUNDARY_QUESTION, "note": "单日结束边界"},
+                {"question": CHINOOK_CLARIFY_QUESTION, "note": "先澄清，再补完整日期区间"},
+            ],
+        }
+
+    return app
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="启动 wenshu 本地聊天服务。")
-    parser.add_argument("--catalog-db", type=Path, default=Path("build/catalog.sqlite"))
-    parser.add_argument("--app-db", type=Path, default=Path("build/app.sqlite"))
-    parser.add_argument("--session-db", type=Path, default=Path("build/session.sqlite"))
-    parser.add_argument("--business-db", type=Path, default=Path("build/business.sqlite"))
+    parser.add_argument("--domain", choices=("bank-mini", "chinook"), default="bank-mini")
+    parser.add_argument("--catalog-db", type=Path, default=None)
+    parser.add_argument("--app-db", type=Path, default=None)
+    parser.add_argument("--session-db", type=Path, default=None)
+    parser.add_argument("--business-db", type=Path, default=None)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--llm-mode", choices=("replay", "real"), default="replay")
     args = parser.parse_args(argv)
 
+    if args.domain == "bank-mini":
+        catalog_db = args.catalog_db or Path("build/catalog.sqlite")
+        app_db = args.app_db or Path("build/app.sqlite")
+        session_db = args.session_db or Path("build/session.sqlite")
+        business_db = args.business_db or Path("build/business.sqlite")
+    else:
+        if args.business_db is not None:
+            parser.error("Chinook 域不使用 --business-db；业务数据只在 PostgreSQL。")
+        catalog_db = args.catalog_db or Path("build/chinook/catalog.sqlite")
+        app_db = args.app_db or Path("build/chinook/app.sqlite")
+        session_db = args.session_db or Path("build/chinook/session.sqlite")
+        business_db = None
+
+    settings = Settings.from_env()
     real_llm = None
     if args.llm_mode == "real":
         try:
-            settings = replace(Settings.from_env(), llm_mode="real")
+            settings = replace(settings, llm_mode="real")
             settings.validate()
             real_llm = build_llm(settings)
         except ValueError:
             parser.error("真实模式配置无效，请检查 WENSHU_LLM_BASE_URL、WENSHU_LLM_MODEL 和其他模型变量。")
 
-    app = build_app(
-        catalog_db=args.catalog_db,
-        app_db=args.app_db,
-        session_db=args.session_db,
-        business_db=args.business_db,
-        real_llm=real_llm,
-    )
-    print(f"聊天页：http://{args.host}:{args.port}/（{args.llm_mode} 模式）")
+    if args.domain == "bank-mini":
+        app = build_app(
+            catalog_db=catalog_db,
+            app_db=app_db,
+            session_db=session_db,
+            business_db=business_db,
+            real_llm=real_llm,
+        )
+    else:
+        dsn = settings.chinook_database_url
+        if not dsn:
+            parser.error("Chinook 需要 WENSHU_CHINOOK_DATABASE_URL（本地只读 DSN）。")
+        try:
+            app = build_chinook_app(
+                catalog_db=catalog_db,
+                app_db=app_db,
+                session_db=session_db,
+                dsn=dsn,
+                real_llm=real_llm,
+            )
+        except (RuntimeError, LoadingError, ExecutionError, OSError, ValueError) as exc:
+            parser.error(str(exc))
+
+    print(f"聊天页：http://{args.host}:{args.port}/（{args.domain}，{args.llm_mode} 模式）")
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
     return 0
 

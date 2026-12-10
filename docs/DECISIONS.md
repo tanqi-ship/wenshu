@@ -1449,6 +1449,21 @@ BL-015/BL-016 和 EX-019 的抽取早就正确：模型输出 `top_n` 且不填 
 
 ---
 
+## ADR-0038：Chinook 域显式启动、独立状态库与独立 principal
+
+- 状态：已接受（2026-12-09）。
+- 背景：第二业务域共享主链路，但不能与银行共享状态、身份或业务库；配置缺失时也不能静默回退银行。
+- 决策：
+  1. `scripts.serve --domain bank-mini|chinook`，默认 `bank-mini`；银行路径、默认值和行为保持不变。
+  2. Chinook 使用 `build/chinook/{catalog,app,session}.sqlite`，业务数据只在外部 PostgreSQL；启动前探测只读连接，缺 DSN、未发布语义、PostgreSQL 不可用或回放 cassette 缺失时直接失败，不回退银行。
+  3. Chinook 使用独立演示 principal：管理员（可治理）、美国客户经理（`customer.country = 'USA'` 行策略）、无可见表；与银行 principal 不混用。
+  4. 复用同一 `create_app`、`QueryService`、治理端点和聊天页；发布/回滚仍只替换 semantic，执行器保持 PostgreSQL。
+  5. 回放只替代模型，不替代业务数据库；浏览器验收与真实 PostgreSQL 验收分开报告。
+- 后果：浏览器流程 9/9、Chinook HTTP 6/6、真实库扫描/时间/执行/域测试共 16/16；历史恢复是页面既有的摘要级恢复，不重新展示数据行。
+- 翻案条件：需要多业务域动态发现、跨域共享会话/chat 或跨域审计时，另开 ADR 重新设计装配与状态边界。
+
+---
+
 ## 待决事项（尚未形成 ADR）
 
 | 议题 | 卡在哪 |
