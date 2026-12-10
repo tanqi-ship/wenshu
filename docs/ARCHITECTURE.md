@@ -145,6 +145,19 @@ principal 是服务端固定的本地演示映射。`scripts.serve` 默认监听
 **留存**：聊天消息与审计只存摘要（状态、行数、耗时、摘要哈希），数据行只在当次响应返回。
 聊天线程与澄清会话分两层：一个线程容纳多次提问，每次提问一个现有澄清会话。详见 ADR-0029～0034。
 
+### 第二业务域装配（Chinook 已实现）
+
+第二业务域不复制主链路，而是把领域差异收进显式 `DomainSpec`：
+
+- `BANK_MINI_DOMAIN`：SQLite、`snapshot_date` 时间语义、银行提示词 profile。
+- `CHINOOK_DOMAIN`：PostgreSQL、`event_timestamp` 半开区间、Chinook 提示词 profile、空机构列策略。
+
+`scripts.serve --domain bank-mini|chinook` 显式选择装配；默认仍是银行，路径与行为不变。Chinook 使用独立的 `build/chinook/{catalog,app,session}.sqlite`，业务数据只来自 `WENSHU_CHINOOK_DATABASE_URL` 指向的只读 PostgreSQL。启动时先加载已发布语义、探测只读连接并检查回放 cassette；缺 DSN、未发布语义、数据库不可用或 cassette 缺失直接失败，不回退银行（ADR-0038）。
+
+Chinook 的 `PrincipalRegistry` 与银行完全分开：管理员可治理；美国客户经理带 `customer.country = 'USA'` 行策略；无可见表用于权限负例。查询仍走同一 `create_app`、`QueryService`、L4 和聊天页；L5 换成 `PostgresExecutor`（READ ONLY、statement/lock timeout、`max_rows+1` 截断和稳定错误码，ADR-0037）。发布/回滚只替换 `QueryService.semantic`，执行器与领域策略保持不变。行策略表可见但无法安全关联时 fail-closed（ADR-0036）。
+
+真实模型盲测与回放分离：回放 cassette 只替代模型，不替代 PostgreSQL；盲测结果见 `docs/EVALUATION.md`，不能当作生产准确率。
+
 ### 语义治理端点（M7b 批次 1 已实现）
 
 `app/api/governance.py` 把 M6 的治理层暴露成 HTTP，不新写治理逻辑：

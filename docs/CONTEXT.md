@@ -3,7 +3,7 @@
 > **用途**：换会话也不丢背景的交接文档。这里只保留**当前状态、下一步和已知坑**；
 > 里程碑历史与落地细节在 `docs/ROADMAP.md`，架构在 `docs/ARCHITECTURE.md`，决策在 `docs/DECISIONS.md`。
 >
-> **最后更新** 2026-12-09，完成 Chinook 阶段 6（`--domain chinook` 启动、独立状态库、演示身份与浏览器闭环；浏览器 9/9、HTTP 6/6）；下一步阶段 7（真实模型盲测、文档与交付）。Chinook 已能在本机启动，但真实模型未评测。
+> **最后更新** 2026-12-10，完成 Chinook 阶段 7（真实模型盲测与文档交付）；真实基线已跑但未全绿：抽取全对率 66.67%、执行 85.71%。下一步是按失败归因做独立迭代，不改本轮盲测集。
 
 ---
 
@@ -54,7 +54,7 @@
 | **M7b** | 语义配置页面、版本发布页面、编译器回归和自由 SQL 对照 | ✅ 配置页已验收，离线与真实模型同题对照均已运行 |
 | **M8** | L2 确定性路由、Tools、ReAct agent 和工具回放 | ✅ L2、工具、ReAct 与轨迹离线回放已验收 |
 | **M9** | MCP Server 和独立运行的完整闭环演示 | ✅ 受控 MCP 和完整离线演示均已验收 |
-| **Chinook** | 第二业务域：阶段 1 领域/提示词解耦、阶段 2 PostgreSQL 物理采集、阶段 3 方言与时间策略、阶段 4 最小语义与黄金集、阶段 5 PostgreSQL 只读执行器、阶段 6 `--domain chinook` 启动与浏览器闭环 | ✅ 1-6 完成；阶段 7 真实模型/交付未完成 |
+| **Chinook** | 第二业务域：阶段 1 领域/提示词解耦、阶段 2 PostgreSQL 物理采集、阶段 3 方言与时间策略、阶段 4 最小语义与黄金集、阶段 5 PostgreSQL 只读执行器、阶段 6 `--domain chinook` 启动与浏览器闭环、阶段 7 真实模型盲测与文档 | ✅ 1-7 完成；真实基线未全绿；Docker/MCP 未接入 |
 
 **现在能做什么**
 
@@ -92,9 +92,11 @@
 
 - 2026-12-09 Chinook 阶段 4（最小语义、黄金 SQL 与业务真值）：`fixtures/chinook/catalog.yaml` 定义销售额、订单数、平均订单金额，客户国家/城市/客户维度，`invoice→customer` 参与销售查询、`customer→employee` 仅证据；`scripts/bootstrap_chinook.py` 经同一治理门禁发布 `chinook-v1`（3 指标/3 维度/2 关系，内容哈希 `d20b3f7a27ccdb88…`），发布失败不切当前版本。`scripts.check_golden --domain chinook` 使用已发布目录、PostgreSQL 方言与 `CHINOOK_DOMAIN.policy`，独立报告写入本地 `eval/chinook/`（不提交）。**黄金 SQL/真值已人工评审并纳入测试：24/24 黄金（14 正例/10 负例）、11/11 评测覆盖；实际数据指纹仍为 `3c9bdfa6a3bf…`。** 另修复行策略关联表缺口（ADR-0036）。
 
-- 2026-12-09 Chinook 阶段 5（PostgreSQL 只读执行器）：`execution.py` 新增 `ReadOnlyExecutor` 最小接口；`postgres_execution.py` 的 `PostgresExecutor` 在 `READ ONLY` 事务内设置 statement/lock timeout，用 `fetchmany(max_rows+1)` 保持截断语义，连接/游标始终释放；连接失败、超时、只读/权限拒绝和普通失败映射为稳定错误码，DSN 不进 repr 与错误消息（ADR-0037）。`QueryService`/`QueryTools` 改为依赖接口而非 SQLite 具体类。`scripts.check_chinook` 用真实 DSN 执行黄金 SQL 与编译 SQL，比较两者结果及人工真值：**11/11 通过（`chinook-v1`）**；执行器真实库集成 **5/5**、扫描/时间/执行器三项真实库测试 **10/10**。缺 DSN 明确报告“未运行”。真实模型未运行；阶段 6 未开始，Chinook 仍不能启动。
+- 2026-12-09 Chinook 阶段 5（PostgreSQL 只读执行器）：`execution.py` 新增 `ReadOnlyExecutor` 最小接口；`postgres_execution.py` 的 `PostgresExecutor` 在 `READ ONLY` 事务内设置 statement/lock timeout，用 `fetchmany(max_rows+1)` 保持截断语义，连接/游标始终释放；连接失败、超时、只读/权限拒绝和普通失败映射为稳定错误码，DSN 不进 repr 与错误消息（ADR-0037）。`QueryService`/`QueryTools` 改为依赖接口而非 SQLite 具体类。`scripts.check_chinook` 用真实 DSN 执行黄金 SQL 与编译 SQL，比较两者结果及人工真值：**11/11 通过（`chinook-v1`）**；执行器真实库集成 **5/5**、扫描/时间/执行器三项真实库测试 **10/10**。缺 DSN 明确报告“未运行”。
 
-- 2026-12-09 Chinook 阶段 6（`--domain chinook` 启动与浏览器闭环）：`scripts.serve` 增加 `--domain bank-mini|chinook`，默认银行路径与行为不变；Chinook 使用 `build/chinook/{catalog,app,session}.sqlite`，启动前探测只读 PostgreSQL，缺 DSN、未发布语义、数据库不可用或回放 cassette 缺失时直接失败，不回退银行（ADR-0038）。新增独立 principal：Chinook 管理员（可治理）、美国客户经理（`customer.country='USA'` 行策略）、无可见表；复用同一 `create_app`、治理端点和聊天页。新增 5 条手写 Chinook 回放 cassette（全量/分组/单日/澄清/补答）。**真实 PostgreSQL HTTP 6/6、浏览器 9/9 通过**：管理员 2328.60、美国客户经理 523.06（SQL 含策略 JOIN）、无权限拒答、24 行分组、单日 1.99、澄清补答 2328.60、刷新后摘要历史、治理页 `chinook-v1`。浏览器截图只在本地 `build/`（不提交）。真实模型未评测；阶段 7 未开始。
+- 2026-12-09 Chinook 阶段 6（`--domain chinook` 启动与浏览器闭环）：`scripts.serve` 增加 `--domain bank-mini|chinook`，默认银行路径与行为不变；Chinook 使用 `build/chinook/{catalog,app,session}.sqlite`，启动前探测只读 PostgreSQL，缺 DSN、未发布语义、数据库不可用或回放 cassette 缺失时直接失败，不回退银行（ADR-0038）。新增独立 principal：Chinook 管理员（可治理）、美国客户经理（`customer.country='USA'` 行策略）、无可见表；复用同一 `create_app`、治理端点和聊天页。新增 5 条手写 Chinook 回放 cassette（全量/分组/单日/澄清/补答）。**真实 PostgreSQL HTTP 6/6、浏览器 9/9 通过**：管理员 2328.60、美国客户经理 523.06（SQL 含策略 JOIN）、无权限拒答、24 行分组、单日 1.99、澄清补答 2328.60、刷新后摘要历史、治理页 `chinook-v1`。浏览器截图只在本地 `build/`（不提交）。
+
+- 2026-12-10 Chinook 阶段 7（真实模型盲测与文档交付）：`scripts.evaluate_real` 增加 `--domain chinook`，复用抽取/执行 judge 与报告；judge 支持 `Decimal`、数字字符串、单行单列 NULL，并把方言/时间策略传入编译与 L4。新增 `eval/chinook/blind/cases.yaml`：15 条抽取 + 14 条执行，覆盖时间边界、码值、行策略、无权限、未知指标/维度、Top N、`month_end` 和缺时间澄清；执行真值由独立 PostgreSQL 聚合查询算出。**真实基线 run `20261210T024032Z-87f1000`（`deepseek-flash`，3 次重复，87 次调用，70,124 tokens）：抽取全对率 66.67%、多数通过率 73.33%、尝试准确率 71.11%；执行 85.71%。** 失败集中在“2022年上半年”未归一、“2023年12月末”被抽成月份区间、“2025年12月22日这一天”日期正确但整句留在 unresolved、`员工`/`曲目` 概念与 unresolved 同时出现；`CHB-012` 不稳定。执行层大多按契约澄清/拒答，但抽取契约未通过。**未修改盲测预期或提示词来变绿；本轮题集已用于归因，下一轮必须换新盲测集。** `eval/real/` 产物不提交。文档已同步 README、ARCHITECTURE（领域装配）与 EVALUATION（盲测口径与失败）。
 
 **现在还不能做什么**
 
@@ -109,11 +111,11 @@
 
 - M7b 配置页闭环（批次 2）：运行 `uv run python -m scripts.serve`，在聊天页选「总行」后点「语义治理」。可编辑整份 JSON 草稿、定位校验问题、发布、比较版本和回滚。查询服务与对应版本一起切换，重启保留当前版本和草稿。用户已确认浏览器验收通过。贷款余额从 20,210,000 元变为 40,420,000 元，回滚后恢复为 20,210,000 元。
 - 还没有“接入实际业务库并扫描物理目录”的界面：数据库扫描目前是库函数/CLI（`scan_sqlite`、`scripts.scan_chinook.py`），银行演示域物理目录仍由 `scripts/build_physical_catalog.py` 按演示常量装载；语义配置页仍是整份 YAML 文本，不是结构化表单（P1/P2 未做）。
-- Chinook 已能通过 `--domain chinook` 启动（回放/真实模型模式），但默认回放只覆盖 5 条首批演示题；真实模型准确率、自由问法和 Agent 路由尚未评测；Chinook Docker 初始化和 MCP 入口未接入。
+- Chinook 已能通过 `--domain chinook` 启动（回放/真实模型模式），黄金 SQL 24/24、真实库检查 11/11 通过；但真实模型盲测抽取 66.67%、执行 85.71%，失败集中在 L1 时间表达与未支持形状的 unresolved 契约，不能称为生产可用；Chinook Docker 初始化和 MCP 入口未接入。
 
 **下一步**
 
-1. Chinook 阶段 6 已完成：`--domain chinook`、独立状态库、三个演示身份与浏览器 9/9 已验收；下一步阶段 7（真实模型盲测、文档与交付）。盲测集需独立于 Chinook 提示词迭代，真实模型未运行时在报告中明确“未验收”。
+1. Chinook 阶段 7 已完成并交付到当前范围：`--domain chinook`、真实库黄金/真值、浏览器 9/9、真实模型盲测已跑。真实基线未全绿，失败归因见 `docs/EVALUATION.md` 6.2.1；下一轮若要改时间表达、unresolved 契约或提示词，先建立新的盲测集，不复用本轮题集。Docker/MCP 接入是独立范围，未开始。
 2. 报表仍按 ADR-0010 的固定粒度查询。L2 遇到已登记的报表粒度、时间或排名问题时，通过原会话请求重述，用户可按报表粒度提问或显式选择明细口径。
 3. M5.5 四项的 `eval/blind/` 三个契约回归集已就绪，真实模型复测仍是人工步骤；全局 Top N 不需要新题集（抽取层早已产出正确 Intent）。
 4. 在聊天页真实模式验收自由问法及替代指标补答。在初始回放版本以总行复现路由 B 的三次工具调用，确认候选维度改写只触发完整重述、不返回 SQL/数据行，刷新后仍能恢复轨迹。随后按第九节的评测边界验证真实模型的 Agent 路由和工具选择效果。

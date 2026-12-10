@@ -1,4 +1,4 @@
-# wenshu · 语义驱动的银行问数系统
+# wenshu · 语义驱动的业务问数系统（银行 + Chinook）
 
 wenshu 是一个独立运行的学习与工程实践项目。目标是从业务库的表、字段和关系开始，在本地配置指标、维度、码值和报表口径。语义版本通过校验后发布，用户可以在聊天页提问、管理会话、补充澄清信息并查看查询结果和轨迹。
 
@@ -76,7 +76,25 @@ uv run python -m scripts.serve
 
 打开 `http://127.0.0.1:8000`。真实模式用配置的模型处理新问题和补答，结果取决于已发布的语义目录、权限和演示数据。结果下方显示实际路由和可用的工具步骤。要稳定复现路由 B，在初始回放版本 `bank-mini-v1` 下选择「总行」，点击左侧的机构排名题。
 
-真实模型评测见 [EVALUATION.md](docs/EVALUATION.md)。
+### Chinook 第二业务域
+
+Chinook 复用同一套语义治理、编译器、独立校验和只读执行链路，但业务数据只来自本地只读 PostgreSQL，聊天/会话/审计状态与银行库隔离。先在 `.env` 配置 `WENSHU_CHINOOK_DATABASE_URL`。
+
+```powershell
+# 只读扫描实际 schema -> build/chinook/catalog.sqlite
+uv run --env-file .env python -m scripts.scan_chinook
+
+# 按 fixtures/chinook/catalog.yaml 发布 chinook-v1（需先扫描）
+uv run python -m scripts.bootstrap_chinook
+
+# 用已评审黄金 SQL 和人工真值验证真实 PostgreSQL
+uv run --env-file .env python -m scripts.check_chinook
+
+# 启动 Chinook 聊天页（默认回放 5 条演示题；真实模型加 --llm-mode real）
+uv run --env-file .env python -m scripts.serve --domain chinook --port 8010
+```
+
+`--domain bank-mini` 是默认值，银行路径和默认行为不变。Chinook 缺 DSN、未发布语义、PostgreSQL 不可用或回放 cassette 缺失时直接启动失败，不回退银行。真实模型盲测的运行方式与失败边界见 [EVALUATION.md](docs/EVALUATION.md)；当前进度见 [CONTEXT.md](docs/CONTEXT.md)。
 
 ## 文档索引
 
