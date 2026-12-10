@@ -18,6 +18,7 @@ RUN uv sync --locked --no-dev --no-install-project
 COPY app ./app
 COPY scripts ./scripts
 COPY fixtures ./fixtures
+COPY frontend ./frontend
 COPY tests/cassettes ./tests/cassettes
 
 RUN uv sync --locked --no-dev

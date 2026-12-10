@@ -16,6 +16,7 @@ from pathlib import Path
 import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.api import create_app
 from app.config import Settings
@@ -57,7 +58,26 @@ CHINOOK_CLARIFY_QUESTION = "销售额是多少？"
 CHINOOK_CASSETTE = Path("tests/cassettes/chinook/demo.json")
 CHINOOK_CASSETTES = (CHINOOK_CASSETTE,)
 
-_STATIC = Path(__file__).resolve().parent.parent / "app" / "api" / "static"
+#: 页面与静态资源都在根目录 frontend/，与 API 同源托管，不引入构建链。
+_FRONTEND = Path(__file__).resolve().parent.parent / "frontend"
+_ASSETS = _FRONTEND / "assets"
+
+
+def register_pages(app: FastAPI) -> None:
+    """注册页面路由与静态资源挂载；两个域共用，避免两处各写一份。"""
+
+    @app.get("/", response_class=HTMLResponse)
+    def page() -> str:
+        return (_FRONTEND / "index.html").read_text(encoding="utf-8")
+
+    @app.get("/governance", response_class=HTMLResponse)
+    def governance_page() -> str:
+        return (_FRONTEND / "governance.html").read_text(encoding="utf-8")
+
+    # 目录存在才挂载：StaticFiles 在请求时会复核目录，缺失会抛 RuntimeError。
+    # 后续批次往 frontend/assets 放脚本与样式后，这里自动生效。
+    if _ASSETS.is_dir():
+        app.mount("/assets", StaticFiles(directory=_ASSETS), name="assets")
 
 
 class CassetteChain:
@@ -144,13 +164,7 @@ def build_app(
         governance=governance,
     )
 
-    @app.get("/", response_class=HTMLResponse)
-    def page() -> str:
-        return (_STATIC / "index.html").read_text(encoding="utf-8")
-
-    @app.get("/governance", response_class=HTMLResponse)
-    def governance_page() -> str:
-        return (_STATIC / "governance.html").read_text(encoding="utf-8")
+    register_pages(app)
 
     @app.get("/api/demo")
     def demo_hints() -> dict[str, object]:
@@ -230,13 +244,7 @@ def build_chinook_app(
         governance=governance,
     )
 
-    @app.get("/", response_class=HTMLResponse)
-    def page() -> str:
-        return (_STATIC / "index.html").read_text(encoding="utf-8")
-
-    @app.get("/governance", response_class=HTMLResponse)
-    def governance_page() -> str:
-        return (_STATIC / "governance.html").read_text(encoding="utf-8")
+    register_pages(app)
 
     @app.get("/api/demo")
     def demo_hints() -> dict[str, object]:

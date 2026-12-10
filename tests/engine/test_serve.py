@@ -134,6 +134,15 @@ def test_governance_page_uses_protected_api(env) -> None:
     assert env.client.get("/api/catalog", headers=HEAD).status_code == 200
 
 
+def test_pages_come_from_frontend_directory(env) -> None:
+    """页面只在根目录 frontend/；旧目录不再提供页面，静态资源未命中时 404。"""
+    root = Path(__file__).resolve().parents[2]
+    assert (root / "frontend" / "index.html").is_file()
+    assert (root / "frontend" / "governance.html").is_file()
+    assert not (root / "app" / "api" / "static").exists()
+    assert env.client.get("/assets/missing.js").status_code == 404
+
+
 def test_repeated_build_is_idempotent(env) -> None:
     again = build_app(
         catalog_db=env.catalog_db,
