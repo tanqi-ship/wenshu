@@ -47,10 +47,10 @@ def test_chinook_app_requires_a_published_catalog(tmp_path) -> None:
         )
 
 
-def test_chinook_startup_requires_dsn(monkeypatch) -> None:
+def test_chinook_startup_requires_dsn(monkeypatch, tmp_path) -> None:
     monkeypatch.delenv("WENSHU_CHINOOK_DATABASE_URL", raising=False)
     with pytest.raises(SystemExit) as error:
-        main(["--domain", "chinook"])
+        main(["--domain", "chinook", "--control-db", str(tmp_path / "missing-control.sqlite")])
     assert error.value.code == 2
 
 

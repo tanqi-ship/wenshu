@@ -24,10 +24,15 @@ from app.engine.agent import ReActAgent
 from app.engine.audit import SqliteAuditStore
 from app.engine.chat import SqliteChatStore
 from app.engine.clarify.session import ClarificationService, SQLiteSessionStore
-from app.engine.control.repository import SqliteControlRepository
+from app.engine.control import (
+    ControlError,
+    DataSourceConnection,
+    DomainRecord,
+    SqliteControlRepository,
+)
 from app.engine.datasource.connection import DataSourceConnectionService
 from app.engine.datasource.scan import DataSourceScanService
-from app.engine.domain import BANK_MINI_DOMAIN, CHINOOK_DOMAIN
+from app.engine.domain import BANK_MINI_DOMAIN, CHINOOK_DOMAIN, get_domain_spec
 from app.engine.execution import ExecutionError, SQLiteExecutor
 from app.engine.postgres_execution import PostgresExecutor
 from app.engine.principals import PrincipalRegistry, chinook_principals, demo_principals
@@ -294,9 +299,131 @@ def build_chinook_app(
     return app
 
 
+#: `principal_set` → principal 工厂。注册表只存键名，身份与 Scope 仍在代码里。
+PRINCIPAL_SETS = {
+    "demo-bank": lambda: demo_principals(TABLE, head_office_extra_tables=(ORG_TABLE,)),
+    "chinook": chinook_principals,
+}
+
+
+def build_registered_app(
+    *,
+    domain: DomainRecord,
+    connection: DataSourceConnection,
+    cassettes: Sequence[Path],
+    max_rounds: int = 2,
+    real_llm: LLMClient | None = None,
+) -> FastAPI:
+    """按控制注册表装配一个业务域。
+
+    与 ``build_app`` / ``build_chinook_app`` 的关键区别：库路径、source_id、
+    dialect/policy/prompt profile、principal 工厂、执行器都来自注册表记录 +
+    ``domain_code`` 指向的 ``DomainSpec``，不在这里硬编码。启动失败即报错，
+    不回退银行域（缺域、缺 DSN、未发布语义、数据库不可用、cassette 缺失）。
+    """
+    spec = get_domain_spec(domain.domain_code)
+    if spec.source_id != domain.source_id:
+        raise ValueError(
+            f"域 {domain.domain_id} 的 source_id（{domain.source_id}）与 domain_code"
+            f"（{domain.domain_code}）的 DomainSpec.source_id（{spec.source_id}）不一致。"
+        )
+    if domain.principal_set not in PRINCIPAL_SETS:
+        raise ValueError(f"未知 principal_set：{domain.principal_set!r}。")
+    if connection.kind not in {"sqlite", "postgresql"}:
+        raise ValueError(f"数据源 {connection.source_id} 的 kind 只能是 sqlite 或 postgresql。")
+    catalog_db = Path(domain.catalog_db)
+    app_db = Path(domain.app_db)
+    session_db = Path(domain.session_db)
+    if len({catalog_db, app_db, session_db}) != 3:
+        raise ValueError(f"域 {domain.domain_id} 的目录库、应用库和会话库必须使用不同文件。")
+    governance = SemanticGovernance(
+        SqliteSemanticRepository(catalog_db),
+        SqlitePhysicalRepository(catalog_db),
+        source_id=domain.source_id,
+    )
+    control = SqliteControlRepository(Path("build/control.sqlite"))
+    control.initialize()
+    # 银行演示域才自动 seed 业务库；其他域的业务数据由使用者自备。
+    business_db = Path(connection.dsn)
+    if connection.kind == "sqlite" and spec.code == "bank-mini" and not business_db.is_file():
+        seed_business(business_db)
+    # 语义必须已发布：注册表路径不回退银行域，也不自动 bootstrap。
+    catalogs = load_runtime_catalogs(catalog_db, source_id=domain.source_id)
+    if connection.kind == "sqlite":
+        executor = SQLiteExecutor(business_db)
+    else:
+        executor = PostgresExecutor(connection.dsn)
+        try:
+            executor.execute("SELECT 1 AS ok")
+        except ExecutionError as exc:
+            raise RuntimeError(f"数据源 {connection.source_id} 不可用（{exc.code}）。") from exc
+    if real_llm is None:
+        missing = [str(path) for path in cassettes if not Path(path).is_file()]
+        if missing:
+            raise RuntimeError("回放 cassette 不存在：" + "、".join(missing))
+    chat = SqliteChatStore(app_db)
+    chat.initialize()
+    audit = SqliteAuditStore(app_db)
+    audit.initialize()
+    llm = real_llm if real_llm is not None else CassetteChain(cassettes)
+    service = QueryService(
+        ClarificationService(
+            store=SQLiteSessionStore(session_db),
+            llm=llm,
+            max_rounds=max_rounds,
+            prompt_profile=spec.prompt_profile,
+        ),
+        catalogs.semantic,
+        catalogs.physical,
+        executor,
+        audit,
+        agent=ReActAgent(llm, prompt_profile=spec.prompt_profile),
+        dialect=spec.dialect,
+        policy=spec.policy,
+    )
+    app = create_app(
+        service=service,
+        chat=chat,
+        principals=PRINCIPAL_SETS[domain.principal_set](),
+        catalog_revision=catalogs.revision,
+        governance=governance,
+        control=control,
+        datasource_connections=DataSourceConnectionService(),
+        datasource_scans=DataSourceScanService(control),
+    )
+
+    register_pages(app)
+
+    @app.get("/api/demo")
+    def demo_hints() -> dict[str, object]:
+        revision = app.state.active_query[1]
+        return {
+            "mode": "real" if real_llm is not None else "replay",
+            "domain": domain.domain_id,
+            "catalog_revision": revision,
+        }
+
+    return app
+
+
+def _registered_domain(control_db: Path, domain_id: str) -> DomainRecord | None:
+    """控制库存在且登记了这个域时返回记录，否则返回 None（走旧硬编码路径）。"""
+    if not control_db.is_file():
+        return None
+    try:
+        return SqliteControlRepository(control_db).domain(domain_id)
+    except ControlError:
+        return None
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="启动 wenshu 本地聊天服务。")
-    parser.add_argument("--domain", choices=("bank-mini", "chinook"), default="bank-mini")
+    parser.add_argument(
+        "--domain", default="bank-mini", help="bank-mini / chinook 或控制库里的任意 domain_id"
+    )
+    parser.add_argument(
+        "--control-db", type=Path, default=None, help="控制注册表路径（默认 build/control.sqlite）"
+    )
     parser.add_argument("--catalog-db", type=Path, default=None)
     parser.add_argument("--app-db", type=Path, default=None)
     parser.add_argument("--session-db", type=Path, default=None)
@@ -305,19 +432,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--llm-mode", choices=("replay", "real"), default="replay")
     args = parser.parse_args(argv)
-
-    if args.domain == "bank-mini":
-        catalog_db = args.catalog_db or Path("build/catalog.sqlite")
-        app_db = args.app_db or Path("build/app.sqlite")
-        session_db = args.session_db or Path("build/session.sqlite")
-        business_db = args.business_db or Path("build/business.sqlite")
-    else:
-        if args.business_db is not None:
-            parser.error("Chinook 域不使用 --business-db；业务数据只在 PostgreSQL。")
-        catalog_db = args.catalog_db or Path("build/chinook/catalog.sqlite")
-        app_db = args.app_db or Path("build/chinook/app.sqlite")
-        session_db = args.session_db or Path("build/chinook/session.sqlite")
-        business_db = None
 
     settings = Settings.from_env()
     real_llm = None
@@ -329,7 +443,33 @@ def main(argv: Sequence[str] | None = None) -> int:
         except ValueError:
             parser.error("真实模式配置无效，请检查 WENSHU_LLM_BASE_URL、WENSHU_LLM_MODEL 和其他模型变量。")
 
-    if args.domain == "bank-mini":
+    control_db = args.control_db or Path("build/control.sqlite")
+    # 显式给了库路径参数时走旧的硬编码装配，保持向后兼容（现有命令不用改）。
+    explicit_paths = any(
+        value is not None for value in (args.catalog_db, args.app_db, args.session_db, args.business_db)
+    )
+    record = None if explicit_paths else _registered_domain(control_db, args.domain)
+    if record is not None:
+        # 注册表命中：装配路径的库路径、source_id、dialect/policy、principal 都来自注册表。
+        if not record.enabled:
+            parser.error(f"业务域 {args.domain} 已停用。")
+        try:
+            connection = SqliteControlRepository(control_db).connection(record.source_id)
+            app = build_registered_app(
+                domain=record,
+                connection=connection,
+                cassettes=[Path(path) for path in record.cassettes],
+                real_llm=real_llm,
+            )
+        except (RuntimeError, LoadingError, ExecutionError, ControlError, OSError, ValueError) as exc:
+            parser.error(str(exc))
+    elif args.domain not in ("bank-mini", "chinook"):
+        parser.error(f"未知业务域 {args.domain!r}：控制库里没有登记，且不是内置的 bank-mini / chinook。")
+    elif args.domain == "bank-mini":
+        catalog_db = args.catalog_db or Path("build/catalog.sqlite")
+        app_db = args.app_db or Path("build/app.sqlite")
+        session_db = args.session_db or Path("build/session.sqlite")
+        business_db = args.business_db or Path("build/business.sqlite")
         app = build_app(
             catalog_db=catalog_db,
             app_db=app_db,
@@ -338,6 +478,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             real_llm=real_llm,
         )
     else:
+        if args.business_db is not None:
+            parser.error("Chinook 域不使用 --business-db；业务数据只在 PostgreSQL。")
+        catalog_db = args.catalog_db or Path("build/chinook/catalog.sqlite")
+        app_db = args.app_db or Path("build/chinook/app.sqlite")
+        session_db = args.session_db or Path("build/chinook/session.sqlite")
         dsn = settings.chinook_database_url
         if not dsn:
             parser.error("Chinook 需要 WENSHU_CHINOOK_DATABASE_URL（本地只读 DSN）。")

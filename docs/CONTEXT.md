@@ -3,7 +3,7 @@
 > **用途**：换会话也不丢背景的交接文档。这里只保留**当前状态、下一步和已知坑**；
 > 里程碑历史与落地细节在 `docs/ROADMAP.md`，架构在 `docs/ARCHITECTURE.md`，决策在 `docs/DECISIONS.md`。
 >
-> **最后更新** 2026-12-11，完成 Chinook 阶段 7、L1 unresolved 去重、时间契约 v3 与 v4 盲测；v4 抽取 19/20、执行 19/19，v3 抽取 16/20，v2 29 题全对。v1-v3 保留为归因/回归材料；当前仍不能外推为生产准确率。产品化子项目 A 的设计与分批计划已写；**批次 0-4 已实施**（页面根目录同源托管、控制注册表、数据源端点、扫描任务、语义配置页与漂移提示），批次 5-6 未开始。
+> **最后更新** 2026-12-11，完成 Chinook 阶段 7、L1 unresolved 去重、时间契约 v3 与 v4 盲测；v4 抽取 19/20、执行 19/19，v3 抽取 16/20，v2 29 题全对。v1-v3 保留为归因/回归材料；当前仍不能外推为生产准确率。产品化子项目 A 的设计与分批计划已写；**批次 0-5 已实施**（页面根目录同源托管、控制注册表、数据源端点、扫描任务、语义配置页与漂移提示、域装配读注册表），批次 6（文档与全量验收）待做。
 
 ---
 
@@ -112,6 +112,8 @@
 
 - 2026-12-11 产品化子项目 A 批次 4（语义结构化编辑页与漂移提示）：新增 `frontend/semantics.html`（`/semantics`），从 `/api/catalog` 取当前文档，按 `meta`/`metrics`/`dimensions`（levels、码值）/`relations`/`reports` 分区渲染为可增删的表单；提交仍走 `POST /api/drafts` 整份文档，**后端契约零新增**。表单内把码值呈现为落在维度上的 `code_map_entries`，提交前归一回 `to_document` 的形状（顶层 `code_map`、组顺序保持）。校验问题按 `issue.path`（`metric[贷款余额]`、`relation[0]`）定位到对应资产卡片并高亮、自动展开，`FORMULA_*` 直接聚焦公式输入框；保留"整份 JSON"高级模式双向切换。页面展示当前 revision、`content_hash` 前缀，并从 `/api/scans` 取最新任务给出"物理目录有未应用差异/已应用"提示。发现并修复一个**既有 repository bug**：`SqliteSemanticRepository._read` 按 `dimension_code` 字母序重建 `code_map`，而 `catalog_content_hash` 把组顺序当契约——发布组顺序非字母序的目录（如从页面把维度重排后发布）会触发 `CONTENT_MISMATCH` 且当前版本被切到坏 revision。改为按 `rowid`（发布时的插入序）恢复组顺序，`bank-mini-v1/v2` 与重排测试均能正确读回。新增回归：`test_semantic_repository.py` 的组顺序往返、`test_api_governance.py` 的整份文档往返/未知键；`test_serve.py` 补 `/semantics` 页面断言。浏览器人工验收通过：改公式→校验→发布 `bank-mini-v3`（贷款余额 20,210,000→40,420,000→80,840,000 逐版翻倍）→聊天页按新口径出数→回滚 v2 恢复 40,420,000；错误公式定位到 `metric[loan_balance]` 公式框；JSON 模式往返无损。当日门禁：全量 pytest 2212 passed、18 skipped，Ruff 与格式通过，黄金 31/31，离线评测 72/72。
 
+- 2026-12-11 产品化子项目 A 批次 5（域装配读注册表）：`scripts/serve.py` 新增 `--control-db`（默认 `build/control.sqlite`）与 `--domain` 接受任意 `domain_id`。控制库存在且登记了该域时，`build_registered_app` 按注册表记录装配：库路径、`source_id`、`domain_code` 指向的 `DomainSpec`（dialect / policy / prompt profile）、`principal_set` 指向的 principal 工厂（`PRINCIPAL_SETS`：`demo-bank` / `chinook`）、cassette 列表都来自记录，执行器按数据源 kind 选 `SQLiteExecutor` / `PostgresExecutor`；`source_id` 与 `DomainSpec` 不一致、未知 `principal_set`、kind 非法、目录/应用/会话库同文件都在装配前拒绝。**显式给了任何 `--*-db` 路径参数时走旧的硬编码装配**（现有命令 `--domain bank-mini --catalog-db ...` 行为不变，向后兼容优先于注册表）。注册表路径失败即启动失败、不回退银行、不自动 bootstrap：缺域（未登记且非内置）、停用、未发布语义、数据库不可用、cassette 缺失都 `parser.error`。银行演示域 `seed_business` 仅对 `domain_code = bank-mini` 生效。新增 `tests/engine/test_serve_registry.py`（12 项）：命中/未命中两路径、四条启动失败、principal 集合选择、显式路径绕过注册表、只读查找不建空库。`test_chinook_domain.py` 的缺 DSN 测试改为指向不存在的控制库以隔离本机 `build/control.sqlite`。真实库验收：经注册表起 `--domain chinook` 后管理员 2328.60、美国客户经理 523.06、无权限拒答，与旧路径一致；`-m db` 13 项、`check_chinook` 12/12。当日门禁：全量 pytest 2224 passed、18 skipped，Ruff 与格式通过，银行黄金 31/31、Chinook 黄金 26/26、离线评测 72/72。
+
 **现在还不能做什么**
 
 - 真实用户问法的准确率和 Agent 路由效果待验证。
@@ -129,11 +131,11 @@
 
 **下一步**
 
-主线已切到产品化：子项目 A（数据源接入与语义配置闭环）的设计与分批计划已写（`docs/superpowers/specs/2026-12-10-datasource-onboarding-design.md`、`docs/superpowers/plans/2026-12-10-datasource-onboarding-plan.md`），**批次 0-4 已实施，批次 5-6 待做**；B（控制平面存储统一）、C（会话与上下文记忆）、D（回答层 AnswerComposer，需新 ADR）排队中。
+主线已切到产品化：子项目 A（数据源接入与语义配置闭环）的设计与分批计划已写（`docs/superpowers/specs/2026-12-10-datasource-onboarding-design.md`、`docs/superpowers/plans/2026-12-10-datasource-onboarding-plan.md`），**批次 0-5 已实施，批次 6（文档与全量验收）待做**；B（控制平面存储统一）、C（会话与上下文记忆）、D（回答层 AnswerComposer，需新 ADR）排队中。
 
 1. Chinook 阶段 7、L1 去重、时间契约 v3 与 v4 盲测已完成：v4 抽取 19/20、执行 19/19；唯一失败是未知维度仍被模型放进 unresolved。若要增加该保护，先建立 v5 盲测集，不在 v4 上调参。Docker/MCP 接入是独立范围，未开始。
-2. 产品化子项目 A 批次 3 已完成：扫描任务、十类结构差异与人工确认后的原子应用；扫描不覆盖物理目录，重复应用被拒，失败只回稳定错误码且不含 DSN。真实库集成 2/2、`check_chinook` 12/12。批次 4 已完成：`/semantics` 分区表单页、校验问题按 path 定位到字段、物理目录漂移提示，浏览器全流程验收通过；顺带修复 `code_map` 组顺序读回 bug。全量 pytest 2212 passed、18 skipped，银行黄金 31/31、Chinook 黄金 26/26、离线评测 72/72。
-3. 批次 5 开始实现域装配读注册表（`--domain <domain_id>` 查控制库装配，银行默认路径零变化）；批次 6 收尾。
+2. 产品化子项目 A 批次 3 已完成：扫描任务、十类结构差异与人工确认后的原子应用；扫描不覆盖物理目录，重复应用被拒，失败只回稳定错误码且不含 DSN。真实库集成 2/2、`check_chinook` 12/12。批次 4 已完成：`/semantics` 分区表单页、校验问题按 path 定位到字段、物理目录漂移提示，浏览器全流程验收通过；顺带修复 `code_map` 组顺序读回 bug。批次 5 已完成：`--domain <domain_id>` 查控制库装配（显式路径参数仍走旧硬编码），注册表路径失败不回退银行，经注册表起 chinook 结果与旧路径一致。全量 pytest 2224 passed、18 skipped，银行黄金 31/31、Chinook 黄金 26/26、离线评测 72/72、真实 Chinook 12/12。
+3. 批次 6 收尾：新增 ADR-0042（控制注册表与数据源接入）与 ADR-0043（前端目录分离与同源托管），补 `ARCHITECTURE.md` 控制平面一节、`README.md` 控制库初始化与页面入口，并做浏览器全量走查。
 4. 报表仍按 ADR-0010 的固定粒度查询。L2 遇到已登记的报表粒度、时间或排名问题时，通过原会话请求重述，用户可按报表粒度提问或显式选择明细口径。
 5. M5.5 四项的 `eval/blind/` 三个契约回归集已就绪，真实模型复测仍是人工步骤；全局 Top N 不需要新题集（抽取层早已产出正确 Intent）。
 6. 在聊天页真实模式验收自由问法及替代指标补答。在初始回放版本以总行复现路由 B 的三次工具调用，确认候选维度改写只触发完整重述、不返回 SQL/数据行，刷新后仍能恢复轨迹。随后按第九节的评测边界验证真实模型的 Agent 路由和工具选择效果。
