@@ -3,7 +3,7 @@
 > **用途**：换会话也不丢背景的交接文档。这里只保留**当前状态、下一步和已知坑**；
 > 里程碑历史与落地细节在 `docs/ROADMAP.md`，架构在 `docs/ARCHITECTURE.md`，决策在 `docs/DECISIONS.md`。
 >
-> **最后更新** 2026-12-11，完成 Chinook 阶段 7、L1 unresolved 去重、时间契约 v3 与 v4 盲测；v4 抽取 19/20、执行 19/19，v3 抽取 16/20，v2 29 题全对。v1-v3 保留为归因/回归材料；当前仍不能外推为生产准确率。产品化子项目 A 的设计与分批计划已写；**批次 0-5 已实施**（页面根目录同源托管、控制注册表、数据源端点、扫描任务、语义配置页与漂移提示、域装配读注册表），批次 6（文档与全量验收）待做。
+> **最后更新** 2026-12-11，完成 Chinook 阶段 7、L1 unresolved 去重、时间契约 v3 与 v4 盲测；v4 抽取 19/20、执行 19/19，v3 抽取 16/20，v2 29 题全对。v1-v3 保留为归因/回归材料；当前仍不能外推为生产准确率。**产品化子项目 A 批次 0-6 全部完成**（页面同源托管、控制注册表、数据源端点、扫描任务、语义配置页、域装配读注册表、ADR-0042/0043 与文档）。
 
 ---
 
@@ -114,6 +114,9 @@
 
 - 2026-12-11 产品化子项目 A 批次 5（域装配读注册表）：`scripts/serve.py` 新增 `--control-db`（默认 `build/control.sqlite`）与 `--domain` 接受任意 `domain_id`。控制库存在且登记了该域时，`build_registered_app` 按注册表记录装配：库路径、`source_id`、`domain_code` 指向的 `DomainSpec`（dialect / policy / prompt profile）、`principal_set` 指向的 principal 工厂（`PRINCIPAL_SETS`：`demo-bank` / `chinook`）、cassette 列表都来自记录，执行器按数据源 kind 选 `SQLiteExecutor` / `PostgresExecutor`；`source_id` 与 `DomainSpec` 不一致、未知 `principal_set`、kind 非法、目录/应用/会话库同文件都在装配前拒绝。**显式给了任何 `--*-db` 路径参数时走旧的硬编码装配**（现有命令 `--domain bank-mini --catalog-db ...` 行为不变，向后兼容优先于注册表）。注册表路径失败即启动失败、不回退银行、不自动 bootstrap：缺域（未登记且非内置）、停用、未发布语义、数据库不可用、cassette 缺失都 `parser.error`。银行演示域 `seed_business` 仅对 `domain_code = bank-mini` 生效。新增 `tests/engine/test_serve_registry.py`（12 项）：命中/未命中两路径、四条启动失败、principal 集合选择、显式路径绕过注册表、只读查找不建空库。`test_chinook_domain.py` 的缺 DSN 测试改为指向不存在的控制库以隔离本机 `build/control.sqlite`。真实库验收：经注册表起 `--domain chinook` 后管理员 2328.60、美国客户经理 523.06、无权限拒答，与旧路径一致；`-m db` 13 项、`check_chinook` 12/12。当日门禁：全量 pytest 2224 passed、18 skipped，Ruff 与格式通过，银行黄金 31/31、Chinook 黄金 26/26、离线评测 72/72。
 
+- 2026-12-11 产品化子项目 A 批次 6（文档、全量门禁与浏览器验收，子项目 A 收口）：新增 ADR-0042（控制注册表与数据源接入，含 DSN 本地明文边界与翻案条件）与 ADR-0043（前端目录分离与同源托管）；`ARCHITECTURE.md` 补"控制平面与数据源接入"一节（控制注册表四表、域装配、数据源接入闭环、前端约定）；`README.md` 补控制库初始化 CLI 与五个页面入口。浏览器全量走查（聊天/语义/治理/数据源/扫描五页）发现并修复一个**页面级缺陷**：`/datasources` 的内联脚本里混入了一个字面量 `
+`（反斜杠+n），导致整页 `SyntaxError` 静默失败——而 HTTP 回归只断言页面能返回 HTML，全绿掩盖了它；`/scans` 也有一处依赖 id 全局变量的脆弱写法，一并改为 `$('principal')`。新增 `test_frontend_inline_scripts_are_syntactically_valid`：用 `node --check` 对所有页面内联 `<script>` 做语法门禁（无 node 时 skip），防复发。走查中五页均正常：聊天页出数 20,210,000、语义页分区表单、治理页整份文档、数据源页 6 条渲染、扫描页触发一次扫描看到差异。当日门禁：全量 pytest 2225 passed、18 skipped，Ruff 与格式通过，银行黄金 31/31、Chinook 黄金 26/26、离线评测 72/72。
+
 **现在还不能做什么**
 
 - 真实用户问法的准确率和 Agent 路由效果待验证。
@@ -131,11 +134,12 @@
 
 **下一步**
 
-主线已切到产品化：子项目 A（数据源接入与语义配置闭环）的设计与分批计划已写（`docs/superpowers/specs/2026-12-10-datasource-onboarding-design.md`、`docs/superpowers/plans/2026-12-10-datasource-onboarding-plan.md`），**批次 0-5 已实施，批次 6（文档与全量验收）待做**；B（控制平面存储统一）、C（会话与上下文记忆）、D（回答层 AnswerComposer，需新 ADR）排队中。
+主线：**产品化子项目 A（数据源接入与语义配置闭环）批次 0-6 全部完成**（设计见 `docs/superpowers/specs/2026-12-10-datasource-onboarding-design.md`、分批计划见 `docs/superpowers/plans/2026-12-10-datasource-onboarding-plan.md`）。后续子项目 B（控制平面存储统一）、C（会话与上下文记忆）、D（回答层 AnswerComposer，需新 ADR）排队中。
 
 1. Chinook 阶段 7、L1 去重、时间契约 v3 与 v4 盲测已完成：v4 抽取 19/20、执行 19/19；唯一失败是未知维度仍被模型放进 unresolved。若要增加该保护，先建立 v5 盲测集，不在 v4 上调参。Docker/MCP 接入是独立范围，未开始。
-2. 产品化子项目 A 批次 3 已完成：扫描任务、十类结构差异与人工确认后的原子应用；扫描不覆盖物理目录，重复应用被拒，失败只回稳定错误码且不含 DSN。真实库集成 2/2、`check_chinook` 12/12。批次 4 已完成：`/semantics` 分区表单页、校验问题按 path 定位到字段、物理目录漂移提示，浏览器全流程验收通过；顺带修复 `code_map` 组顺序读回 bug。批次 5 已完成：`--domain <domain_id>` 查控制库装配（显式路径参数仍走旧硬编码），注册表路径失败不回退银行，经注册表起 chinook 结果与旧路径一致。全量 pytest 2224 passed、18 skipped，银行黄金 31/31、Chinook 黄金 26/26、离线评测 72/72、真实 Chinook 12/12。
-3. 批次 6 收尾：新增 ADR-0042（控制注册表与数据源接入）与 ADR-0043（前端目录分离与同源托管），补 `ARCHITECTURE.md` 控制平面一节、`README.md` 控制库初始化与页面入口，并做浏览器全量走查。
+2. 产品化子项目 A 批次 0-6 全部完成：页面同源托管、控制注册表与 CLI、数据源端点与页面、扫描/差异/应用、`/semantics` 结构化编辑页、`--domain` 读注册表装配，以及 ADR-0042/0043 和架构/README 文档。批次 6 走查中发现并修复 `/datasources` 内联脚本的字面量 `
+` 缺陷（整页 SyntaxError），新增 `node --check` 内联脚本语法门禁防复发。当日门禁：全量 pytest 2225 passed、18 skipped，银行黄金 31/31、Chinook 黄金 26/26、离线评测 72/72、真实 Chinook 12/12。
+3. 子项目 A 收口后，下一步在子项目 B（控制平面存储统一）、C（会话与上下文记忆）、D（回答层 AnswerComposer，需新 ADR）之间排序；同时可补 Docker/MCP 对 Chinook 的接入（独立范围）。
 4. 报表仍按 ADR-0010 的固定粒度查询。L2 遇到已登记的报表粒度、时间或排名问题时，通过原会话请求重述，用户可按报表粒度提问或显式选择明细口径。
 5. M5.5 四项的 `eval/blind/` 三个契约回归集已就绪，真实模型复测仍是人工步骤；全局 Top N 不需要新题集（抽取层早已产出正确 Intent）。
 6. 在聊天页真实模式验收自由问法及替代指标补答。在初始回放版本以总行复现路由 B 的三次工具调用，确认候选维度改写只触发完整重述、不返回 SQL/数据行，刷新后仍能恢复轨迹。随后按第九节的评测边界验证真实模型的 Agent 路由和工具选择效果。

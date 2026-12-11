@@ -41,7 +41,8 @@
   </div>
 </main>
 <script>
-const $ = (id) => document.getElementById(id);\nprincipal.value = new URLSearchParams(location.search).get('principal') || 'head-office';
+const $ = (id) => document.getElementById(id);
+$('principal').value = new URLSearchParams(location.search).get('principal') || 'head-office';
 const status = (message, bad = false) => { $('status').textContent = message; $('status').className = bad ? 'bad' : ''; };
 const headers = () => ({'Content-Type':'application/json','X-Principal':$('principal').value.trim()});
 async function read(response) { const body = await response.json(); if (!response.ok) throw new Error(body.error?.message || '请求失败'); return body; }

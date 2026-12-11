@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -143,6 +144,38 @@ def test_pages_come_from_frontend_directory(env) -> None:
     assert not (root / "app" / "api" / "static").exists()
     assert env.client.get("/assets/missing.js").status_code == 404
     assert "语义配置" in env.client.get("/semantics").text
+
+
+def test_frontend_inline_scripts_are_syntactically_valid() -> None:
+    """每个页面的内联 <script> 必须能被 JS 解析器接受。
+
+    页面没有自动化浏览器测试；一个字符串里混进的 `\\n` 字面量曾让
+    `/datasources` 整页静默失败而 HTTP 回归全绿（批次 6 全量走查发现）。
+    这里用 node --check 做最低限度的语法门禁；没有 node 时跳过。
+    """
+    import shutil
+    import subprocess
+    import tempfile
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("没有 node，跳过内联脚本语法检查")
+    root = Path(__file__).resolve().parents[2]
+    scripts = {
+        page.name: match.group(1)
+        for page in (root / "frontend").glob("*.html")
+        if (match := re.search(r"<script>(.*?)</script>", page.read_text(encoding="utf-8"), re.S))
+    }
+    assert scripts, "frontend 下没有找到内联脚本"
+    for name, code in scripts.items():
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as handle:
+            handle.write(code)
+            path = handle.name
+        try:
+            result = subprocess.run([node, "--check", path], capture_output=True, text=True)
+        finally:
+            Path(path).unlink(missing_ok=True)
+        assert result.returncode == 0, f"{name} 内联脚本语法错误：{result.stderr}"
 
 
 def test_repeated_build_is_idempotent(env) -> None:

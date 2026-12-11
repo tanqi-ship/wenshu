@@ -186,6 +186,24 @@ FastAPI 先校验请求体再进路由，只在路由里查权限会让未授权
 物理目录不随 revision 换（ADR-0027）。旧会话续轮时由澄清层自己给出 `restart_required`，
 治理端点不改会话。详见 ADR-0033。
 
+### 控制平面与数据源接入（产品化批次 0-5，ADR-0042/0043）
+
+控制注册表回答"有哪些域、每个域连哪个库、扫描过没有"，是装配参数的登记处，**不存语义与权限**：
+
+| 表 | 内容 |
+|---|---|
+| `domain` | 域装配记录：`domain_code`（指向 `DomainSpec`）、`principal_set`（指向 principal 工厂）、catalog/app/session 路径、`source_id`、cassette 列表、启用位 |
+| `datasource_connection` | 数据源连接：kind（`sqlite`/`postgresql`）、DSN、允许 schema/table |
+| `scan_job` / `scan_diff` | 扫描任务（结构快照 + 稳定指纹）与十类结构差异 |
+
+本地文件 `build/control.sqlite`（不提交）。CLI `uv run python -m scripts.control init --with-defaults|list|show`。DSN 明文存本地控制库，不出现于 `repr`、`public_view()`、响应和错误消息；只支持 sqlite/postgresql。
+
+**域装配**：`scripts.serve --domain <domain_id>` 先查控制库。命中则 `build_registered_app` 按记录装配——库路径、`source_id`、`DomainSpec`（方言/策略/prompt profile）、principal 工厂、执行器（按 kind 选 `SQLiteExecutor`/`PostgresExecutor`）都来自注册表；`source_id` 与 `DomainSpec` 不一致、未知 `principal_set`、kind 非法、三库同文件都在装配前拒绝。**显式给了任何 `--*-db` 路径参数时仍走旧硬编码装配**，现有命令不变。注册表路径失败即启动失败、不回退银行、不自动 bootstrap（缺域/停用/未发布语义/库不可用/cassette 缺失）。银行演示域业务库自动 seed 仅对 `domain_code = bank-mini` 生效（ADR-0042）。
+
+**数据源接入闭环**：数据源列表/注册/删除/连接测试（`/api/datasources`，`/datasources` 页）→ 只读扫描出结构快照与差异（`/api/scans`，`/scans` 页，十类表/列/键/关系证据差异，扫描不写物理目录）→ 人工确认后 `apply` 在同一事务写入物理目录，重复应用被拒。扫描失败只回稳定错误码、不含 DSN。
+
+**前端**：页面与静态资源在根目录 `frontend/`，FastAPI 同源托管，无构建链；页面只调用既有 HTTP 契约，语义配置页（`/semantics`）提交整份文档复用 `POST /api/drafts`（ADR-0043）。
+
 ---
 
 ## 一、六层，以及每层的"确定性与否"

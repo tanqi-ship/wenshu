@@ -96,6 +96,29 @@ uv run --env-file .env python -m scripts.serve --domain chinook --port 8010
 
 `--domain bank-mini` 是默认值，银行路径和默认行为不变。Chinook 缺 DSN、未发布语义、PostgreSQL 不可用或回放 cassette 缺失时直接启动失败，不回退银行。真实模型盲测的运行方式与失败边界见 [EVALUATION.md](docs/EVALUATION.md)；当前进度见 [CONTEXT.md](docs/CONTEXT.md)。
 
+### 控制平面与页面入口（产品化子项目 A）
+
+控制注册表（本地 `build/control.sqlite`，不提交）登记域装配参数、数据源连接和扫描任务。不建控制库时一切行为与之前一致。
+
+```powershell
+# 建控制库并登记 bank-mini / chinook 两个域与数据源（chinook 需 .env 里有只读 DSN）
+uv run --env-file .env python -m scripts.control init --with-defaults
+uv run python -m scripts.control list          # 列出域与数据源（不含 DSN）
+uv run python -m scripts.control show chinook  # 查看一个域的装配与最近扫描
+```
+
+各页与聊天页同源，均在 `http://127.0.0.1:8000`：
+
+| 页面 | 作用 |
+|---|---|
+| `/` | 聊天问数（默认总行身份） |
+| `/semantics` | 语义配置：分区表单编辑草稿、校验定位到字段、发布/回滚、物理目录漂移提示 |
+| `/governance` | 整份 JSON 草稿编辑（高级） |
+| `/datasources` | 数据源注册、删除、连接测试 |
+| `/scans` | 触发只读扫描、查看结构差异、人工确认后应用到物理目录 |
+
+`--domain <domain_id>` 先查控制库：命中则按记录装配（库路径、方言/策略、principal、cassette 都来自注册表）；显式给了 `--catalog-db` 等路径参数时仍走旧的硬编码装配。控制库里的域启动失败（未发布语义、缺 DSN、库不可用、cassette 缺失）直接失败，不回退银行。
+
 ## 文档索引
 
 | 文档 | 内容 |
