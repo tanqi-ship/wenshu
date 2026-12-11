@@ -1,0 +1,70 @@
+﻿<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wenshu · 数据源</title>
+<style>
+  :root { --ink:#142f35; --muted:#52686c; --paper:#f4f5ef; --panel:#fffef9; --line:#cbd6d1; --accent:#176452; --bad:#a03024; }
+  * { box-sizing:border-box; } [hidden] { display:none !important; }
+  body { margin:0; color:var(--ink); background:var(--paper); font:15px/1.55 "Microsoft YaHei",sans-serif; }
+  header { background:var(--ink); color:#fff; } .shell { max-width:1120px; margin:auto; padding:0 clamp(16px,4vw,52px); }
+  .mast { min-height:58px; display:flex; justify-content:space-between; align-items:center; } a { color:#d9f1e4; }
+  main { padding:30px 0; } h1,h2,p { margin:0; } h1 { font-size:32px; } h2 { font-size:17px; margin-bottom:12px; }
+  .muted { color:var(--muted); font-size:13px; } .notice { margin:12px 0 18px; padding:11px 13px; background:#e4eee7; }
+  .columns { display:grid; grid-template-columns:minmax(0,1fr) minmax(300px,360px); gap:18px; } .panel { padding:18px; background:var(--panel); border:1px solid var(--line); }
+  label { display:block; margin:10px 0 4px; font-size:13px; font-weight:600; } input,select,button { font:inherit; padding:7px 10px; border:1px solid var(--line); border-radius:4px; background:var(--panel); color:inherit; } input,select { width:100%; }
+  button { cursor:pointer; } button.primary { color:#fff; background:var(--accent); border-color:var(--accent); } button.danger { color:var(--bad); } .actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:14px; }
+  #status { min-height:24px; margin:14px 0; color:var(--accent); } #status.bad { color:var(--bad); }
+  #items { display:grid; gap:10px; } .item { padding:12px; border:1px solid var(--line); background:#f5f8f5; } .item strong { display:block; } .meta { color:var(--muted); font-size:13px; margin-top:4px; }
+  pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; }
+  @media (max-width:800px) { .columns { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<header><div class="shell mast"><strong>wenshu</strong><a href="/">← 返回问数</a></div></header>
+<main class="shell">
+  <h1>数据源接入</h1>
+  <p class="notice">身份与行策略仍使用代码中的演示映射，属于非生产身份边界。DSN 只用于注册表内部连接测试，不会在页面列表、错误或审计中回显。</p>
+  <p id="status" role="status" aria-live="polite"></p>
+  <div class="columns">
+    <section class="panel"><h2>已注册数据源</h2><div id="items"></div></section>
+    <section class="panel"><h2>注册或更新</h2>
+      <label for="principal">演示调用方</label><input id="principal" value="head-office" autocomplete="off">
+      <label for="source">数据源标识</label><input id="source" placeholder="chinook-postgresql">
+      <label for="domain">业务域标识</label><input id="domain" placeholder="chinook">
+      <label for="kind">类型</label><select id="kind"><option value="sqlite">sqlite</option><option value="postgresql">postgresql</option></select>
+      <label for="dsn">DSN / SQLite 文件路径</label><input id="dsn" type="password" autocomplete="off">
+      <label for="schema">默认 schema（可选）</label><input id="schema" placeholder="public">
+      <div class="actions"><button class="primary" id="save">保存数据源</button><button id="clear">清空 DSN</button></div>
+    </section>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const status = (message, bad = false) => { $('status').textContent = message; $('status').className = bad ? 'bad' : ''; };
+const headers = () => ({'Content-Type':'application/json','X-Principal':$('principal').value.trim()});
+async function read(response) { const body = await response.json(); if (!response.ok) throw new Error(body.error?.message || '请求失败'); return body; }
+async function load() {
+  try { const body = await read(await fetch('/api/datasources', {headers:headers()})); $('items').replaceChildren(...body.datasources.map(render)); status(`已加载 ${body.datasources.length} 个数据源。`); }
+  catch (error) { status(error.message, true); }
+}
+function render(item) {
+  const node = document.createElement('article'); node.className = 'item';
+  const title = document.createElement('strong'); title.textContent = `${item.source_id} · ${item.kind}`;
+  const meta = document.createElement('div'); meta.className = 'meta'; meta.textContent = `${item.domain_id} · DSN 已保存：${item.dsn_present ? '是' : '否'}${item.default_schema ? ` · schema=${item.default_schema}` : ''}`;
+  const actions = document.createElement('div'); actions.className = 'actions';
+  const test = document.createElement('button'); test.textContent = '测试连接'; test.onclick = () => probe(item.source_id);
+  const remove = document.createElement('button'); remove.className = 'danger'; remove.textContent = '删除'; remove.onclick = () => removeSource(item.source_id);
+  actions.append(test, remove); node.append(title, meta, actions); return node;
+}
+async function probe(source) { try { const body = await read(await fetch(`/api/datasources/${encodeURIComponent(source)}/test`, {method:'POST',headers:headers()})); status(`${source}：${JSON.stringify(body.probe)}`); } catch (error) { status(error.message, true); } }
+async function removeSource(source) { if (!confirm(`删除数据源 ${source}？`)) return; try { await read(await fetch(`/api/datasources/${encodeURIComponent(source)}`, {method:'DELETE',headers:headers()})); status(`已删除 ${source}。`); await load(); } catch (error) { status(error.message, true); } }
+$('save').onclick = async () => {
+  const payload = {source_id:$('source').value, domain_id:$('domain').value, kind:$('kind').value, dsn:$('dsn').value, default_schema:$('schema').value, allowed_schemas:[], allowed_tables:[]};
+  try { await read(await fetch('/api/datasources', {method:'POST',headers:headers(),body:JSON.stringify(payload)})); $('dsn').value=''; status('数据源已保存；DSN 输入框已清空。'); await load(); } catch (error) { status(error.message, true); }
+};
+$('clear').onclick = () => { $('dsn').value=''; }; load();
+</script>
+</body>
+</html>

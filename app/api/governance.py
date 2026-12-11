@@ -29,7 +29,14 @@ from app.engine.semantic.repository import catalog_content_hash
 PrincipalHeader = Annotated[str, Header()]
 
 #: 需要治理权限的路径前缀。
-_GOVERNED = ("/api/catalog", "/api/revisions", "/api/diff", "/api/drafts", "/api/rollback")
+_GOVERNED = (
+    "/api/catalog",
+    "/api/revisions",
+    "/api/diff",
+    "/api/drafts",
+    "/api/rollback",
+    "/api/datasources",
+)
 
 
 class DraftRequest(BaseModel):

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from app.engine.chat import ChatError
 from app.engine.clarify.session.errors import SessionError
 from app.engine.compiler.errors import CompileError
+from app.engine.control.errors import ControlError
 from app.engine.execution import ExecutionError
 from app.engine.principals import PrincipalError
 from app.engine.query import QueryValidationError
@@ -80,6 +81,10 @@ _STATUS: dict[str, int] = {
     "DOCUMENT_VERSION_UNSUPPORTED": 400,
     "DIFF_INVALID": 400,
     "DIFF_DUPLICATE_KEY": 400,
+    # 数据源接入
+    "SOURCE_REFERENCED": 409,
+    "DATASOURCE_KIND_UNSUPPORTED": 400,
+    "DATASOURCE_CONNECTION_FAILED": 503,
 }
 
 #: 4xx 输入类错误的文案可以直接用异常消息（都是参数校验，不含 SQL 与权限值）。
@@ -142,6 +147,7 @@ _FIXED_MESSAGES: dict[str, str] = {
     "SCHEMA_VERSION_UNSUPPORTED": "本地库版本不受支持。",
     "PRINCIPAL_INVALID": "调用方配置无效。",
     "INTERNAL_ERROR": "服务内部错误。",
+    "DATASOURCE_CONNECTION_FAILED": "数据源连接测试失败。",
 }
 
 
@@ -179,6 +185,7 @@ def translate(exc: Exception) -> ApiError:
         ExecutionError,
         GovernanceError,
         RepositoryError,
+        ControlError,
         DocumentError,
         DiffError,
     )

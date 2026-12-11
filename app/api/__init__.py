@@ -21,6 +21,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from app.api.datasources import register_datasource_routes
 from app.api.errors import ApiError, translate
 from app.api.governance import register_governance_routes
 from app.engine.audit import AuditRecord
@@ -28,6 +29,9 @@ from app.engine.chat import ChatError, ChatThread, SqliteChatStore, title_from
 from app.engine.clarify.session import SessionResult
 from app.engine.clarify.session.errors import SessionError
 from app.engine.compiler.errors import CompileError
+from app.engine.control.errors import ControlError
+from app.engine.control.repository import SqliteControlRepository
+from app.engine.datasource.connection import DataSourceConnectionService
 from app.engine.execution import ExecutionError
 from app.engine.principals import PrincipalError, PrincipalRegistry
 from app.engine.query import QueryAnswer, QueryRejection, QueryService, QueryValidationError
@@ -127,6 +131,8 @@ def create_app(
     principals: PrincipalRegistry,
     catalog_revision: str,
     governance: SemanticGovernance | None = None,
+    control: SqliteControlRepository | None = None,
+    datasource_connections: DataSourceConnectionService | None = None,
 ) -> FastAPI:
     app = FastAPI(title="wenshu", docs_url=None, redoc_url=None)
     # 查询侧读 app.state 而不是闭包：发布/回滚后要换掉整个服务实例，
@@ -149,6 +155,7 @@ def create_app(
         RepositoryError,
         DocumentError,
         DiffError,
+        ControlError,
     ):
         app.add_exception_handler(exc_type, _handle)
 
@@ -310,6 +317,8 @@ def create_app(
 
     if governance is not None:
         register_governance_routes(app, governance=governance, principals=principals)
+    if control is not None and datasource_connections is not None:
+        register_datasource_routes(app, control=control, connections=datasource_connections)
 
     return app
 

@@ -1,0 +1,93 @@
+from __future__ import annotations
+
+import sqlite3
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+
+from app.engine.control.models import DataSourceConnection, DomainRecord
+from app.engine.control.repository import SqliteControlRepository
+from scripts.serve import build_app
+
+HEAD = {"X-Principal": "head-office"}
+BRANCH = {"X-Principal": "branch-b001"}
+
+
+def _app(tmp_path):
+    paths = {
+        "catalog_db": tmp_path / "catalog.sqlite",
+        "app_db": tmp_path / "app.sqlite",
+        "session_db": tmp_path / "session.sqlite",
+        "business_db": tmp_path / "business.sqlite",
+        "control_db": tmp_path / "control.sqlite",
+    }
+    return TestClient(build_app(**paths))
+
+
+def _domain(repo: SqliteControlRepository, domain_id: str, source_id: str) -> None:
+    repo.save_domain(
+        DomainRecord(
+            domain_id=domain_id,
+            name="测试域",
+            domain_code="test",
+            catalog_db="catalog.sqlite",
+            app_db="app.sqlite",
+            session_db="session.sqlite",
+            source_id=source_id,
+            principal_set="demo-bank",
+        )
+    )
+
+
+def test_datasource_list_hides_dsn_and_sqlite_probe(tmp_path):
+    client = _app(tmp_path)
+    repo = SqliteControlRepository(tmp_path / "control.sqlite")
+    source_id = f"test-source-{uuid4().hex}"
+    domain_id = f"test-domain-{uuid4().hex}"
+    _domain(repo, domain_id, source_id)
+    dsn = str(tmp_path / "business.sqlite")
+    with sqlite3.connect(dsn) as database:
+        database.execute("CREATE TABLE sample (id INTEGER)")
+    payload = {"source_id": source_id, "domain_id": domain_id, "kind": "sqlite", "dsn": dsn}
+
+    saved = client.post("/api/datasources", json=payload, headers=HEAD)
+    assert saved.status_code == 200
+    assert "dsn" not in saved.json()["datasource"]
+    assert dsn not in saved.text
+
+    listed = client.get("/api/datasources", headers=HEAD)
+    assert listed.status_code == 200
+    assert listed.json()["datasources"][-1]["dsn_present"] is True
+    assert dsn not in listed.text
+
+    tested = client.post(f"/api/datasources/{source_id}/test", headers=HEAD)
+    assert tested.status_code == 200
+    assert tested.json()["probe"]["current_schema"] == "main"
+    assert dsn not in tested.text
+
+
+def test_datasource_governance_is_checked_before_invalid_body(tmp_path):
+    client = _app(tmp_path)
+    response = client.post("/api/datasources", json={"invalid": 1}, headers=BRANCH)
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "GOVERNANCE_FORBIDDEN"
+
+
+def test_datasource_delete_rejects_referenced_source(tmp_path):
+    client = _app(tmp_path)
+    repo = SqliteControlRepository(tmp_path / "control.sqlite")
+    source_id = f"test-source-{uuid4().hex}"
+    domain_id = f"test-domain-{uuid4().hex}"
+    _domain(repo, domain_id, source_id)
+    connection = DataSourceConnection(
+        source_id=source_id,
+        domain_id=domain_id,
+        kind="sqlite",
+        dsn=str(tmp_path / "business.sqlite"),
+    )
+    repo.save_connection(connection)
+
+    response = client.delete(f"/api/datasources/{source_id}", headers=HEAD)
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "SOURCE_REFERENCED"
+    assert connection.dsn not in response.text

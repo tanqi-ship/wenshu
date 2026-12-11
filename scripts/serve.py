@@ -24,6 +24,8 @@ from app.engine.agent import ReActAgent
 from app.engine.audit import SqliteAuditStore
 from app.engine.chat import SqliteChatStore
 from app.engine.clarify.session import ClarificationService, SQLiteSessionStore
+from app.engine.control.repository import SqliteControlRepository
+from app.engine.datasource.connection import DataSourceConnectionService
 from app.engine.domain import BANK_MINI_DOMAIN, CHINOOK_DOMAIN
 from app.engine.execution import ExecutionError, SQLiteExecutor
 from app.engine.postgres_execution import PostgresExecutor
@@ -74,6 +76,10 @@ def register_pages(app: FastAPI) -> None:
     def governance_page() -> str:
         return (_FRONTEND / "governance.html").read_text(encoding="utf-8")
 
+    @app.get("/datasources", response_class=HTMLResponse)
+    def datasources_page() -> str:
+        return (_FRONTEND / "datasources.html").read_text(encoding="utf-8")
+
     # 目录存在才挂载：StaticFiles 在请求时会复核目录，缺失会抛 RuntimeError。
     # 后续批次往 frontend/assets 放脚本与样式后，这里自动生效。
     if _ASSETS.is_dir():
@@ -119,6 +125,7 @@ def build_app(
     app_db: Path,
     session_db: Path,
     business_db: Path,
+    control_db: Path | None = None,
     cassettes: Sequence[Path] = DEFAULT_CASSETTES,
     max_rounds: int = 2,
     principals: PrincipalRegistry | None = None,
@@ -132,6 +139,8 @@ def build_app(
     governance = SemanticGovernance(
         SqliteSemanticRepository(catalog_db), SqlitePhysicalRepository(catalog_db), source_id=SOURCE_ID
     )
+    control = SqliteControlRepository(control_db or Path("build/control.sqlite"))
+    control.initialize()
     # 已有版本时保留发布或回滚结果，也保留用户编辑过的种子草稿。
     if governance.current_revision() is None and bootstrap(catalog_db) != 0:
         raise RuntimeError("语义目录初始化失败。")
@@ -162,6 +171,8 @@ def build_app(
         principals=principals or demo_principals(TABLE, head_office_extra_tables=(ORG_TABLE,)),
         catalog_revision=catalogs.revision,
         governance=governance,
+        control=control,
+        datasource_connections=DataSourceConnectionService(),
     )
 
     register_pages(app)
@@ -192,6 +203,7 @@ def build_chinook_app(
     app_db: Path,
     session_db: Path,
     dsn: str,
+    control_db: Path | None = None,
     cassettes: Sequence[Path] = CHINOOK_CASSETTES,
     max_rounds: int = 2,
     principals: PrincipalRegistry | None = None,
@@ -205,6 +217,8 @@ def build_chinook_app(
         SqlitePhysicalRepository(catalog_db),
         source_id=CHINOOK_SOURCE_ID,
     )
+    control = SqliteControlRepository(control_db or Path("build/control.sqlite"))
+    control.initialize()
     # 语义未发布时直接报错，不回退银行域。
     catalogs = load_runtime_catalogs(catalog_db, source_id=CHINOOK_SOURCE_ID)
     executor = PostgresExecutor(dsn)
@@ -242,6 +256,8 @@ def build_chinook_app(
         principals=principals or chinook_principals(),
         catalog_revision=catalogs.revision,
         governance=governance,
+        control=control,
+        datasource_connections=DataSourceConnectionService(),
     )
 
     register_pages(app)
