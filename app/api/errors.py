@@ -85,6 +85,9 @@ _STATUS: dict[str, int] = {
     "SOURCE_REFERENCED": 409,
     "DATASOURCE_KIND_UNSUPPORTED": 400,
     "DATASOURCE_CONNECTION_FAILED": 503,
+    "SCAN_JOB_NOT_APPLICABLE": 409,
+    "SCAN_JOB_APPLIED": 409,
+    "SCAN_FAILED": 503,
 }
 
 #: 4xx 输入类错误的文案可以直接用异常消息（都是参数校验，不含 SQL 与权限值）。
@@ -148,6 +151,7 @@ _FIXED_MESSAGES: dict[str, str] = {
     "PRINCIPAL_INVALID": "调用方配置无效。",
     "INTERNAL_ERROR": "服务内部错误。",
     "DATASOURCE_CONNECTION_FAILED": "数据源连接测试失败。",
+    "SCAN_FAILED": "数据源扫描失败。",
 }
 
 

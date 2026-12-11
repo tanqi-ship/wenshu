@@ -39,6 +39,16 @@ def _domain(repo: SqliteControlRepository, domain_id: str, source_id: str) -> No
     )
 
 
+def test_chat_page_links_to_datasource_page_for_governance_users(tmp_path):
+    client = _app(tmp_path)
+    page = client.get("/")
+    assert "/datasources" in page.text
+    assert "/datasources" in page.text
+    scan_page = client.get("/scans")
+    assert scan_page.status_code == 200
+    assert "扫描只读取数据库结构" in scan_page.text
+
+
 def test_datasource_list_hides_dsn_and_sqlite_probe(tmp_path):
     client = _app(tmp_path)
     repo = SqliteControlRepository(tmp_path / "control.sqlite")

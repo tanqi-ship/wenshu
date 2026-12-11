@@ -26,6 +26,7 @@ from app.engine.chat import SqliteChatStore
 from app.engine.clarify.session import ClarificationService, SQLiteSessionStore
 from app.engine.control.repository import SqliteControlRepository
 from app.engine.datasource.connection import DataSourceConnectionService
+from app.engine.datasource.scan import DataSourceScanService
 from app.engine.domain import BANK_MINI_DOMAIN, CHINOOK_DOMAIN
 from app.engine.execution import ExecutionError, SQLiteExecutor
 from app.engine.postgres_execution import PostgresExecutor
@@ -79,6 +80,10 @@ def register_pages(app: FastAPI) -> None:
     @app.get("/datasources", response_class=HTMLResponse)
     def datasources_page() -> str:
         return (_FRONTEND / "datasources.html").read_text(encoding="utf-8")
+
+    @app.get("/scans", response_class=HTMLResponse)
+    def scans_page() -> str:
+        return (_FRONTEND / "scans.html").read_text(encoding="utf-8")
 
     # 目录存在才挂载：StaticFiles 在请求时会复核目录，缺失会抛 RuntimeError。
     # 后续批次往 frontend/assets 放脚本与样式后，这里自动生效。
@@ -173,6 +178,7 @@ def build_app(
         governance=governance,
         control=control,
         datasource_connections=DataSourceConnectionService(),
+        datasource_scans=DataSourceScanService(control),
     )
 
     register_pages(app)
@@ -258,6 +264,7 @@ def build_chinook_app(
         governance=governance,
         control=control,
         datasource_connections=DataSourceConnectionService(),
+        datasource_scans=DataSourceScanService(control),
     )
 
     register_pages(app)

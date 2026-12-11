@@ -22,7 +22,7 @@
 </style>
 </head>
 <body>
-<header><div class="shell mast"><strong>wenshu</strong><a href="/">← 返回问数</a></div></header>
+<header><div class="shell mast"><strong>wenshu</strong><span><a href="/scans">扫描任务 →</a>　<a href="/">← 返回问数</a></span></div></header>
 <main class="shell">
   <h1>数据源接入</h1>
   <p class="notice">身份与行策略仍使用代码中的演示映射，属于非生产身份边界。DSN 只用于注册表内部连接测试，不会在页面列表、错误或审计中回显。</p>
@@ -41,7 +41,7 @@
   </div>
 </main>
 <script>
-const $ = (id) => document.getElementById(id);
+const $ = (id) => document.getElementById(id);\nprincipal.value = new URLSearchParams(location.search).get('principal') || 'head-office';
 const status = (message, bad = false) => { $('status').textContent = message; $('status').className = bad ? 'bad' : ''; };
 const headers = () => ({'Content-Type':'application/json','X-Principal':$('principal').value.trim()});
 async function read(response) { const body = await response.json(); if (!response.ok) throw new Error(body.error?.message || '请求失败'); return body; }

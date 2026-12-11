@@ -36,6 +36,7 @@ _GOVERNED = (
     "/api/drafts",
     "/api/rollback",
     "/api/datasources",
+    "/api/scans",
 )
 
 

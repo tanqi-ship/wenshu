@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -114,6 +114,7 @@
   <span class="tag rev" id="revision">版本加载中</span>
   <span class="tag" id="mode">模式加载中</span>
   <a id="governance" href="/governance" hidden>语义治理 →</a>
+  <a id="datasources" href="/datasources" hidden>数据源接入 →</a>
 </header>
 <main>
   <aside>
@@ -349,11 +350,14 @@ async function loadPrincipals() {
 function updatePrincipal() {
   const select = el("principal");
   const link = el("governance");
+  const datasourceLink = el("datasources");
   state.principal = select.value;
-  link.hidden = select.selectedOptions[0]?.dataset.canGovern !== "true";
+  const canGovern = select.selectedOptions[0]?.dataset.canGovern === "true";
+  link.hidden = !canGovern;
+  datasourceLink.hidden = !canGovern;
   link.href = "/governance?" + new URLSearchParams({ principal: state.principal });
+  datasourceLink.href = "/datasources?" + new URLSearchParams({ principal: state.principal });
 }
-
 async function loadThreads() {
   const body = await api("/api/threads");
   const list = el("threads");

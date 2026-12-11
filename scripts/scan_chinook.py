@@ -17,13 +17,13 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+from app.engine.datasource.structure import fingerprint, snapshot_from_postgres
 from app.engine.semantic.physical import (
     DataSource,
     PhysicalCatalogError,
@@ -49,65 +49,6 @@ def _parse_table(value: str) -> tuple[str, str]:
     return schema.strip(), table.strip()
 
 
-def _structure_payload(result: PostgresScanResult) -> dict[str, object]:
-    keys_by_table: dict[tuple[str, str], list[dict[str, object]]] = {}
-    for key in result.keys:
-        keys_by_table.setdefault((key.schema_name, key.table), []).append(
-            {"name": key.key_name, "kind": key.kind, "columns": list(key.columns)}
-        )
-    counts = {(item.schema_name, item.table_name): item.rows for item in result.row_counts}
-    tables = [
-        {
-            "schema": table.schema_name,
-            "table": table.name,
-            "rows": counts.get((table.schema_name, table.name), 0),
-            "columns": [
-                {"name": column.name, "data_type": column.data_type, "nullable": column.nullable}
-                for column in table.columns
-            ],
-            "keys": keys_by_table.get((table.schema_name, table.name), []),
-        }
-        for table in result.tables
-    ]
-    foreign_keys = [
-        {
-            "name": key.name,
-            "left_schema": key.left_schema,
-            "left_table": key.left_table,
-            "left_column": key.left_column,
-            "right_schema": key.right_schema,
-            "right_table": key.right_table,
-            "right_column": key.right_column,
-        }
-        for key in result.foreign_keys
-    ]
-    evidence = [
-        {
-            "left_schema": item.left_schema,
-            "left_table": item.left_table,
-            "left_column": item.left_column,
-            "right_schema": item.right_schema,
-            "right_table": item.right_table,
-            "right_column": item.right_column,
-            "right_unique": item.right_unique,
-            "right_rows": item.scanned_rows,
-        }
-        for item in result.evidence
-    ]
-    return {
-        "tables": tables,
-        "foreign_keys": foreign_keys,
-        "evidence": evidence,
-        "skipped_composite_foreign_keys": list(result.skipped_composite_foreign_keys),
-    }
-
-
-def _fingerprint(payload: dict[str, object]) -> str:
-    # 结构 + 聚合行数变化都会改变指纹；这不是业务数据内容哈希，不读取数据行。
-    canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
 def _build_report(
     *,
     source_id: str,
@@ -115,7 +56,7 @@ def _build_report(
     schemas: tuple[str, ...],
     result: PostgresScanResult,
 ) -> dict[str, object]:
-    payload = _structure_payload(result)
+    payload = snapshot_from_postgres(result)
     return {
         "source_id": source_id,
         "database": identity.database,
@@ -123,7 +64,7 @@ def _build_report(
         "schemas": list(schemas),
         "default_schema": schemas[0],
         "read_only_transaction": identity.read_only,
-        "fingerprint": _fingerprint(payload),
+        "fingerprint": fingerprint(payload),
         **payload,
         "scanned_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "note": "只含结构摘要与聚合计数，不含业务数据行；DSN 不写入报告。",
