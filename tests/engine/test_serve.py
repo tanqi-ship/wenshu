@@ -139,8 +139,10 @@ def test_pages_come_from_frontend_directory(env) -> None:
     root = Path(__file__).resolve().parents[2]
     assert (root / "frontend" / "index.html").is_file()
     assert (root / "frontend" / "governance.html").is_file()
+    assert (root / "frontend" / "semantics.html").is_file()
     assert not (root / "app" / "api" / "static").exists()
     assert env.client.get("/assets/missing.js").status_code == 404
+    assert "语义配置" in env.client.get("/semantics").text
 
 
 def test_repeated_build_is_idempotent(env) -> None:

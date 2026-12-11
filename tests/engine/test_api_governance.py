@@ -343,3 +343,30 @@ def test_rollback_to_current_revision_is_409(env) -> None:
     response = env.client.post("/api/rollback", json={"to_revision": V1}, headers=HEAD)
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "ROLLBACK_NO_OP"
+
+
+# --- 批次 4：整份文档往返一致（语义配置页的后端契约） -------------------------
+
+
+def test_full_document_round_trip_is_stable(env) -> None:
+    """/api/catalog 的文档 → 保存为草稿 → 读回：除修订元数据外逐字段一致。
+
+    语义配置页（frontend/semantics.html）以整份文档为单位读写草稿，
+    页面不新增后端契约，靠这条回归保证"读出的文档存回去再读"不会漂移。
+    ``revision`` 与 ``source`` 是保存动作本身要写的元数据（草稿标识与
+    保存者），不算漂移。
+    """
+    document = env.client.get("/api/catalog", headers=HEAD).json()["document"]
+    draft_id = "round-trip"
+    assert _save(env, {**document, "revision": draft_id}, draft_id).status_code == 200
+    reloaded = env.client.get(f"/api/drafts/{draft_id}", headers=HEAD).json()["document"]
+    assert reloaded == {**document, "revision": draft_id, "source": "draft"}
+
+
+def test_catalog_document_round_trips_through_draft_without_extra_keys(env) -> None:
+    """文档往返不引入未知键：from_document 严格键集校验兜底（DOCUMENT_UNKNOWN_KEY = 400）。"""
+    document = env.client.get("/api/catalog", headers=HEAD).json()["document"]
+    tampered = {**document, "metrics": [{**document["metrics"][0], "formulaaa": "1"}]}
+    response = _save(env, {**tampered, "revision": "bad-keys"}, "bad-keys")
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "DOCUMENT_UNKNOWN_KEY"

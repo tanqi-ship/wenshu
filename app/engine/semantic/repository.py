@@ -554,8 +554,12 @@ class SqliteSemanticRepository:
         ]
         code_map: dict[str, dict[str, str]] = {}
         for row in db.execute(
-            "SELECT dimension_code, display, stored FROM dimension_value"
-            " WHERE revision = ? ORDER BY dimension_code, seq",
+            # 组顺序用 rowid（发布时的插入序）恢复：code_map 的组顺序是
+            # 目录行为契约的一部分（catalog_content_hash 含遍历顺序），
+            # 按维度代码排序会在发布非字母序组顺序时触发 CONTENT_MISMATCH。
+            # 同一 revision 的行在同一次写入中插入，rowid 单调递增，
+            # 相对顺序即原始顺序（即使别的 revision 被清理也不受影响）。
+            "SELECT dimension_code, display, stored FROM dimension_value WHERE revision = ? ORDER BY rowid",
             (revision,),
         ):
             code_map.setdefault(row["dimension_code"], {})[row["display"]] = row["stored"]

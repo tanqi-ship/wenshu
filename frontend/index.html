@@ -113,7 +113,7 @@
   <h1>wenshu · 语义问数</h1>
   <span class="tag rev" id="revision">版本加载中</span>
   <span class="tag" id="mode">模式加载中</span>
-  <a id="governance" href="/governance" hidden>语义治理 →</a>
+  <a id="governance" href="/semantics" hidden>语义配置 →</a>
   <a id="datasources" href="/datasources" hidden>数据源接入 →</a>
 </header>
 <main>
@@ -355,7 +355,7 @@ function updatePrincipal() {
   const canGovern = select.selectedOptions[0]?.dataset.canGovern === "true";
   link.hidden = !canGovern;
   datasourceLink.hidden = !canGovern;
-  link.href = "/governance?" + new URLSearchParams({ principal: state.principal });
+  link.href = "/semantics?" + new URLSearchParams({ principal: state.principal });
   datasourceLink.href = "/datasources?" + new URLSearchParams({ principal: state.principal });
 }
 async function loadThreads() {

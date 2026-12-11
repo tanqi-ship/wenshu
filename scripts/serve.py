@@ -77,6 +77,10 @@ def register_pages(app: FastAPI) -> None:
     def governance_page() -> str:
         return (_FRONTEND / "governance.html").read_text(encoding="utf-8")
 
+    @app.get("/semantics", response_class=HTMLResponse)
+    def semantics_page() -> str:
+        return (_FRONTEND / "semantics.html").read_text(encoding="utf-8")
+
     @app.get("/datasources", response_class=HTMLResponse)
     def datasources_page() -> str:
         return (_FRONTEND / "datasources.html").read_text(encoding="utf-8")

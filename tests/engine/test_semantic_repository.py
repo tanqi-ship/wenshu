@@ -280,3 +280,26 @@ def test_empty_catalog_is_not_a_valid_revision(repository) -> None:
     with pytest.raises(RepositoryError) as error:
         repository.publish("empty-v1", SemanticCatalog())
     assert error.value.code == "REVISION_EMPTY"
+
+
+def test_code_map_group_order_not_identical_to_dimension_order_round_trips(tmp_path) -> None:
+    """code_map 的组顺序是独立契约，不能由维度注册顺序或字母序推导。
+
+    ``semantic_catalog()`` 里 code_map 的组顺序（org, parent_org, product）
+    恰好与维度注册序（org, product, parent_org）不同；旧读回按
+    ``dimension_code`` 字母序恢复组顺序，内容哈希不等即 CONTENT_MISMATCH。
+    """
+    catalog = replace(
+        semantic_catalog(),
+        code_map={
+            "product": {"个人住房贷款": "LP01"},
+            "org": {"总行": "H000"},
+            "parent_org": {"总行": "H000"},
+        },
+    )
+    path = tmp_path / "catalog.sqlite"
+    repo = SqliteSemanticRepository(path)
+    repo.publish("reordered", catalog, source="test")
+    loaded = repo.load("reordered")
+    assert list(loaded.code_map) == ["product", "org", "parent_org"]
+    assert catalog_content_hash(loaded) == catalog_content_hash(catalog)
