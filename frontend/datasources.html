@@ -22,7 +22,7 @@
 </style>
 </head>
 <body>
-<header><div class="shell mast"><strong>wenshu</strong><span><a href="/scans">扫描任务 →</a>　<a href="/">← 返回问数</a></span></div></header>
+<header><div class="shell mast"><strong>wenshu</strong><span><a id="scans-link" href="/scans">扫描任务 →</a>　<a id="home-link" href="/">← 返回问数</a></span></div></header>
 <main class="shell">
   <h1>数据源接入</h1>
   <p class="notice">身份与行策略仍使用代码中的演示映射，属于非生产身份边界。DSN 只用于注册表内部连接测试，不会在页面列表、错误或审计中回显。</p>
@@ -43,6 +43,15 @@
 <script>
 const $ = (id) => document.getElementById(id);
 $('principal').value = new URLSearchParams(location.search).get('principal') || 'head-office';
+// 去扫描页 / 回聊天页时带上当前身份，避免下一跳回落到 head-office（Chinook 域无此身份）。
+function syncLinks() {
+  const p = $('principal').value.trim();
+  const query = p ? '?' + new URLSearchParams({ principal: p }) : '';
+  $('scans-link').href = '/scans' + query;
+  $('home-link').href = '/' + query;
+}
+syncLinks();
+$('principal').addEventListener('input', syncLinks);
 const status = (message, bad = false) => { $('status').textContent = message; $('status').className = bad ? 'bad' : ''; };
 const headers = () => ({'Content-Type':'application/json','X-Principal':$('principal').value.trim()});
 async function read(response) { const body = await response.json(); if (!response.ok) throw new Error(body.error?.message || '请求失败'); return body; }

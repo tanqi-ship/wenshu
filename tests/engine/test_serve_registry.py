@@ -84,11 +84,24 @@ def test_registry_hit_assembles_from_record(tmp_path) -> None:
     env = _register_bank(tmp_path)
     app = _build(env)
     client = TestClient(app)
-    assert client.get("/api/demo").json()["catalog_revision"] == "bank-mini-v1"
-    assert client.get("/api/demo").json()["domain"] == "bank-mini"
+    demo = client.get("/api/demo").json()
+    assert demo["catalog_revision"] == "bank-mini-v1"
+    assert demo["domain"] == "bank-mini"
+    # 聊天页对 questions 直接 forEach；缺键会让整页在浏览器里崩掉。
+    assert isinstance(demo["questions"], list) and demo["questions"]
+    assert all({"question", "note"} <= set(item) for item in demo["questions"])
     response = client.post("/api/ask", json={"question": "2026年4月末全行贷款余额是多少？"}, headers=HEAD)
     assert response.status_code == 200, response.text
     assert response.json()["result"]["rows"] == [[20210000.0]]
+
+
+def test_demo_questions_cover_both_domains_and_unknown_is_empty() -> None:
+    from scripts.serve import _demo_questions
+
+    chinook = _demo_questions("chinook")
+    assert chinook[0]["question"] == "2021年1月1日至2025年12月31日销售额是多少？"
+    assert _demo_questions("bank-mini")
+    assert _demo_questions("some-new-domain") == []
 
 
 def test_registry_principal_set_selects_factory() -> None:

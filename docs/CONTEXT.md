@@ -117,6 +117,8 @@
 - 2026-12-11 产品化子项目 A 批次 6（文档、全量门禁与浏览器验收，子项目 A 收口）：新增 ADR-0042（控制注册表与数据源接入，含 DSN 本地明文边界与翻案条件）与 ADR-0043（前端目录分离与同源托管）；`ARCHITECTURE.md` 补"控制平面与数据源接入"一节（控制注册表四表、域装配、数据源接入闭环、前端约定）；`README.md` 补控制库初始化 CLI 与五个页面入口。浏览器全量走查（聊天/语义/治理/数据源/扫描五页）发现并修复一个**页面级缺陷**：`/datasources` 的内联脚本里混入了一个字面量 `
 `（反斜杠+n），导致整页 `SyntaxError` 静默失败——而 HTTP 回归只断言页面能返回 HTML，全绿掩盖了它；`/scans` 也有一处依赖 id 全局变量的脆弱写法，一并改为 `$('principal')`。新增 `test_frontend_inline_scripts_are_syntactically_valid`：用 `node --check` 对所有页面内联 `<script>` 做语法门禁（无 node 时 skip），防复发。走查中五页均正常：聊天页出数 20,210,000、语义页分区表单、治理页整份文档、数据源页 6 条渲染、扫描页触发一次扫描看到差异。当日门禁：全量 pytest 2225 passed、18 skipped，Ruff 与格式通过，银行黄金 31/31、Chinook 黄金 26/26、离线评测 72/72。
 
+- 2026-12-14 修复两处前端缺陷（用户实测发现）：① 经控制注册表装配的域（`build_registered_app`）其 `/api/demo` 漏了 `questions` 数组，聊天页对它直接 `forEach`，导致 Chinook 走注册表路径启动后整页报 `Cannot read properties of undefined (reading 'forEach')`；现在按 `domain_code` 给出演示题（chinook / bank-mini 各自一套，未知域给空数组），并补回归断言 `questions` 必为数组。② `/scans` 的"← 数据源"与 `/datasources` 的"扫描任务/返回问数"链接写死不带 `principal`，从 Chinook 域返回时数据源页回落成 `head-office` 而该身份不存在，报"未识别的调用方"；两页现在都按当前身份改写链接（输入框变化即时同步），已用 DOM 桩模拟验证链接带 `?principal=chinook-manager`。门禁：pytest 2226 passed、18 skipped，Ruff 与格式通过。
+
 **现在还不能做什么**
 
 - 真实用户问法的准确率和 Agent 路由效果待验证。

@@ -401,9 +401,28 @@ def build_registered_app(
             "mode": "real" if real_llm is not None else "replay",
             "domain": domain.domain_id,
             "catalog_revision": revision,
+            # 聊天页要求 questions 是数组，缺了会整页报错（注册表路径曾漏掉）。
+            "questions": _demo_questions(domain.domain_code),
         }
 
     return app
+
+
+def _demo_questions(domain_code: str) -> list[dict[str, str]]:
+    """按 domain_code 给回放演示题目；未知域给空数组而不是省略键。"""
+    if domain_code == "chinook":
+        return [
+            {"question": CHINOOK_SALES_QUESTION, "note": "全量销售额；美国客户经理会看到行策略结果"},
+            {"question": CHINOOK_GROUP_QUESTION, "note": "按客户国家分组"},
+            {"question": CHINOOK_BOUNDARY_QUESTION, "note": "单日结束边界"},
+            {"question": CHINOOK_CLARIFY_QUESTION, "note": "先澄清，再补完整日期区间"},
+        ]
+    if domain_code == "bank-mini":
+        return [
+            {"question": AQ_001_QUESTION, "note": "全行贷款余额"},
+            {"question": SS002_QUESTION, "note": "补充指标名称，例如贷款余额"},
+        ]
+    return []
 
 
 def _registered_domain(control_db: Path, domain_id: str) -> DomainRecord | None:
