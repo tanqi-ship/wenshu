@@ -1551,7 +1551,7 @@ BL-015/BL-016 和 EX-019 的抽取早就正确：模型输出 `top_n` 且不填 
   4. 新增策略开关 `ValidationPolicy.allow_join_with_delta_and_top_n`（默认 `False`，Chinook 为 `True`）：允许跨表维度与 delta / 全局 Top N 组合。关联仍须多对一/一对一且右端唯一，分组后再排序或分段求和不会放大主表指标。银行行为不变；每月 Top N 与 JOIN 仍拒绝。
   5. L4 新增 R-TIME-002（C-13）：按期间分组的意图必须按该粒度截断时间列后分组并投影期间列，直接按原始时间列分组算违规。R-COMP-001 扩展到事件时间 delta：只要是事件时间 delta，任何按时间列筛选的子查询都算违规（区间条件没有等值时点可认）。
   6. L1 prompt 升为 `chinook-intent-extraction-v4`，补 `base_time`、期间分组和 Top N 的写法；reply 保持 `slot-reply-v3`。确定性层只加"每X"系列片段的归一化；delta 保护接受两种合法形状，其余仍回澄清。Chinook cassette 按新消息重算键，响应正文未动。
-- 后果：Chinook 黄金集 38 条（新增 6 正例、6 负例；G-115 由"不支持 Top N"改为"Top N 缺排名主体"），真实 PostgreSQL 18/18。v4 盲测集已用于归因；prompt 改动后需要 v5 盲测集与真实模型复测才能给出准确率。
+- 后果：Chinook 黄金集 38 条（新增 6 正例、6 负例；G-115 由"不支持 Top N"改为"Top N 缺排名主体"），真实 PostgreSQL 18/18。v4 盲测集已用于归因；prompt 改动后已建立 v5 盲测集（26 抽取 + 23 执行，真值来自独立 SQL）并完成首轮真实模型运行：抽取 26/26、执行 23/23、零不稳定（run `20261215T035343Z-5b9cba5`，147 次调用、257,236 tokens）。单模型单版本，不能外推准确率；再改 prompt 需 v6 盲测集。
 - 翻案条件：需要每月 Top N、占比、多指标同查或同比/环比时，另加形状与语义；扇出（invoice→invoice_line）的多跳需要先定明细行口径，不在本 ADR 范围。
 
 ---

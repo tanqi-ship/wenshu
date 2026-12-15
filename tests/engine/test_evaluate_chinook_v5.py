@@ -17,6 +17,7 @@ from scripts.evaluate_real import (
     CHINOOK_BLIND_V2_CASES,
     CHINOOK_BLIND_V3_CASES,
     CHINOOK_BLIND_V4_CASES,
+    CHINOOK_BLIND_V5_CASES,
     _load_execution_cases,
 )
 
@@ -53,8 +54,9 @@ def test_v5_execution_cases_are_subset_and_readable() -> None:
         assert "result" in case["expected"] or "behavior" in case["expected"]
 
 
-def test_v5_is_reviewed_but_v4_remains_the_default() -> None:
-    assert CHINOOK_BLIND_CASES == CHINOOK_BLIND_V4_CASES
+def test_v5_is_the_default_chinook_blind_set() -> None:
+    # 2026-12-15 首轮运行后切换默认；v1-v4 保留为回归/归因材料。
+    assert CHINOOK_BLIND_CASES == CHINOOK_BLIND_V5_CASES
 
 
 def test_v5_questions_do_not_reuse_previous_blind_sets() -> None:

@@ -47,8 +47,10 @@ def test_v4_execution_cases_are_subset_and_readable() -> None:
         assert "result" in case["expected"] or "behavior" in case["expected"]
 
 
-def test_v4_is_the_default_chinook_blind_set() -> None:
-    assert CHINOOK_BLIND_CASES == CHINOOK_BLIND_V4_CASES
+def test_v4_is_retained_as_regression_material() -> None:
+    # v5 已是当前默认盲测集；v4 保留为回归/归因材料，仍可显式运行。
+    assert CHINOOK_BLIND_CASES != CHINOOK_BLIND_V4_CASES
+    assert CHINOOK_BLIND_V4_CASES.exists()
 
 
 def test_v4_questions_do_not_reuse_previous_blind_sets() -> None:

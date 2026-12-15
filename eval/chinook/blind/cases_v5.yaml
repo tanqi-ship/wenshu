@@ -1,9 +1,9 @@
-# Chinook 真实模型盲测集 v5（已人工评审，尚未运行）
+# Chinook 真实模型盲测集 v5（已运行，现为默认盲测集）
 #
 # v4 已用于归因，不再作为盲测。v5 在 prompt 升到 chinook-intent-extraction-v4、
 # 事件时间新增区间 Top N / 按月季年分组 / 两区间 delta 之后编写，覆盖三类新形状和既有契约。
-# 已人工评审（2026-12-15）；尚未运行，运行后不改题、不改预期。
-# 默认盲测集仍是 v4（scripts.evaluate_real 的 CHINOOK_BLIND_CASES），运行出结果后再切换。
+# 已人工评审并首轮运行（2026-12-15，run 20261215T035343Z-5b9cba5：抽取 26/26、执行 23/23）；运行后不改题、不改预期。
+# v5 现为默认盲测集（scripts/evaluate_real 的 CHINOOK_BLIND_CASES）；v1-v4 保留为回归/归因材料。
 # execution_cases 的结果真值由独立 PostgreSQL 聚合查询算出，不从编译器产物生成。
 
 cases:

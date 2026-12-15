@@ -185,7 +185,7 @@ uv run python -m scripts.evaluate_real                            # 全量
 ### 6.2.4 Chinook 盲测 v4（2026-12-10）
 
 - 题集：`eval/chinook/blind/cases_v4.yaml`，20 条抽取 + 19 条执行；独立于 v1/v2/v3，覆盖自然月/自然季度、delta、非可加 delta、缺指标、相对时间、权限和未知形状。
-- 运行：`uv run --env-file .env python -m scripts.evaluate_real --domain chinook --repeats 3`。v4 现为 Chinook 默认盲测集；v1/v2/v3 保留为归因/回归材料。
+- 运行：`uv run --env-file .env python -m scripts.evaluate_real --domain chinook --repeats 3`。v4 保留为归因/回归材料；v5 现为 Chinook 默认盲测集。
 - 2026-12-10 基线 `run_id=20261210T075901Z-9b4da78`（`deepseek-flash`，temperature 0，3 次重复，117 次调用，145,531 tokens）：抽取 **19/20、95%**；执行 **19/19、100%**；无不稳定题、无未完成题、无 transport 失败。
 - 唯一失败是 `V4-015`“按唱片公司看销售额”：模型把未知维度放进 unresolved，而不是填入 dimensions；执行层仍按契约澄清。未修改 v4 预期或 prompt；若要增加未知维度保护，下一轮必须建立 v5 盲测集。
 - v4 结论只覆盖这 39 条小题和一个模型版本；不能外推真实用户准确率、Agent 路由效果或生产可用性。
@@ -193,7 +193,9 @@ uv run python -m scripts.evaluate_real                            # 全量
 ### 6.2.5 Chinook 盲测 v5（已评审，2026-12-15）
 
 - 题集：`eval/chinook/blind/cases_v5.yaml`，26 条抽取 + 23 条执行；覆盖区间 Top N、按月/季/年分组、两区间 delta 和既有契约。题目不与 v1-v4 重复。
-- 状态：**已人工评审，尚未运行**。默认盲测集仍是 v4；运行出结果后再切换默认。
+- 状态：**已人工评审并完成首轮运行**。v5 现为 Chinook 默认盲测集（`scripts.evaluate_real` 的 `CHINOOK_BLIND_CASES`）；v1-v4 保留为回归/归因材料。
+- 结果（run `20261215T035343Z-5b9cba5`，`deepseek-flash`，3 次重复，147 次调用，257,236 tokens）：抽取 26/26 全对、执行 23/23 全对、零不稳定、无未完成题。v4 唯一的失败点（未知维度进 unresolved）在 `V5-020` 上没有复现。
+- 结论边界：题集与提示词由同一代理编写，且 v4 提示词正是为同样三类形状迭代的；单模型单版本 49 题全对**不能外推为真实用户准确率**，也不能当作生产可用的证据。若再改 prompt 或契约，必须建立 v6 盲测集，不在 v5 上调参。
 - 评审记录：`V5-021`（未知指标）的行为预期由 `clarify_or_disclose` 改为 `refuse_with_alternative`，与 v4 未知指标口径一致；补了 `V5-011`（跨表维度 + 两区间 delta）的执行题，真值由独立 SQL 重算。评审发现按维度的两区间 delta 没有确定输出顺序，编译器改为按分组列升序输出（G-132 同步加上 `ORDER BY`）；`前年` 纳入相对时间确定性保护（`contract_guards.py`），避免用未保护的相对时间词做盲测。
 - 执行题真值由独立 PostgreSQL 聚合查询算出，不从编译器产物生成；行为题沿用 `clarify_or_disclose` / `refuse_with_alternative`。
 - 运行：`uv run --env-file .env python -m scripts.evaluate_real --domain chinook --extraction-cases eval/chinook/blind/cases_v5.yaml --execution-cases eval/chinook/blind/cases_v5.yaml --repeats 3`。
