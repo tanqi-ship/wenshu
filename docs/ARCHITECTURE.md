@@ -156,6 +156,8 @@ principal 是服务端固定的本地演示映射。`scripts.serve` 默认监听
 
 Chinook 的 `PrincipalRegistry` 与银行完全分开：管理员可治理；美国客户经理带 `customer.country = 'USA'` 行策略；无可见表用于权限负例。查询仍走同一 `create_app`、`QueryService`、L4 和聊天页；L5 换成 `PostgresExecutor`（READ ONLY、statement/lock timeout、`max_rows+1` 截断和稳定错误码，ADR-0037）。发布/回滚只替换 `QueryService.semantic`，执行器与领域策略保持不变。行策略表可见但无法安全关联时 fail-closed（ADR-0036）。
 
+事件时间另支持三类形状（ADR-0044）：区间全局 Top N、按月/季/年分组（`DATE_TRUNC` 截断后分组，投影 `period`）、两个区间的 delta（`time` + `base_time`）。跨表维度与 delta / 全局 Top N 的组合由 `ValidationPolicy.allow_join_with_delta_and_top_n` 控制，Chinook 开启、银行关闭；关联的多对一/右端唯一约束不变。
+
 真实模型盲测与回放分离：回放 cassette 只替代模型，不替代 PostgreSQL；盲测结果见 `docs/EVALUATION.md`，不能当作生产准确率。
 
 ### 语义治理端点（M7b 批次 1 已实现）
@@ -318,7 +320,7 @@ source_mode  : plain | report | union
 问题/目录/响应分别最多 4096/32768/32768 字符；调用固定 temperature=0、max_tokens=2048、timeout_s=30，失败不重试。
 先完整 schema/日期验证，再拒绝多个不同指标，最后拒绝 unresolved；错误有稳定 EXTRACTION_* code 与定位。
 根 metrics/unresolved 必填，缺指标/时间可保留；未知名称不替换；含糊/相对时间用原问题片段 unresolved，不读时钟。
-在拒绝 unresolved 前，月份继承、分类后缀和已解析片段去重三类确定性收敛会先运行；只处理可判定词法，不放宽其余片段（ADR-0039）。Chinook 另由 `PromptProfile.calendar_periods` 开启单日、半年、全年和月末形状归一化，银行保持原契约（ADR-0040）。
+在拒绝 unresolved 前，月份继承、分类后缀和已解析片段去重三类确定性收敛会先运行；只处理可判定词法，不放宽其余片段（ADR-0039）。Chinook 另由 `PromptProfile.calendar_periods` 开启单日、半年、全年和月末形状归一化，银行保持原契约（ADR-0040）；v4 起另归一化"每X"系列片段（按月/季/年分组），delta 保护接受两个单日或两个区间两种形状（ADR-0044）。
 Intent.raw 只诊断，confidence 不作判断；格式正确不证明语义正确或可答。具体结构见已批准的 M3.1 规格。
 
 20 条固定 handwritten_fixture 的响应与预期分别手写，strict replay 提示词漂移报 ReplayMiss，不联网。

@@ -17,6 +17,13 @@ _SINGLE_DAY = re.compile(r"(?P<year>\d{4})年(?P<month>\d{1,2})月(?P<day>\d{1,2
 _MONTH = re.compile(r"(?P<year>\d{4})年(?P<month>\d{1,2})月")
 _QUARTER = re.compile(r"(?P<year>\d{4})年(?P<quarter>第?[一二三四1-4]季度)")
 _MONTH_END = re.compile(r"(?P<year>\d{4})年(?P<month>\d{1,2})月(?:末|底)")
+_MONTH_SPAN_SERIES = re.compile(
+    r"(?P<year>\d{4})年(?P<start_month>\d{1,2})月(?:到|至)(?:(?P<end_year>\d{4})年)?(?P<end_month>\d{1,2})月"
+    r"(?:每月|逐月|各月)"
+)
+_MONTHLY_SERIES = re.compile(r"(?P<year>\d{4})年(?:全年)?(?:每月|逐月|各月)")
+_QUARTERLY_SERIES = re.compile(r"(?P<year>\d{4})年(?:全年)?(?:每季度|逐季度|各季度)")
+_YEARLY_SERIES = re.compile(r"(?P<start_year>\d{4})年(?:到|至)(?P<end_year>\d{4})年(?:每年|逐年|各年)")
 _QUARTER_NUMBERS = {"一": 1, "二": 2, "三": 3, "四": 4, "1": 1, "2": 2, "3": 3, "4": 4}
 
 
@@ -62,7 +69,49 @@ def _quarter_range(year: int, quarter: str, raw: str) -> dict | None:
     )
 
 
+def _series(grain: str, start: date, end: date, raw: str) -> dict | None:
+    if start > end:
+        return None
+    return {"grain": grain, "start": start.isoformat(), "end": end.isoformat(), "raw": raw}
+
+
 def _explicit_period(fragment: str) -> dict | None:
+    match = _MONTH_SPAN_SERIES.fullmatch(fragment)
+    if match is not None:
+        start_month, end_month = int(match["start_month"]), int(match["end_month"])
+        if not (1 <= start_month <= 12 and 1 <= end_month <= 12):
+            return None
+        start_year = int(match["year"])
+        end_year = int(match["end_year"] or start_year)
+        try:
+            return _series(
+                "month",
+                date(start_year, start_month, 1),
+                date(end_year, end_month, calendar.monthrange(end_year, end_month)[1]),
+                fragment,
+            )
+        except ValueError:
+            return None
+
+    match = _MONTHLY_SERIES.fullmatch(fragment)
+    if match is not None:
+        year = int(match["year"])
+        return _series("month", date(year, 1, 1), date(year, 12, 31), fragment)
+
+    match = _QUARTERLY_SERIES.fullmatch(fragment)
+    if match is not None:
+        year = int(match["year"])
+        return _series("quarter", date(year, 1, 1), date(year, 12, 31), fragment)
+
+    match = _YEARLY_SERIES.fullmatch(fragment)
+    if match is not None:
+        return _series(
+            "year",
+            date(int(match["start_year"]), 1, 1),
+            date(int(match["end_year"]), 12, 31),
+            fragment,
+        )
+
     match = _SINGLE_DAY.fullmatch(fragment)
     if match is not None:
         try:

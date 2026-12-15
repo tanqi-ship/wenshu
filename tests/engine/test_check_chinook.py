@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal
 
 from app.engine.execution import QueryRows
@@ -46,3 +47,13 @@ def test_same_rows_compares_columns_and_numeric_values() -> None:
     assert _same_rows(left, right)
     assert not _same_rows(left, QueryRows(("other",), ((Decimal("1.0"),),), False))
     assert not _same_rows(left, QueryRows(("sales_amount",), ((Decimal("2.0"),),), False))
+
+
+def test_period_rows_compare_dates_with_iso_strings() -> None:
+    rows = QueryRows(("period", "sales_amount"), ((date(2023, 1, 1), Decimal("37.62")),), False)
+    assert _matches_expectation(
+        rows, {"columns": ["period", "sales_amount"], "rows": [["2023-01-01", "37.62"]]}
+    )
+    assert not _matches_expectation(
+        rows, {"columns": ["period", "sales_amount"], "rows": [["2023-02-01", "37.62"]]}
+    )

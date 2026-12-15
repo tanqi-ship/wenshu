@@ -23,6 +23,12 @@ from app.engine.compiler.errors import AST_INVALID, TIME_UNRESOLVED, TIME_UNSUPP
 from app.engine.semantic.models import TimeRange
 from app.engine.validation.policy import ValidationPolicy
 
+#: 事件时间里"按期间分组"的粒度：WHERE 仍是完整区间，另按该粒度截断时间列分组。
+EVENT_SERIES_GRAINS: frozenset[str] = frozenset({"month", "quarter", "year"})
+
+#: 期间分组列的输出别名。
+PERIOD_ALIAS = "period"
+
 
 def month_end_range(year: int, month: int) -> TimeRange:
     """构造一个"某月月末快照"的时间条件。
@@ -95,11 +101,14 @@ def _build_event_timestamp_condition(
     *,
     dialect: str,
 ) -> exp.Expression:
-    """事件时间首批只接受闭区间，编译为 PostgreSQL 半开区间 ``[start, end + 1 day)``。
+    """事件时间的 WHERE：完整闭区间，编译为 PostgreSQL 半开区间 ``[start, end + 1 day)``。
 
     不能对 timestamp 直接写 ``BETWEEN start AND end``：那会把结束日白天
     的数据漏掉。日期加一天由确定性代码完成；不猜时区，也不把数据库的
     naive timestamp 擅自解释为 UTC。
+
+    ``month`` / ``quarter`` / ``year`` 是"按该期间分组"的序列形状：WHERE 与
+    ``range`` 完全相同，分组由 :func:`build_period_expression` 负责。
     """
     if dialect not in {"postgres", "postgresql"}:
         raise CompileError(
@@ -108,11 +117,17 @@ def _build_event_timestamp_condition(
             f"event_timestamp 时间语义只支持 PostgreSQL 方言，当前是 {dialect!r}。",
         )
     grain = time_range.grain
-    if grain != "range":
+    if grain != "range" and grain not in EVENT_SERIES_GRAINS:
         raise CompileError(
             "intent",
             TIME_UNSUPPORTED,
-            f"事件时间（{time_range.raw or grain}）首批只支持明确日期区间（range），当前粒度是 {grain}。",
+            f"事件时间（{time_range.raw or grain}）只支持明确日期区间或按月/季/年分组，当前粒度是 {grain}。",
+        )
+    if grain in EVENT_SERIES_GRAINS and time_range.points:
+        raise CompileError(
+            "intent",
+            TIME_UNSUPPORTED,
+            f"按{grain}分组必须给出完整起止区间，不接受时点列表。",
         )
     if time_range.start is None or time_range.end is None:
         raise CompileError(
@@ -120,14 +135,34 @@ def _build_event_timestamp_condition(
             TIME_UNRESOLVED,
             f"时间区间（{time_range.raw or grain}）缺少起止日期，需要先澄清。",
         )
-    if time_range.start > time_range.end:
+    return build_event_timestamp_range_condition(
+        column, time_range.start, time_range.end, dialect=dialect, raw=time_range.raw or grain
+    )
+
+
+def build_event_timestamp_range_condition(
+    column: exp.Expression,
+    start: date,
+    end: date,
+    *,
+    dialect: str,
+    raw: str = "",
+) -> exp.Expression:
+    """闭区间 ``[start, end]`` 编译为半开区间 ``>= start AND < end + 1 day``。"""
+    if dialect not in {"postgres", "postgresql"}:
+        raise CompileError(
+            "internal",
+            AST_INVALID,
+            f"event_timestamp 时间语义只支持 PostgreSQL 方言，当前是 {dialect!r}。",
+        )
+    if start > end:
         raise CompileError(
             "intent",
             TIME_UNRESOLVED,
-            f"时间区间的开始日期 {time_range.start} 晚于结束日期 {time_range.end}，需要先澄清。",
+            f"时间区间的开始日期 {start} 晚于结束日期 {end}，需要先澄清。",
         )
     try:
-        upper = time_range.end + timedelta(days=1)
+        upper = end + timedelta(days=1)
     except OverflowError as exc:
         raise CompileError(
             "intent",
@@ -135,9 +170,21 @@ def _build_event_timestamp_condition(
             "结束日期过大，无法安全加一天形成半开区间。",
         ) from exc
     return exp.And(
-        this=exp.GTE(this=column.copy(), expression=exp.Literal.string(time_range.start.isoformat())),
+        this=exp.GTE(this=column.copy(), expression=exp.Literal.string(start.isoformat())),
         expression=exp.LT(this=column, expression=exp.Literal.string(upper.isoformat())),
     )
+
+
+def build_period_expression(column: exp.Expression, grain: str) -> exp.Expression:
+    """期间分组表达式：``CAST(DATE_TRUNC('<grain>', <列>) AS DATE)``。
+
+    截断到日期而不是保留 timestamp，输出列才能当日期读；GROUP BY 必须重复
+    同一表达式，不能引用本层别名。
+    """
+    if grain not in EVENT_SERIES_GRAINS:
+        raise CompileError("internal", AST_INVALID, f"不是期间分组粒度：{grain!r}。")
+    truncated = exp.DateTrunc(this=column.copy(), unit=exp.Literal.string(grain))
+    return exp.Cast(this=truncated, to=exp.DataType.build("DATE"))
 
 
 def build_event_timestamp_point_condition(
@@ -165,6 +212,19 @@ def build_event_timestamp_point_condition(
         this=exp.GTE(this=column.copy(), expression=exp.Literal.string(point.isoformat())),
         expression=exp.LT(this=column, expression=exp.Literal.string(upper.isoformat())),
     )
+
+
+def build_event_timestamp_period_condition(
+    column: exp.Expression,
+    start: date,
+    end: date,
+    *,
+    dialect: str,
+) -> exp.Expression:
+    """一个期间的条件：单日走单日半开区间，其余走区间半开区间。"""
+    if start == end:
+        return build_event_timestamp_point_condition(column, start, dialect=dialect)
+    return build_event_timestamp_range_condition(column, start, end, dialect=dialect)
 
 
 def build_event_timestamp_points_condition(

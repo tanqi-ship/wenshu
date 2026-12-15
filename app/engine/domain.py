@@ -57,6 +57,9 @@ CHINOOK_DOMAIN = DomainSpec(
         snapshot_column="invoice_date",
         time_semantics="event_timestamp",
         org_columns={},
+        # Chinook 的维度都在 customer 上：不放开这个开关，Top N 与两区间 delta
+        # 就没有任何能按维度问的入口。关联仍受多对一/右端唯一约束。
+        allow_join_with_delta_and_top_n=True,
     ),
 )
 DOMAIN_SPECS = MappingProxyType({domain.code: domain for domain in (BANK_MINI_DOMAIN, CHINOOK_DOMAIN)})

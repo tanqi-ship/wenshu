@@ -227,3 +227,223 @@
   why_hard: |
     两个事件时点必须各自使用单日半开区间；当前值、基准值和差值三列都要返回。
   covers: [R-TIME-001, R-COMP-001]
+
+- id: CH-013
+  question: "2021年1月1日至2025年12月31日销售额最高的5个国家是哪些？"
+  difficulty: medium
+  standard_sql: |
+    SELECT c.country, SUM(i.total)
+    FROM invoice i JOIN customer c ON i.customer_id = c.customer_id
+    WHERE i.invoice_date >= DATE '2021-01-01' AND i.invoice_date < DATE '2026-01-01'
+    GROUP BY c.country
+    ORDER BY SUM(i.total) DESC, c.country ASC
+    LIMIT 5
+  expected:
+    tables: [invoice, customer]
+    answer_path: event_timestamp
+    columns: [country, sales_amount]
+    rows:
+      - [USA, "523.06"]
+      - [Canada, "303.96"]
+      - [France, "195.10"]
+      - [Brazil, "190.10"]
+      - [Germany, "156.48"]
+  why_hard: |
+    排名在聚合之后；并列按国家升序打破。真值由独立 SQL 算出，与编译器无关。
+  covers: [R-TOPN-001, R-JOIN-001]
+
+- id: CH-014
+  question: "美国客户经理问：同一时间范围销售额最高的5个国家。"
+  difficulty: hard
+  standard_sql: |
+    SELECT c.country, SUM(i.total)
+    FROM invoice i JOIN customer c ON i.customer_id = c.customer_id
+    WHERE i.invoice_date >= DATE '2021-01-01' AND i.invoice_date < DATE '2026-01-01'
+      AND c.country = 'USA'
+    GROUP BY c.country
+    ORDER BY SUM(i.total) DESC, c.country ASC
+    LIMIT 5
+  expected:
+    tables: [invoice, customer]
+    answer_path: event_timestamp
+    columns: [country, sales_amount]
+    rows:
+      - [USA, "523.06"]
+  why_hard: |
+    行策略先于排名：只有一行，不拿其它国家补足 5 行。
+  covers: [R-TOPN-001, R-POLICY-001]
+
+- id: CH-015
+  question: "2023年每月销售额是多少？"
+  difficulty: medium
+  standard_sql: |
+    SELECT CAST(date_trunc('month', i.invoice_date) AS date), SUM(i.total)
+    FROM invoice i
+    WHERE i.invoice_date >= DATE '2023-01-01' AND i.invoice_date < DATE '2024-01-01'
+    GROUP BY CAST(date_trunc('month', i.invoice_date) AS date)
+    ORDER BY 1
+  expected:
+    tables: [invoice]
+    answer_path: event_timestamp
+    columns: [period, sales_amount]
+    rows:
+      - ["2023-01-01", "37.62"]
+      - ["2023-02-01", "37.62"]
+      - ["2023-03-01", "37.62"]
+      - ["2023-04-01", "51.62"]
+      - ["2023-05-01", "42.62"]
+      - ["2023-06-01", "50.62"]
+      - ["2023-07-01", "37.62"]
+      - ["2023-08-01", "37.62"]
+      - ["2023-09-01", "37.62"]
+      - ["2023-10-01", "37.62"]
+      - ["2023-11-01", "23.76"]
+      - ["2023-12-01", "37.62"]
+  why_hard: |
+    12 个月合计 469.58，与 2023 年全年汇总一致（独立 SQL 核对）；2023 年没有空月份。
+  covers: [R-TIME-002]
+
+- id: CH-016
+  question: "2023年每月各客户国家的销售额。"
+  difficulty: hard
+  standard_sql: |
+    SELECT CAST(date_trunc('month', i.invoice_date) AS date), c.country, SUM(i.total)
+    FROM invoice i JOIN customer c ON i.customer_id = c.customer_id
+    WHERE i.invoice_date >= DATE '2023-01-01' AND i.invoice_date < DATE '2024-01-01'
+    GROUP BY CAST(date_trunc('month', i.invoice_date) AS date), c.country
+    ORDER BY 1, 2
+  expected:
+    tables: [invoice, customer]
+    answer_path: event_timestamp
+    columns: [period, country, sales_amount]
+    rows:
+      - ["2023-01-01", Canada, "5.94"]
+      - ["2023-01-01", France, "8.91"]
+      - ["2023-01-01", Portugal, "5.94"]
+      - ["2023-01-01", Spain, "13.86"]
+      - ["2023-01-01", USA, "2.97"]
+      - ["2023-02-01", Belgium, "1.98"]
+      - ["2023-02-01", Brazil, "3.96"]
+      - ["2023-02-01", Canada, "19.80"]
+      - ["2023-02-01", Czech Republic, "2.97"]
+      - ["2023-02-01", USA, "8.91"]
+      - ["2023-03-01", Belgium, "13.86"]
+      - ["2023-03-01", Finland, "1.98"]
+      - ["2023-03-01", France, "0.99"]
+      - ["2023-03-01", India, "8.91"]
+      - ["2023-03-01", Ireland, "1.98"]
+      - ["2023-03-01", Netherlands, "3.96"]
+      - ["2023-03-01", United Kingdom, "5.94"]
+      - ["2023-04-01", Canada, "5.94"]
+      - ["2023-04-01", Germany, "14.91"]
+      - ["2023-04-01", Ireland, "21.86"]
+      - ["2023-04-01", USA, "8.91"]
+      - ["2023-05-01", Brazil, "6.93"]
+      - ["2023-05-01", Czech Republic, "3.96"]
+      - ["2023-05-01", Germany, "1.98"]
+      - ["2023-05-01", Norway, "1.98"]
+      - ["2023-05-01", USA, "27.77"]
+      - ["2023-06-01", Finland, "7.96"]
+      - ["2023-06-01", France, "8.95"]
+      - ["2023-06-01", Netherlands, "8.94"]
+      - ["2023-06-01", Norway, "15.86"]
+      - ["2023-06-01", United Kingdom, "8.91"]
+      - ["2023-07-01", Canada, "8.91"]
+      - ["2023-07-01", France, "13.86"]
+      - ["2023-07-01", USA, "14.85"]
+      - ["2023-08-01", Argentina, "0.99"]
+      - ["2023-08-01", Brazil, "8.91"]
+      - ["2023-08-01", Chile, "1.98"]
+      - ["2023-08-01", Czech Republic, "5.94"]
+      - ["2023-08-01", Germany, "3.96"]
+      - ["2023-08-01", India, "1.98"]
+      - ["2023-08-01", USA, "13.86"]
+      - ["2023-09-01", Finland, "5.94"]
+      - ["2023-09-01", France, "3.96"]
+      - ["2023-09-01", Germany, "3.96"]
+      - ["2023-09-01", India, "13.86"]
+      - ["2023-09-01", Portugal, "0.99"]
+      - ["2023-09-01", Spain, "8.91"]
+      - ["2023-10-01", Canada, "11.88"]
+      - ["2023-10-01", Germany, "13.86"]
+      - ["2023-10-01", USA, "11.88"]
+      - ["2023-11-01", Australia, "1.98"]
+      - ["2023-11-01", Belgium, "8.91"]
+      - ["2023-11-01", Chile, "3.96"]
+      - ["2023-11-01", Germany, "5.94"]
+      - ["2023-11-01", United Kingdom, "2.97"]
+      - ["2023-12-01", Canada, "2.97"]
+      - ["2023-12-01", France, "5.94"]
+      - ["2023-12-01", Germany, "3.96"]
+      - ["2023-12-01", Ireland, "8.91"]
+      - ["2023-12-01", Portugal, "1.98"]
+      - ["2023-12-01", USA, "13.86"]
+  why_hard: |
+    61 行；逐月合计等于 CH-015 的 12 个月值。维表关联不得扩行。
+  covers: [R-TIME-002, R-JOIN-001]
+
+- id: CH-017
+  question: "2023年销售额比2022年多多少？"
+  difficulty: hard
+  standard_sql: |
+    SELECT
+      SUM(CASE WHEN i.invoice_date >= DATE '2023-01-01' AND i.invoice_date < DATE '2024-01-01' THEN i.total ELSE 0 END),
+      SUM(CASE WHEN i.invoice_date >= DATE '2022-01-01' AND i.invoice_date < DATE '2023-01-01' THEN i.total ELSE 0 END),
+      SUM(CASE WHEN i.invoice_date >= DATE '2023-01-01' AND i.invoice_date < DATE '2024-01-01' THEN i.total ELSE 0 END)
+        - SUM(CASE WHEN i.invoice_date >= DATE '2022-01-01' AND i.invoice_date < DATE '2023-01-01' THEN i.total ELSE 0 END)
+    FROM invoice i
+  expected:
+    tables: [invoice]
+    answer_path: event_timestamp
+    columns: [cur_balance, base_balance, delta]
+    rows:
+      - ["469.58", "481.45", "-11.87"]
+  why_hard: |
+    2023 年比 2022 年少 11.87；当前区间是 2023、基准区间是 2022，顺序反了符号就反。
+  covers: [R-TIME-001, R-COMP-001]
+
+- id: CH-018
+  question: "按客户国家看，2023年销售额比2022年多多少？"
+  difficulty: hard
+  standard_sql: |
+    SELECT
+      c.country,
+      SUM(CASE WHEN i.invoice_date >= DATE '2023-01-01' AND i.invoice_date < DATE '2024-01-01' THEN i.total ELSE 0 END),
+      SUM(CASE WHEN i.invoice_date >= DATE '2022-01-01' AND i.invoice_date < DATE '2023-01-01' THEN i.total ELSE 0 END),
+      SUM(CASE WHEN i.invoice_date >= DATE '2023-01-01' AND i.invoice_date < DATE '2024-01-01' THEN i.total ELSE 0 END)
+        - SUM(CASE WHEN i.invoice_date >= DATE '2022-01-01' AND i.invoice_date < DATE '2023-01-01' THEN i.total ELSE 0 END)
+    FROM invoice i JOIN customer c ON i.customer_id = c.customer_id
+    GROUP BY c.country
+    ORDER BY c.country
+  expected:
+    tables: [invoice, customer]
+    answer_path: event_timestamp
+    columns: [country, cur_balance, base_balance, delta]
+    rows:
+      - [Argentina, "0.99", "11.88", "-10.89"]
+      - [Australia, "1.98", "0.99", "0.99"]
+      - [Austria, "0", "27.77", "-27.77"]
+      - [Belgium, "24.75", "0", "24.75"]
+      - [Brazil, "19.80", "41.60", "-21.80"]
+      - [Canada, "55.44", "76.26", "-20.82"]
+      - [Chile, "5.94", "17.91", "-11.97"]
+      - [Czech Republic, "12.87", "9.90", "2.97"]
+      - [Denmark, "0", "6.93", "-6.93"]
+      - [Finland, "15.88", "0", "15.88"]
+      - [France, "42.61", "39.60", "3.01"]
+      - [Germany, "48.57", "25.74", "22.83"]
+      - [Hungary, "0", "32.75", "-32.75"]
+      - [India, "24.75", "17.83", "6.92"]
+      - [Ireland, "32.75", "0", "32.75"]
+      - [Italy, "0", "10.89", "-10.89"]
+      - [Netherlands, "12.90", "1.98", "10.92"]
+      - [Norway, "17.84", "0", "17.84"]
+      - [Poland, "0", "8.91", "-8.91"]
+      - [Portugal, "8.91", "6.93", "1.98"]
+      - [Spain, "22.77", "1.98", "20.79"]
+      - [Sweden, "0", "7.93", "-7.93"]
+      - [USA, "103.01", "102.98", "0.03"]
+      - [United Kingdom, "17.82", "30.69", "-12.87"]
+  why_hard: |
+    24 个国家；某一年没有发票的国家，该年金额为 0（ELSE 0），不是 NULL 也不缺行。
+  covers: [R-COMP-001, R-JOIN-001]

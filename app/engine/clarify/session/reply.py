@@ -95,6 +95,15 @@ def build_reply_messages(
         "source_mode": intent.source_mode,
         "share": {"dimension": intent.share.dimension} if intent.share else None,
     }
+    base = intent.base_time_range
+    if base is not None:
+        # 只在两区间对比时出现；其余请求的消息保持逐字不变，回放键不漂移。
+        confirmed["base_time"] = {
+            "grain": base.grain,
+            "points": [p.isoformat() for p in base.points],
+            "start": base.start.isoformat() if base.start else None,
+            "end": base.end.isoformat() if base.end else None,
+        }
     payload = {
         "protocol_version": prompt_profile.reply_protocol_version,
         "question": state.accepted_question,

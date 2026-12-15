@@ -93,6 +93,9 @@ class Intent:
     raw: Mapping[str, object] = field(default_factory=dict)
     #: 占比独立于时间对比；放在末尾保持旧位置参数顺序。
     share: ShareSpec | None = None
+    #: 两个区间对比时的基准区间（当前区间仍在 ``time_range``）。只配合
+    #: ``comparison="delta"`` 使用；放在末尾保持旧位置参数顺序。
+    base_time_range: TimeRange | None = None
 
     @property
     def needs_monthly_topn(self) -> bool:
@@ -125,6 +128,7 @@ _INTENT_KEYS = frozenset(
         "top_n_grain",
         "source_mode",
         "share",
+        "base_time",
     }
 )
 _TIME_KEYS = frozenset({"grain", "raw", "points", "start", "end"})
@@ -168,9 +172,9 @@ def _choice(value: object, allowed: frozenset[str], what: str) -> str:
     return text
 
 
-def _time_range_from_mapping(raw: object) -> TimeRange:
-    payload = _as_mapping(raw, "time")
-    _reject_unknown_keys(payload, _TIME_KEYS, "time")
+def _time_range_from_mapping(raw: object, what: str = "time") -> TimeRange:
+    payload = _as_mapping(raw, what)
+    _reject_unknown_keys(payload, _TIME_KEYS, what)
 
     points_raw = payload.get("points") or ()
     if isinstance(points_raw, str):
@@ -265,6 +269,11 @@ def intent_from_mapping(data: Mapping[str, object]) -> Intent:
         top_n_grain=str(data.get("top_n_grain") or "").strip() or None,
         source_mode=_choice(source_mode or "plain", _SOURCE_MODES, "source_mode"),  # type: ignore[arg-type]
         share=_share_from_mapping(data["share"]) if data.get("share") is not None else None,
+        base_time_range=(
+            _time_range_from_mapping(data["base_time"], "base_time")
+            if data.get("base_time") is not None
+            else None
+        ),
     )
 
 

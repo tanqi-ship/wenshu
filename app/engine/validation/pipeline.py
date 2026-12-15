@@ -29,6 +29,7 @@ from app.engine.validation.rules import (
     monthly_topn_without_window,
     name_field_in_group_by,
     percentage_metric_scaled,
+    period_grouping_invalid,
     table_count_exceeded,
 )
 from app.engine.validation.safety import find_side_effects, parse_single_statement
@@ -53,7 +54,7 @@ def validate_sql(
     1. **解析** —— 连 SQL 都解析不出来就别往下走
     2. **副作用** —— 只读是硬红线，先于一切业务规则
     3. **名字** —— 表和列是否存在、表是否在检索范围内
-    4. **业务规则** —— C-04 / C-05 / C-06 / C-07 / C-11 / C-12 / R-RATIO-001 / R-ORG-001
+    4. **业务规则** —— C-04 / C-05 / C-06 / C-07 / C-11 / C-12 / C-13 / R-RATIO-001 / R-ORG-001
 
     副作用排在业务规则前面的理由：一个带 DELETE 的 SQL，讨论它 GROUP BY
     对不对没有意义，而且给模型的修复提示会跑偏。
@@ -77,10 +78,11 @@ def validate_sql(
 
     result.extend(percentage_metric_scaled(statement, aliases))
     result.extend(name_field_in_group_by(statement, policy))
-    result.extend(comparison_uses_subquery(statement, policy))
+    result.extend(comparison_uses_subquery(statement, policy, intent))
     result.extend(monthly_topn_without_window(statement, intent))
     result.extend(global_topn_not_truncated(statement, intent))
     result.extend(table_count_exceeded(statement, intent, policy))
+    result.extend(period_grouping_invalid(statement, intent, policy))
     result.extend(join_not_allowed(statement, intent, policy))
     result.extend(share_of_total_invalid(statement, intent, scope, policy))
     result.extend(org_match_not_exact(statement, catalog, policy))

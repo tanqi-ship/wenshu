@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -58,6 +59,9 @@ def _normalize(value: object) -> object:
         return value
     if isinstance(value, bool):
         return value
+    # 期间列（DATE_TRUNC 转 DATE）由驱动返回 date/datetime；真值文件里写 ISO 字符串。
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
     if isinstance(value, (int, float)):
         return Decimal(str(value))
     if isinstance(value, str):

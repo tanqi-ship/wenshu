@@ -275,11 +275,10 @@ def test_chinook_range_sql_compiles_and_passes_independent_validation() -> None:
             time_range=TimeRange(grain="month_end", points=(date(2020, 1, 31), date(2019, 12, 31))),
             comparison="delta",
         ),
-        range_intent(top_n=5),
         range_intent(share=ShareSpec(dimension="客户国家")),
         range_intent(source_mode="report"),
     ],
-    ids=["month_end", "delta", "top_n", "share", "report"],
+    ids=["month_end", "delta", "share", "report"],
 )
 def test_chinook_unsupported_shapes_fail_as_time_unsupported(intent: Intent) -> None:
     with pytest.raises(CompileError) as error:
@@ -291,6 +290,19 @@ def test_chinook_unsupported_shapes_fail_as_time_unsupported(intent: Intent) -> 
             dialect="postgresql",
         )
     assert error.value.code == "TIME_UNSUPPORTED"
+
+
+def test_chinook_range_top_n_without_dimension_fails_before_execution() -> None:
+    # 区间 Top N 已支持（见 test_chinook_shapes.py）；没有排名主体仍是意图不完整。
+    with pytest.raises(CompileError) as error:
+        compile_sql(
+            range_intent(top_n=5),
+            chinook_semantic(),
+            scope=chinook_scope(),
+            policy=CHINOOK_POLICY,
+            dialect="postgresql",
+        )
+    assert error.value.code == "TOPN_DIMENSION_REQUIRED"
 
 
 # ---------------------------------------------------------------------------
@@ -336,17 +348,11 @@ async def test_query_tools_uses_postgres_dialect_and_half_open_range() -> None:
         {
             "metrics": ["销售额"],
             "time": {"grain": "range", "start": "2020-01-01", "end": "2020-01-31"},
-            "top_n": 5,
-            "unresolved": [],
-        },
-        {
-            "metrics": ["销售额"],
-            "time": {"grain": "range", "start": "2020-01-01", "end": "2020-01-31"},
             "share": {"dimension": "客户国家"},
             "unresolved": [],
         },
     ],
-    ids=["month_end", "delta", "top_n", "share"],
+    ids=["month_end", "delta", "share"],
 )
 async def test_query_tools_rejects_unsupported_shapes_before_execution(payload: dict) -> None:
     executor = RecordingExecutor()
@@ -362,6 +368,29 @@ async def test_query_tools_rejects_unsupported_shapes_before_execution(payload: 
     assert result.observation.status == "error"
     assert result.observation.code == "COMPILE_FAILED"
     assert result.observation.details["reason"] == "TIME_UNSUPPORTED"
+    assert executor.sql == []
+
+
+async def test_query_tools_rejects_range_top_n_without_dimension_before_execution() -> None:
+    executor = RecordingExecutor()
+    tools = QueryTools(
+        RuntimeCatalogs("chinook-v1", chinook_semantic(), chinook_physical()),
+        chinook_scope(),
+        executor,  # type: ignore[arg-type]
+        question="2020年销售额",
+        dialect="postgresql",
+        policy=CHINOOK_POLICY,
+    )
+    payload = {
+        "metrics": ["销售额"],
+        "time": {"grain": "range", "start": "2020-01-01", "end": "2020-01-31"},
+        "top_n": 5,
+        "unresolved": [],
+    }
+    result = await tools.call("execute_intent", json.dumps({"intent": payload}))
+    assert result.observation.status == "error"
+    assert result.observation.code == "COMPILE_FAILED"
+    assert result.observation.details["reason"] == "TOPN_DIMENSION_REQUIRED"
     assert executor.sql == []
 
 

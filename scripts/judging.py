@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -128,8 +129,19 @@ def match_by_column_name(rows: QueryRows, expected: Mapping[str, object]) -> boo
     return all(_numbers_close(first[indexes[str(key)]], value) for key, value in expected.items())
 
 
+def _as_text(value: object) -> object:
+    """非数值单元格的比较口径：日期/时间按 ISO 字符串比较，其余原样。"""
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return value
+
+
 def match_rows(rows: QueryRows, expected: Sequence[Mapping[str, object]]) -> bool:
-    """多行：行数相等，按顺序逐行按列名比对；数值用容差，其余精确相等。"""
+    """多行：行数相等，按顺序逐行按列名比对；数值用容差，其余精确相等。
+
+    期间列（``DATE_TRUNC`` 转 DATE）由驱动返回 ``date``，题集里写 ISO 字符串；
+    两者按 ISO 文本比较，其余非数值单元格仍要求精确相等。
+    """
     if len(rows.rows) != len(expected):
         return False
     for actual, spec in zip(rows.rows, expected, strict=True):
@@ -141,7 +153,7 @@ def match_rows(rows: QueryRows, expected: Sequence[Mapping[str, object]]) -> boo
             if _as_decimal(value) is not None:
                 if not _numbers_close(cell, value):
                     return False
-            elif cell != value:
+            elif _as_text(cell) != _as_text(value):
                 return False
     return True
 

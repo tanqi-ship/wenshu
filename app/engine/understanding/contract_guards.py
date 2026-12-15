@@ -46,26 +46,29 @@ def _drop_generic_question_fragments(data: dict) -> dict:
     return _with_unresolved(data, kept)
 
 
+def _valid_delta(time: object, base: object, comparison: object) -> bool:
+    """delta 的两种合法形状：两个单日时点，或两个完整区间（time + base_time）。"""
+    if comparison != "delta" or not isinstance(time, dict):
+        return False
+    if time.get("grain") == "day" and base is None:
+        return len(time.get("points") or []) == 2
+    if time.get("grain") == "range" and isinstance(base, dict) and base.get("grain") == "range":
+        return all(isinstance(obj.get(key), str) for obj in (time, base) for key in ("start", "end"))
+    return False
+
+
 def _guard_delta(question: str, data: dict) -> dict:
     match = _DELTA_CUE.search(question)
     if match is None:
         return data
-    time = data.get("time")
-    comparison = data.get("comparison")
-    valid = (
-        comparison == "delta"
-        and isinstance(time, dict)
-        and time.get("grain") == "day"
-        and len(time.get("points") or []) == 2
-    )
-    if valid:
+    if _valid_delta(data.get("time"), data.get("base_time"), data.get("comparison")):
         return data
     fragment = match.group(0)
     fragments = _unresolved(data)
     if fragment not in fragments:
         fragments.append(fragment)
-    # 不保留一个可能被误当成普通区间的 time/comparison；交给澄清。
-    return {**data, "time": None, "comparison": None, "unresolved": fragments}
+    # 不保留一个可能被误当成普通区间的 time/comparison/base_time；交给澄清。
+    return {**data, "time": None, "base_time": None, "comparison": None, "unresolved": fragments}
 
 
 def _guard_relative_time(data: dict) -> dict:

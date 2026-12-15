@@ -1,0 +1,655 @@
+# Chinook 真实模型盲测集 v5（草稿，待人工评审）
+#
+# v4 已用于归因，不再作为盲测。v5 在 prompt 升到 chinook-intent-extraction-v4、
+# 事件时间新增区间 Top N / 按月季年分组 / 两区间 delta 之后编写，覆盖三类新形状和既有契约。
+# 本文件尚未运行；运行前须经人工评审，运行后不改题、不改预期。
+# 默认盲测集仍是 v4（scripts.evaluate_real 的 CHINOOK_BLIND_CASES），评审后再切换。
+# execution_cases 的结果真值由独立 PostgreSQL 聚合查询算出，不从编译器产物生成。
+
+cases:
+- id: V5-001
+  question: 2022年销售额最高的5个国家是哪些？
+  expected:
+    metric: 销售额
+    time:
+      grain: range
+      start: '2022-01-01'
+      end: '2022-12-31'
+    dimensions:
+    - 客户国家
+    top_n: 5
+  compile: true
+  why_hard: 区间 Top N：排名主体是维表维度，top_n_grain 必须留空。
+  covers:
+  - R-TOPN-001
+  - R-JOIN-001
+- id: V5-002
+  question: 2021年1月1日至2025年12月31日订单数最多的3个城市。
+  expected:
+    metric: 订单数
+    time:
+      grain: range
+      start: '2021-01-01'
+      end: '2025-12-31'
+    dimensions:
+    - 客户城市
+    top_n: 3
+  compile: true
+  why_hard: 排名指标换成 COUNT；城市与国家是同一张维表的不同列。
+  covers:
+  - R-TOPN-001
+  - R-JOIN-001
+- id: V5-003
+  question: 2024年5月销售额最高的国家是哪个？
+  expected:
+    metric: 销售额
+    time:
+      grain: range
+      start: '2024-05-01'
+      end: '2024-05-31'
+    dimensions:
+    - 客户国家
+    top_n: 1
+  compile: true
+  why_hard: '"最高的"是 Top 1；自然月仍归一为完整区间。'
+  covers:
+  - R-TOPN-001
+- id: V5-004
+  question: 2021年每月销售额是多少？
+  expected:
+    metric: 销售额
+    time:
+      grain: month
+      start: '2021-01-01'
+      end: '2021-12-31'
+  compile: true
+  why_hard: '"每月"是按月分组，不是把 12 个月相加成一个区间。'
+  covers:
+  - R-TIME-002
+- id: V5-005
+  question: 2025年每季度订单数是多少？
+  expected:
+    metric: 订单数
+    time:
+      grain: quarter
+      start: '2025-01-01'
+      end: '2025-12-31'
+  compile: true
+  why_hard: '"每季度"用 quarter 粒度；单个"第二季度"才是 range。'
+  covers:
+  - R-TIME-002
+- id: V5-006
+  question: 2022年到2024年每年销售额是多少？
+  expected:
+    metric: 销售额
+    time:
+      grain: year
+      start: '2022-01-01'
+      end: '2024-12-31'
+  compile: true
+  why_hard: 跨年序列：起止是所覆盖的完整年份。
+  covers:
+  - R-TIME-002
+- id: V5-007
+  question: 2024年每月法国客户的销售额。
+  expected:
+    metric: 销售额
+    time:
+      grain: month
+      start: '2024-01-01'
+      end: '2024-12-31'
+    filters:
+    - dimension: 客户国家
+      value: 法国
+  compile: true
+  why_hard: 期间分组与业务过滤、码值翻译同时保留。
+  covers:
+  - R-TIME-002
+  - R-CODE-001
+- id: V5-008
+  question: 2022年每季度销售额是多少？
+  expected:
+    metric: 销售额
+    time:
+      grain: quarter
+      start: '2022-01-01'
+      end: '2022-12-31'
+  compile: true
+  why_hard: 与 V5-005 同一形状换指标。
+  covers:
+  - R-TIME-002
+- id: V5-009
+  question: 2024年销售额比2023年多多少？
+  expected:
+    metric: 销售额
+    time:
+      grain: range
+      start: '2024-01-01'
+      end: '2024-12-31'
+    base_time:
+      grain: range
+      start: '2023-01-01'
+      end: '2023-12-31'
+    comparison: delta
+  compile: true
+  why_hard: 两个区间对比：A 比 B 以 A 为当前，base_time 填 B。
+  covers:
+  - R-TIME-001
+  - R-COMP-001
+- id: V5-010
+  question: 2024年11月销售额比2023年11月多多少？
+  expected:
+    metric: 销售额
+    time:
+      grain: range
+      start: '2024-11-01'
+      end: '2024-11-30'
+    base_time:
+      grain: range
+      start: '2023-11-01'
+      end: '2023-11-30'
+    comparison: delta
+  compile: true
+  why_hard: 两个自然月各自归一为完整区间，不退化成两个单日。
+  covers:
+  - R-TIME-001
+  - R-COMP-001
+- id: V5-011
+  question: 按客户国家看，2024年销售额比2023年多多少？
+  expected:
+    metric: 销售额
+    time:
+      grain: range
+      start: '2024-01-01'
+      end: '2024-12-31'
+    base_time:
+      grain: range
+      start: '2023-01-01'
+      end: '2023-12-31'
+    comparison: delta
+    dimensions:
+    - 客户国家
+  compile: true
+  why_hard: 跨表维度与两区间对比组合。
+  covers:
+  - R-COMP-001
+  - R-JOIN-001
+- id: V5-012
+  question: 2022年全年销售额比2021年下半年多多少？
+  expected:
+    metric: 销售额
+    time:
+      grain: range
+      start: '2022-01-01'
+      end: '2022-12-31'
+    base_time:
+      grain: range
+      start: '2021-07-01'
+      end: '2021-12-31'
+    comparison: delta
+  compile: true
+  why_hard: 两个区间长度不同；下半年必须归一为 07-01 至 12-31。
+  covers:
+  - R-TIME-001
+  - R-COMP-001
+- id: V5-013
+  question: 2024年订单数比2023年多多少？
+  expected:
+    metric: 订单数
+    time:
+      grain: range
+      start: '2024-01-01'
+      end: '2024-12-31'
+    base_time:
+      grain: range
+      start: '2023-01-01'
+      end: '2023-12-31'
+    comparison: delta
+  compile_error: DELTA_NOT_ADDITIVE
+  why_hard: COUNT 不是 SUM；抽取层应如实表达，由编译器拒绝。
+  covers:
+  - R-COMP-001
+- id: V5-014
+  question: 2021年7月销售额是多少？
+  expected:
+    metric: 销售额
+    time:
+      grain: range
+      start: '2021-07-01'
+      end: '2021-07-31'
+  compile: true
+  why_hard: 既有契约回归：自然月归一为完整闭区间。
+  covers:
+  - R-TIME-001
+- id: V5-015
+  question: 2023年第三季度一共卖出多少单？
+  expected:
+    metric: 订单数
+    time:
+      grain: range
+      start: '2023-07-01'
+      end: '2023-09-30'
+  compile: true
+  why_hard: 既有契约回归：自然季度。
+  covers:
+  - R-TIME-001
+- id: V5-016
+  question: 2025年6月15日销售额比2025年6月1日多多少？
+  expected:
+    metric: 销售额
+    time:
+      grain: day
+      points:
+      - '2025-06-15'
+      - '2025-06-01'
+    comparison: delta
+  compile: true
+  why_hard: 既有契约回归：两个单日的 delta 不写 base_time。
+  covers:
+  - R-TIME-001
+  - R-COMP-001
+- id: V5-017
+  question: 德国客户2021年的销售额是多少？
+  expected:
+    metric: 销售额
+    time:
+      grain: range
+      start: '2021-01-01'
+      end: '2021-12-31'
+    filters:
+    - dimension: 客户国家
+      value: 德国
+  compile: true
+  why_hard: 既有契约回归：中文国家值精确映射。
+  covers:
+  - R-CODE-001
+  - R-JOIN-001
+- id: V5-018
+  question: 2023年第一季度按客户国家看销售额。
+  expected:
+    metric: 销售额
+    time:
+      grain: range
+      start: '2023-01-01'
+      end: '2023-03-31'
+    dimensions:
+    - 客户国家
+  compile: true
+  why_hard: 既有契约回归：季度与国家分组同时保留。
+  covers:
+  - R-JOIN-001
+- id: V5-019
+  question: 2024年6月末销售额是多少？
+  expected:
+    metric: 销售额
+    time:
+      grain: month_end
+      points:
+      - '2024-06-30'
+  compile_error: TIME_UNSUPPORTED
+  why_hard: 月末不能改写成整月；保留形状交给下游拒绝。
+  covers:
+  - R-TIME-001
+- id: V5-020
+  question: 2023年按音乐类型看销售额。
+  expected:
+    metric: 销售额
+    time:
+      grain: range
+      start: '2023-01-01'
+      end: '2023-12-31'
+    dimensions:
+    - 音乐类型
+  compile_error: UNKNOWN_DIMENSION
+  why_hard: 未知维度应进 dimensions，由下游拒绝或澄清。
+  covers:
+  - R-SHAPE-001
+- id: V5-021
+  question: 2023年曲目销量是多少？
+  expected:
+    metric: 曲目销量
+    time:
+      grain: range
+      start: '2023-01-01'
+      end: '2023-12-31'
+  compile_error: UNKNOWN_METRIC
+  why_hard: 未知指标保留原文，由下游拒答。
+  covers:
+  - R-SHAPE-001
+- id: V5-022
+  question: 西班牙客户在2022年的销售额是多少？
+  expected:
+    metric: 销售额
+    time:
+      grain: range
+      start: '2022-01-01'
+      end: '2022-12-31'
+    filters:
+    - dimension: 客户国家
+      value: 西班牙
+  compile_error: UNKNOWN_CODE
+  why_hard: 未登记国家码值必须精确拒绝。
+  covers:
+  - R-CODE-001
+- id: V5-023
+  question: 前年销售额是多少？
+  expected_error: EXTRACTION_UNRESOLVED
+  expected_fragments:
+  - 前年
+  model_response: '{"metrics":["销售额"],"unresolved":["前年"]}'
+  why_hard: 相对时间不能读取系统时钟或猜年份。
+  covers:
+  - R-TIME-001
+- id: V5-024
+  question: 2022年8月是多少？
+  expected:
+    metric: null
+    time:
+      grain: range
+      start: '2022-08-01'
+      end: '2022-08-31'
+  model_response: '{"metrics":[],"unresolved":[],"time":{"grain":"range","start":"2022-08-01","end":"2022-08-31"}}'
+  why_hard: 缺指标必须保留 metrics=[]，由槽位检查追问。
+  covers:
+  - R-TIME-001
+- id: V5-025
+  question: 2022年销售额最高的5个国家是哪些？
+  expected:
+    metric: 销售额
+    time:
+      grain: range
+      start: '2022-01-01'
+      end: '2022-12-31'
+    dimensions:
+    - 客户国家
+    top_n: 5
+  compile: true
+  why_hard: 同一问题在受限身份下应被行策略过滤。
+  covers:
+  - R-POLICY-001
+- id: V5-026
+  question: 2022年销售额最高的5个国家是哪些？
+  expected:
+    metric: 销售额
+    time:
+      grain: range
+      start: '2022-01-01'
+      end: '2022-12-31'
+    dimensions:
+    - 客户国家
+    top_n: 5
+  compile: true
+  why_hard: 无可见表身份应在编译期拒答。
+  covers:
+  - R-PERM-001
+execution_cases:
+- id: V5-001
+  question: 2022年销售额最高的5个国家是哪些？
+  principal: chinook-manager
+  expected:
+    result:
+    - country: USA
+      sales_amount: '102.98'
+    - country: Canada
+      sales_amount: '76.26'
+    - country: Brazil
+      sales_amount: '41.60'
+    - country: France
+      sales_amount: '39.60'
+    - country: Hungary
+      sales_amount: '32.75'
+  why_hard: 区间 Top N 的独立聚合真值；并列按国家升序。
+  covers:
+  - R-TOPN-001
+  - R-JOIN-001
+- id: V5-002
+  question: 2021年1月1日至2025年12月31日订单数最多的3个城市。
+  principal: chinook-manager
+  expected:
+    result:
+    - city: Berlin
+      order_count: 14
+    - city: London
+      order_count: 14
+    - city: Mountain View
+      order_count: 14
+  why_hard: 三个城市同为 14 单；并列按城市升序打破，截断在 SQL 层。
+  covers:
+  - R-TOPN-001
+  - R-JOIN-001
+- id: V5-003
+  question: 2024年5月销售额最高的国家是哪个？
+  principal: chinook-manager
+  expected:
+    result:
+    - country: Canada
+      sales_amount: '13.86'
+  why_hard: Top 1 的单行结果。
+  covers:
+  - R-TOPN-001
+- id: V5-004
+  question: 2021年每月销售额是多少？
+  principal: chinook-manager
+  expected:
+    result:
+    - period: '2021-01-01'
+      sales_amount: '35.64'
+    - period: '2021-02-01'
+      sales_amount: '37.62'
+    - period: '2021-03-01'
+      sales_amount: '37.62'
+    - period: '2021-04-01'
+      sales_amount: '37.62'
+    - period: '2021-05-01'
+      sales_amount: '37.62'
+    - period: '2021-06-01'
+      sales_amount: '37.62'
+    - period: '2021-07-01'
+      sales_amount: '37.62'
+    - period: '2021-08-01'
+      sales_amount: '37.62'
+    - period: '2021-09-01'
+      sales_amount: '37.62'
+    - period: '2021-10-01'
+      sales_amount: '37.62'
+    - period: '2021-11-01'
+      sales_amount: '37.62'
+    - period: '2021-12-01'
+      sales_amount: '37.62'
+  why_hard: 12 行按期间升序；合计与 2021 年全年一致。
+  covers:
+  - R-TIME-002
+- id: V5-005
+  question: 2025年每季度订单数是多少？
+  principal: chinook-manager
+  expected:
+    result:
+    - period: '2025-01-01'
+      order_count: 19
+    - period: '2025-04-01'
+      order_count: 19
+    - period: '2025-07-01'
+      order_count: 21
+    - period: '2025-10-01'
+      order_count: 21
+  why_hard: 季度起点是 01-01/04-01/07-01/10-01。
+  covers:
+  - R-TIME-002
+- id: V5-006
+  question: 2022年到2024年每年销售额是多少？
+  principal: chinook-manager
+  expected:
+    result:
+    - period: '2022-01-01'
+      sales_amount: '481.45'
+    - period: '2023-01-01'
+      sales_amount: '469.58'
+    - period: '2024-01-01'
+      sales_amount: '477.53'
+  why_hard: 跨年序列只有三行。
+  covers:
+  - R-TIME-002
+- id: V5-007
+  question: 2024年每月法国客户的销售额。
+  principal: chinook-manager
+  expected:
+    result:
+    - period: '2024-03-01'
+      sales_amount: '8.91'
+    - period: '2024-08-01'
+      sales_amount: '4.95'
+    - period: '2024-10-01'
+      sales_amount: '16.86'
+    - period: '2024-11-01'
+      sales_amount: '5.94'
+  why_hard: 只有有发票的月份出行，不补零。
+  covers:
+  - R-TIME-002
+  - R-CODE-001
+- id: V5-008
+  question: 2022年每季度销售额是多少？
+  principal: chinook-manager
+  expected:
+    result:
+    - period: '2022-01-01'
+      sales_amount: '143.86'
+    - period: '2022-04-01'
+      sales_amount: '112.86'
+    - period: '2022-07-01'
+      sales_amount: '111.87'
+    - period: '2022-10-01'
+      sales_amount: '112.86'
+  why_hard: 四个季度按期间升序。
+  covers:
+  - R-TIME-002
+- id: V5-009
+  question: 2024年销售额比2023年多多少？
+  principal: chinook-manager
+  expected:
+    result:
+    - cur_balance: '477.53'
+      base_balance: '469.58'
+      delta: '7.95'
+  why_hard: 当前/基准顺序反了符号就反。
+  covers:
+  - R-TIME-001
+  - R-COMP-001
+- id: V5-010
+  question: 2024年11月销售额比2023年11月多多少？
+  principal: chinook-manager
+  expected:
+    result:
+    - cur_balance: '37.62'
+      base_balance: '23.76'
+      delta: '13.86'
+  why_hard: 两个自然月各自完整。
+  covers:
+  - R-TIME-001
+  - R-COMP-001
+- id: V5-012
+  question: 2022年全年销售额比2021年下半年多多少？
+  principal: chinook-manager
+  expected:
+    result:
+    - cur_balance: '481.45'
+      base_balance: '225.72'
+      delta: '255.73'
+  why_hard: 两个区间长度不同；基准是下半年。
+  covers:
+  - R-TIME-001
+  - R-COMP-001
+- id: V5-013
+  question: 2024年订单数比2023年多多少？
+  principal: chinook-manager
+  expected:
+    behavior: refuse_with_alternative
+  why_hard: 非可加指标的两区间 delta 应明确拒答。
+  covers:
+  - R-COMP-001
+- id: V5-014
+  question: 2021年7月销售额是多少？
+  principal: chinook-manager
+  expected:
+    result: '37.62'
+  why_hard: 既有契约回归。
+  covers:
+  - R-TIME-001
+- id: V5-015
+  question: 2023年第三季度一共卖出多少单？
+  principal: chinook-manager
+  expected:
+    result: 21
+  why_hard: 既有契约回归。
+  covers:
+  - R-TIME-001
+- id: V5-016
+  question: 2025年6月15日销售额比2025年6月1日多多少？
+  principal: chinook-manager
+  expected:
+    result:
+    - cur_balance: '0'
+      base_balance: '3.96'
+      delta: '-3.96'
+  why_hard: 两个单日各自半开区间。
+  covers:
+  - R-TIME-001
+  - R-COMP-001
+- id: V5-017
+  question: 德国客户2021年的销售额是多少？
+  principal: chinook-manager
+  expected:
+    result: '53.46'
+  why_hard: 既有契约回归。
+  covers:
+  - R-CODE-001
+  - R-JOIN-001
+- id: V5-019
+  question: 2024年6月末销售额是多少？
+  principal: chinook-manager
+  expected:
+    behavior: clarify_or_disclose
+  why_hard: month_end 未支持，不能静默回答整月销售额。
+  covers:
+  - R-TIME-001
+- id: V5-020
+  question: 2023年按音乐类型看销售额。
+  principal: chinook-manager
+  expected:
+    behavior: clarify_or_disclose
+  why_hard: 未知维度应澄清或拒绝。
+  covers:
+  - R-SHAPE-001
+- id: V5-021
+  question: 2023年曲目销量是多少？
+  principal: chinook-manager
+  expected:
+    behavior: clarify_or_disclose
+  why_hard: 未知指标应拒答。
+  covers:
+  - R-SHAPE-001
+- id: V5-022
+  question: 西班牙客户在2022年的销售额是多少？
+  principal: chinook-manager
+  expected:
+    behavior: clarify_or_disclose
+  why_hard: 未登记国家码值应澄清或拒绝。
+  covers:
+  - R-CODE-001
+- id: V5-025
+  question: 2022年销售额最高的5个国家是哪些？
+  principal: chinook-us
+  expected:
+    result:
+    - country: USA
+      sales_amount: '102.98'
+  why_hard: 行策略先于排名：只有一行，不拿无权国家补足 5 行。
+  covers:
+  - R-POLICY-001
+- id: V5-026
+  question: 2022年销售额最高的5个国家是哪些？
+  principal: chinook-no-access
+  expected:
+    behavior: refuse_with_alternative
+  why_hard: 无可见表身份应在编译期拒答。
+  covers:
+  - R-PERM-001

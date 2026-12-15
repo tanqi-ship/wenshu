@@ -25,6 +25,7 @@ from app.engine.compiler.errors import (
     CompileError,
 )
 from app.engine.semantic.models import Intent
+from app.engine.validation.policy import TimeSemantics
 
 
 def resolve_monthly_topn(intent: Intent) -> tuple[date, ...] | None:
@@ -80,11 +81,14 @@ def resolve_topn_shape(intent: Intent) -> str:
     return "monthly"
 
 
-def resolve_global_topn(intent: Intent) -> date | None:
+def resolve_global_topn(intent: Intent, *, time_semantics: TimeSemantics = "snapshot_date") -> date | None:
     """返回全局 Top N 的唯一统计时点；None 表示这条 Intent 不是全局 Top N 形状。
 
-    只接受**一个明确时点**。区间和逐月粒度一律拒绝：它们在单时点语义下
+    快照语义只接受**一个明确时点**。区间和逐月粒度一律拒绝：它们在单时点语义下
     会把多个快照日的余额加成一个数，跑得通、数字挺大、只有口径是错的。
+
+    事件时间没有"快照时点"：一个完整区间本身就是一个统计期间，聚合后排序截断
+    即可。返回值只用作"是全局 Top N"的标记，事件时间下返回区间开始日期。
     """
     if intent.top_n is None or intent.top_n_grain is not None:
         return None
@@ -101,6 +105,20 @@ def resolve_global_topn(intent: Intent) -> date | None:
     time = intent.time_range
     if time is None:
         raise CompileError("intent", TIME_UNRESOLVED, "全局 Top N 缺少统计时间。")
+    if time_semantics == "event_timestamp":
+        if time.grain != "range" or time.points or time.start is None or time.end is None:
+            raise CompileError(
+                "intent",
+                TOPN_TIME_UNSUPPORTED,
+                "事件时间的全局 Top N 只支持一个完整的日期区间。",
+            )
+        if time.start > time.end:
+            raise CompileError(
+                "intent",
+                TOPN_TIME_UNSUPPORTED,
+                "统计时间的开始日期不能晚于结束日期。",
+            )
+        return time.start
     if time.grain not in {"month_end", "day"}:
         raise CompileError(
             "intent",

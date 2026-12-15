@@ -11,7 +11,8 @@ def test_share_is_optional_and_keeps_existing_field_order():
     assert Intent().share is None
     assert intent_from_mapping({}).share is None
     assert intent_from_mapping({"share": None}).share is None
-    assert [f.name for f in fields(Intent)][-3:] == ["confidence", "raw", "share"]
+    # share 与 base_time_range 都只追加在末尾，旧位置参数顺序不变。
+    assert [f.name for f in fields(Intent)][-4:] == ["confidence", "raw", "share", "base_time_range"]
 
 
 def test_share_mapping_keeps_business_dimension_not_sql():

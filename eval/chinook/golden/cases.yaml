@@ -235,7 +235,7 @@
     城市码值「柏林」必须翻译成 Berlin；与客户国家走同一张维表但不同列。
 
 - id: G-115
-  shape: unsupported_topn
+  shape: topn_without_dimension
   intent:
     metric: 销售额
     time:
@@ -243,10 +243,11 @@
       start: "2021-01-01"
       end: "2025-12-31"
     top_n: 5
-  expected_compile_error: intent/TIME_UNSUPPORTED
-  covers: [R-SHAPE-001]
+  expected_compile_error: intent/TOPN_DIMENSION_REQUIRED
+  covers: [R-TOPN-001]
   why_hard: |
-    Chinook 首批不支持 Top N；必须在编译期拒绝，执行器零调用。
+    区间 Top N 已支持，但没有排名主体时仍必须拒绝：没有维度就只剩一行汇总，
+    "前 5"无从谈起；执行器零调用。
 
 - id: G-116
   shape: unsupported_delta
@@ -407,3 +408,211 @@
   covers: [R-COMP-001]
   why_hard: |
     COUNT 不是 SUM，分段计数相减没有既定的 delta 口径；必须拒绝而不是生成可执行 SQL。
+
+- id: G-127
+  shape: event_timestamp_range_topn_country
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+    dimensions: [客户国家]
+    top_n: 5
+  golden: G-127.sql
+  eval_case: CH-013
+  covers: [R-TOPN-001, R-JOIN-001]
+  why_hard: |
+    区间 Top N 先聚合再排序截断；国家在维表上，排名主体必须来自唯一关联。
+    并列按国家升序打破；截断必须发生在 SQL 层，不能返回全部国家再由上层裁剪。
+
+- id: G-128
+  shape: event_timestamp_range_topn_country_policy
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+    dimensions: [客户国家]
+    top_n: 5
+  scope:
+    tables: [invoice, customer]
+    row_policies:
+      - table: customer
+        column: country
+        operator: eq
+        values: [USA]
+  golden: G-128.sql
+  eval_case: CH-014
+  covers: [R-TOPN-001, R-POLICY-001]
+  why_hard: |
+    行策略在排名前生效：受限用户只能看到美国一行，不足 5 个不拿无权行补齐。
+
+- id: G-129
+  shape: event_timestamp_monthly_series
+  intent:
+    metric: 销售额
+    time:
+      grain: month
+      start: "2023-01-01"
+      end: "2023-12-31"
+  golden: G-129.sql
+  eval_case: CH-015
+  covers: [R-TIME-002]
+  why_hard: |
+    按月分组必须截断时间列后再 GROUP BY；直接按原始时间戳分组会让每张发票各占一行。
+    WHERE 仍是完整区间的半开边界，结束日当天计入。没有发票的月份不出行，不补零。
+
+- id: G-130
+  shape: event_timestamp_monthly_series_country
+  intent:
+    metric: 销售额
+    time:
+      grain: month
+      start: "2023-01-01"
+      end: "2023-12-31"
+    dimensions: [客户国家]
+  golden: G-130.sql
+  eval_case: CH-016
+  covers: [R-TIME-002, R-JOIN-001]
+  why_hard: |
+    期间列与维表维度同时分组；输出按期间、再按国家升序，顺序确定。
+
+- id: G-131
+  shape: event_timestamp_range_delta
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2023-01-01"
+      end: "2023-12-31"
+    base_time:
+      grain: range
+      start: "2022-01-01"
+      end: "2022-12-31"
+    comparison: delta
+  golden: G-131.sql
+  eval_case: CH-017
+  covers: [R-TIME-001, R-COMP-001]
+  why_hard: |
+    两个区间各自编译成半开区间，WHERE 用 OR 一次筛出；当前值、基准值、差值三列，
+    CASE 条件在 SUM 参数内部，差值重复写两遍完整表达式。基准区间不能被丢掉。
+
+- id: G-132
+  shape: event_timestamp_range_delta_country
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2023-01-01"
+      end: "2023-12-31"
+    base_time:
+      grain: range
+      start: "2022-01-01"
+      end: "2022-12-31"
+    comparison: delta
+    dimensions: [客户国家]
+  golden: G-132.sql
+  eval_case: CH-018
+  covers: [R-COMP-001, R-JOIN-001]
+  why_hard: |
+    跨表维度与两个区间对比组合：关联必须多对一且右端唯一，否则每个国家的金额会被放大。
+
+- id: G-133
+  shape: unsupported_monthly_topn
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+    dimensions: [客户国家]
+    top_n: 3
+    top_n_grain: month
+  expected_compile_error: intent/TOPN_TIME_UNSUPPORTED
+  covers: [R-TOPN-001]
+  why_hard: |
+    事件时间没有月末快照可分区；每月 Top N 需要按期间分区排名，本轮不支持，必须明确拒绝。
+
+- id: G-134
+  shape: unsupported_series_top_n
+  intent:
+    metric: 销售额
+    time:
+      grain: month
+      start: "2023-01-01"
+      end: "2023-12-31"
+    dimensions: [客户国家]
+    top_n: 3
+  expected_compile_error: intent/TOPN_UNSUPPORTED
+  covers: [R-TOPN-001]
+  why_hard: |
+    按月分组再取全局前 N 语义不清（是每月前 N 还是全年前 N）；不能静默按其中一种出数。
+
+- id: G-135
+  shape: unsupported_series_delta
+  intent:
+    metric: 销售额
+    time:
+      grain: month
+      start: "2023-01-01"
+      end: "2023-12-31"
+    base_time:
+      grain: range
+      start: "2022-01-01"
+      end: "2022-12-31"
+    comparison: delta
+  expected_compile_error: intent/TIME_UNSUPPORTED
+  covers: [R-SHAPE-001]
+  why_hard: |
+    按月分组与两个区间对比是两种不同的 SQL 形状；混用会让"每月的差值"口径不明。
+
+- id: G-136
+  shape: range_delta_without_base
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2023-01-01"
+      end: "2023-12-31"
+    comparison: delta
+  expected_compile_error: intent/TIME_UNSUPPORTED
+  covers: [R-COMP-001]
+  why_hard: |
+    说了 delta 却只有当前区间：放过去会把基准期间悄悄丢掉，算成单区间汇总。
+
+- id: G-137
+  shape: base_time_without_comparison
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2023-01-01"
+      end: "2023-12-31"
+    base_time:
+      grain: range
+      start: "2022-01-01"
+      end: "2022-12-31"
+  expected_compile_error: intent/BASE_TIME_WITHOUT_COMPARISON
+  covers: [R-COMP-001]
+  why_hard: |
+    给了基准区间却没说怎么比；必须拒绝，不能猜成 delta 或把基准区间忽略掉。
+
+- id: G-138
+  shape: range_delta_non_additive
+  intent:
+    metric: 订单数
+    time:
+      grain: range
+      start: "2023-01-01"
+      end: "2023-12-31"
+    base_time:
+      grain: range
+      start: "2022-01-01"
+      end: "2022-12-31"
+    comparison: delta
+  expected_compile_error: type_check/DELTA_NOT_ADDITIVE
+  covers: [R-COMP-001]
+  why_hard: |
+    COUNT 不是 SUM；分段计数相减没有既定口径，必须拒绝而不是生成可执行 SQL。

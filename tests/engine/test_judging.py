@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -456,3 +457,25 @@ def test_match_single_null_requires_exactly_one_null_cell() -> None:
     assert match_single_null(QueryRows(("sales_amount",), ((None,),), False))
     assert not match_single_null(QueryRows(("sales_amount",), ((Decimal("0"),),), False))
     assert not match_single_null(QueryRows(("a", "b"), ((None, None),), False))
+
+
+def test_multi_row_mapping_compares_period_dates_with_iso_strings() -> None:
+    rows = QueryRows(
+        columns=("period", "sales_amount"),
+        rows=((date(2023, 1, 1), Decimal("37.62")), (date(2023, 2, 1), Decimal("37.62"))),
+        truncated=False,
+    )
+    expected = {
+        "result": [
+            {"period": "2023-01-01", "sales_amount": "37.62"},
+            {"period": "2023-02-01", "sales_amount": "37.62"},
+        ]
+    }
+    assert judge_execution({"expected": expected}, _answer(rows)).ok
+    wrong = {
+        "result": [
+            {"period": "2023-01-01", "sales_amount": "37.62"},
+            {"period": "2023-03-01", "sales_amount": "37.62"},
+        ]
+    }
+    assert not judge_execution({"expected": wrong}, _answer(rows)).ok

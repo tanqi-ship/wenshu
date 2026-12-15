@@ -17,6 +17,7 @@
     R-TOPN-001  Top N 必须在 SQL 层生效：每月靠分区窗口，全局靠排序截断（C-12）
     R-TBL-001   ETL 明细分支最多 2 张表                  （C-04）
     R-JOIN-001  报表 / UNION 分支禁止 JOIN               （C-06）
+    R-TIME-002  按月/季/年分组必须截断时间列后分组        （C-13）
     R-RATIO-001 占比整体分母与分层过滤（实现在 ratio.py）
     R-ORG-001   机构原值等值匹配（实现在 org.py / org_sources.py）
 """
@@ -32,6 +33,7 @@ from app.engine.validation.policy import ValidationPolicy
 from app.engine.validation.problems import Problem
 
 _RANK_FUNCTIONS = frozenset({"row_number", "rank", "dense_rank", "ntile", "percent_rank", "cume_dist"})
+_PERIOD_GRAINS = frozenset({"month", "quarter", "year"})
 
 
 # ---------------------------------------------------------------------------
@@ -138,6 +140,7 @@ def percentage_metric_scaled(
 def comparison_uses_subquery(
     statement: exp.Expression,
     policy: ValidationPolicy,
+    intent: Intent | None = None,
 ) -> list[Problem]:
     """多时点对比必须一条 SELECT 一次筛出，禁止用子查询去查另一个时点。
 
@@ -149,6 +152,10 @@ def comparison_uses_subquery(
 
     典型错误形状：外层 ``etl_dt = 当期``，再用标量子查询 ``etl_dt = 基准期``。
     这种写法在数据有缺失时静默返回 NULL 或 0，数字看上去居然还有模有样。
+
+    事件时间的 delta（两个单日或两个区间）用区间条件而不是等值条件筛选，
+    外层没有等值时点可认；因此改为按意图判定：只要是事件时间 delta，
+    任何按时间列筛选的子查询都算违规。快照语义的判定保持不变。
     """
     column = policy.time_column
     if not column:
@@ -158,7 +165,10 @@ def comparison_uses_subquery(
     if outer is None:
         return []
 
-    if not _filters_snapshot(outer, column):
+    event_delta = (
+        intent is not None and intent.comparison == "delta" and policy.time_semantics == "event_timestamp"
+    )
+    if not event_delta and not _filters_snapshot(outer, column):
         return []
 
     offenders: list[str] = []
@@ -166,7 +176,7 @@ def comparison_uses_subquery(
         inner = subquery.find(exp.Select)
         if inner is None or inner is outer:
             continue
-        if _filters_snapshot(inner, column):
+        if _filters_time(inner, column) if event_delta else _filters_snapshot(inner, column):
             offenders.append(subquery.sql(dialect=None)[:120])
 
     if not offenders:
@@ -183,6 +193,103 @@ def comparison_uses_subquery(
             ),
         )
     ]
+
+
+# ---------------------------------------------------------------------------
+# R-TIME-002
+# ---------------------------------------------------------------------------
+
+
+def period_grouping_invalid(
+    statement: exp.Expression,
+    intent: Intent | None,
+    policy: ValidationPolicy,
+) -> list[Problem]:
+    """按月/季/年分组必须在 SQL 层把时间列截断到该期间后再分组。
+
+    典型错误形状：直接 ``GROUP BY t.invoice_date``。每个时间戳各占一行，
+    行数看着像明细、每行数字也都对，但"每月销售额"变成了"每张发票销售额"。
+    只在事件时间、按期间分组的意图上生效；快照语义没有这种形状。
+    """
+    time = intent.time_range if intent is not None else None
+    if time is None or time.grain not in _PERIOD_GRAINS:
+        return []
+    if policy.time_semantics != "event_timestamp":
+        return []
+
+    outer = statement if isinstance(statement, exp.Select) else statement.find(exp.Select)
+    if outer is None:
+        return []
+
+    column = policy.time_column.lower()
+    unit = time.grain.lower()
+    problems: list[Problem] = []
+    group = outer.args.get("group")
+    if group is None:
+        return [
+            Problem(
+                code="PERIOD_GROUP_MISSING",
+                rule="C-13",
+                message=(
+                    f"问题要求按{unit}分组，但 SQL 没有 GROUP BY。"
+                    f"请按 DATE_TRUNC('{unit}', {policy.time_column}) 分组并投影该期间列。"
+                ),
+            )
+        ]
+
+    matched = False
+    for projection in group.expressions:
+        node = projection.this if isinstance(projection, exp.Alias) else projection
+        if _is_period_trunc(node, column, unit):
+            matched = True
+            continue
+        if isinstance(node, exp.Column) and node.name.lower() == column:
+            problems.append(
+                Problem(
+                    code="PERIOD_GROUP_RAW_TIME_COLUMN",
+                    rule="C-13",
+                    message=(
+                        f"GROUP BY 里出现了原始时间列 {node.name}，每个时间戳会各占一行。"
+                        f"请改为 DATE_TRUNC('{unit}', {policy.time_column})。"
+                    ),
+                )
+            )
+    if not matched:
+        problems.append(
+            Problem(
+                code="PERIOD_GROUP_MISSING_TRUNC",
+                rule="C-13",
+                message=(f"问题要求按{unit}分组，但 GROUP BY 里没有按 {unit} 截断的 {policy.time_column}。"),
+            )
+        )
+    elif not any(
+        _is_period_trunc(projection.this if isinstance(projection, exp.Alias) else projection, column, unit)
+        for projection in outer.expressions
+    ):
+        problems.append(
+            Problem(
+                code="PERIOD_GROUP_MISSING_PROJECTION",
+                rule="C-13",
+                message=f"SQL 按{unit}分组但没有把期间列投影出来，结果里看不出每行属于哪个期间。",
+            )
+        )
+    return problems
+
+
+def _is_period_trunc(node: exp.Expression | None, column: str, unit: str) -> bool:
+    """节点是否是 ``[CAST(] DATE_TRUNC('<unit>', <column>) [AS DATE)]``。"""
+    while isinstance(node, (exp.Cast, exp.Paren)):
+        node = node.this
+    if not isinstance(node, (exp.TimestampTrunc, exp.DateTrunc)):
+        return False
+    raw_unit = node.args.get("unit")
+    unit_text = raw_unit.name if isinstance(raw_unit, exp.Var) else getattr(raw_unit, "this", None)
+    if not isinstance(unit_text, str) or unit_text.lower() != unit:
+        return False
+    return any(
+        isinstance(item, exp.Column) and item.name.lower() == column
+        for item in node.this.find_all(exp.Column)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -327,6 +434,20 @@ def _filters_snapshot(select: exp.Select, column: str) -> bool:
         if _nearest_select(equality) is not select:
             continue
         if _references_column(equality.this, target) or _references_column(equality.expression, target):
+            return True
+    return False
+
+
+def _filters_time(select: exp.Select, column: str) -> bool:
+    """该 SELECT 是否在自己的 WHERE 里按时间列筛选（等值、IN 或区间比较）。"""
+    where = select.args.get("where")
+    if where is None:
+        return False
+    target = column.lower()
+    for comparison in where.find_all(exp.EQ, exp.In, exp.GT, exp.GTE, exp.LT, exp.LTE, exp.Between):
+        if _nearest_select(comparison) is not select:
+            continue
+        if any(_references_column(side, target) for side in (comparison.this, comparison.expression)):
             return True
     return False
 

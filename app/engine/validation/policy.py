@@ -65,6 +65,11 @@ class ValidationPolicy:
     #: 报表/UNION 分支禁止 JOIN（规则 R-JOIN-001）。
     forbid_join_modes: frozenset[str] = frozenset({"report", "union"})
 
+    #: 编译期能力开关：允许把跨表维度与 delta / 全局 Top N 组合。
+    #: 银行保持 ``False``（M2.3 的既有边界）；关联仍须满足多对一/一对一且右端唯一，
+    #: 因此分组后再排序或分段求和不会放大主表指标。每月 Top N 与 JOIN 仍拒绝。
+    allow_join_with_delta_and_top_n: bool = False
+
     #: 读查询里禁止出现的函数。默认值是"能读文件 / 能连外网 / 能让数据库睡着"的那类。
     forbidden_functions: frozenset[str] = frozenset(
         {
@@ -114,6 +119,8 @@ class ValidationPolicy:
             raise ValueError("snapshot_column 必须是合法列标识符。")
         if self.time_semantics not in {"snapshot_date", "event_timestamp"}:
             raise ValueError("time_semantics 只能是 snapshot_date 或 event_timestamp。")
+        if type(self.allow_join_with_delta_and_top_n) is not bool:
+            raise ValueError("allow_join_with_delta_and_top_n 必须是布尔值。")
         if not isinstance(self.org_columns, Mapping):
             raise ValueError("org_columns 必须是全限定表名到列集合的映射。")
         copied: dict[str, frozenset[str]] = {}

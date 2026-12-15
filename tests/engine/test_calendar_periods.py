@@ -25,8 +25,8 @@ def _payload(fragment: str, **extra: object) -> dict:
     return payload
 
 
-def test_chinook_profile_enables_calendar_periods_and_v3_protocols() -> None:
-    assert CHINOOK_PROMPT_PROFILE.protocol_version == "chinook-intent-extraction-v3"
+def test_chinook_profile_enables_calendar_periods_and_v4_protocols() -> None:
+    assert CHINOOK_PROMPT_PROFILE.protocol_version == "chinook-intent-extraction-v4"
     assert CHINOOK_PROMPT_PROFILE.reply_protocol_version == "slot-reply-v3"
     assert CHINOOK_PROMPT_PROFILE.calendar_periods is True
     assert BANK_MINI_PROMPT_PROFILE.calendar_periods is False

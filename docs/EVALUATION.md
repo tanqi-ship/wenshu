@@ -190,6 +190,14 @@ uv run python -m scripts.evaluate_real                            # 全量
 - 唯一失败是 `V4-015`“按唱片公司看销售额”：模型把未知维度放进 unresolved，而不是填入 dimensions；执行层仍按契约澄清。未修改 v4 预期或 prompt；若要增加未知维度保护，下一轮必须建立 v5 盲测集。
 - v4 结论只覆盖这 39 条小题和一个模型版本；不能外推真实用户准确率、Agent 路由效果或生产可用性。
 
+### 6.2.5 Chinook 盲测 v5（草稿，2026-12-15）
+
+- 题集：`eval/chinook/blind/cases_v5.yaml`，26 条抽取 + 22 条执行；覆盖区间 Top N、按月/季/年分组、两区间 delta 和既有契约。题目不与 v1-v4 重复。
+- 状态：**草稿，尚未评审、尚未运行**。默认盲测集仍是 v4；评审后先运行再切换默认。
+- 执行题真值由独立 PostgreSQL 聚合查询算出，不从编译器产物生成；行为题沿用 `clarify_or_disclose` / `refuse_with_alternative`。
+- 运行：`uv run --env-file .env python -m scripts.evaluate_real --domain chinook --extraction-cases eval/chinook/blind/cases_v5.yaml --execution-cases eval/chinook/blind/cases_v5.yaml --repeats 3`。
+- 为支持期间列，`scripts/judging.py::match_rows` 对日期单元格按 ISO 字符串比较；数值仍用容差，其余非数值单元格仍要求精确相等。
+
 ### 6.3 双路由与语义发布验收（规划）
 
 - 发布验收使用固定业务库与人工预期，覆盖草稿校验失败、版本切换、关系扩行和回滚后的结果复现。

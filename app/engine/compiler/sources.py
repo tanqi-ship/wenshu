@@ -82,6 +82,7 @@ def resolve_sources(
     *,
     scope: Scope | None,
     alias: str,
+    allow_delta_and_top_n: bool = False,
 ) -> SourcePlan:
     sources = catalog.metric_tables(metric)
     if not sources:
@@ -125,15 +126,21 @@ def resolve_sources(
     aliases = MappingProxyType(dict(zip(names, (alias, secondary_alias), strict=False)))
     relation = None
     if len(names) == 2:
-        if (
-            intent.source_mode != "plain"
-            or intent.comparison is not None
-            or intent.top_n is not None
-            or intent.top_n_grain is not None
+        if intent.source_mode != "plain":
+            raise CompileError(
+                "intent", JOIN_SHAPE_UNSUPPORTED, "双表 JOIN 暂不与对比、Top N 或报表分支组合。"
+            )
+        # delta / 全局 Top N 与 JOIN 的组合只在显式放开时允许（Chinook）；
+        # 每月 Top N 要多一层按月分区排名，仍然拒绝。关联的多对一/右端唯一约束不变，
+        # 所以分组后再排序或分段求和不会放大主表指标。
+        if not allow_delta_and_top_n and (
+            intent.comparison is not None or intent.top_n is not None or intent.top_n_grain is not None
         ):
             raise CompileError(
                 "intent", JOIN_SHAPE_UNSUPPORTED, "双表 JOIN 暂不与对比、Top N 或报表分支组合。"
             )
+        if allow_delta_and_top_n and intent.top_n_grain is not None:
+            raise CompileError("intent", JOIN_SHAPE_UNSUPPORTED, "双表 JOIN 暂不与每月 Top N 组合。")
         try:
             relation = _resolve_relation(catalog, *names)
         except CompileError as exc:

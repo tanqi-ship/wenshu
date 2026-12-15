@@ -1537,6 +1537,25 @@ BL-015/BL-016 和 EX-019 的抽取早就正确：模型输出 `top_n` 且不填 
 
 ---
 
+## ADR-0044：Chinook 事件时间的三类新形状（区间 Top N、期间分组、两区间 delta）
+
+- 状态：已接受（2026-12-15）。新黄金 SQL 与真值已经人工评审通过。
+- 背景：Chinook 首批只支持"明确区间 + 单表或 invoice→customer 分组/过滤"和两个单日的 delta。问法受限：没有排名、没有时间序列、不能比较两个区间。维度又都在 customer 上，Top N 与 delta 只要不放开跨表组合，就没有任何能按维度问的入口。ADR-0041 的翻案条件写明"如果业务需要 delta 的月份/季度区间，必须新增语义与编译器形状"。
+- 决策：
+  1. 事件时间新增三类形状，全部在 L3 确定性生成、L4 独立校验：
+     - 区间全局 Top N：`top_n` 有值、`top_n_grain` 为空、`time` 为完整区间；聚合后同层 `ORDER BY 指标 DESC, 分组列 ASC` 再 `LIMIT N`。
+     - 按月/季/年分组：`time.grain` 为 `month` / `quarter` / `year` 且带完整起止日期；WHERE 仍是半开区间，另按 `CAST(DATE_TRUNC(粒度, 时间列) AS DATE)` 分组并投影为 `period`。没有数据的期间不出行、不补零（沿用 M2.2 每月 Top N 的口径）。
+     - 两区间 delta：`comparison="delta"` + `time` 为当前区间 + 新字段 `base_time` 为基准区间；WHERE 用 OR 一次筛出两个半开区间，投影仍是当前值、基准值、差值三列，只接受顶层为 SUM 的指标。
+  2. `Intent` 新增 `base_time_range`（加载键 `base_time`），追加在末尾保持旧位置参数顺序；`comparison` 仍是字符串，不改成对象（v5/v6 提示词迭代的教训）。会话快照、Agent 语义保持比较和补答消息都带上它；没有两区间对比时不出现该键，银行消息与回放键逐字不变。
+  3. 每月 Top N、占比、报表/UNION、月末快照在事件时间上仍明确拒绝；序列与 Top N、序列与 delta、delta 与 Top N 不混用。
+  4. 新增策略开关 `ValidationPolicy.allow_join_with_delta_and_top_n`（默认 `False`，Chinook 为 `True`）：允许跨表维度与 delta / 全局 Top N 组合。关联仍须多对一/一对一且右端唯一，分组后再排序或分段求和不会放大主表指标。银行行为不变；每月 Top N 与 JOIN 仍拒绝。
+  5. L4 新增 R-TIME-002（C-13）：按期间分组的意图必须按该粒度截断时间列后分组并投影期间列，直接按原始时间列分组算违规。R-COMP-001 扩展到事件时间 delta：只要是事件时间 delta，任何按时间列筛选的子查询都算违规（区间条件没有等值时点可认）。
+  6. L1 prompt 升为 `chinook-intent-extraction-v4`，补 `base_time`、期间分组和 Top N 的写法；reply 保持 `slot-reply-v3`。确定性层只加"每X"系列片段的归一化；delta 保护接受两种合法形状，其余仍回澄清。Chinook cassette 按新消息重算键，响应正文未动。
+- 后果：Chinook 黄金集 38 条（新增 6 正例、6 负例；G-115 由"不支持 Top N"改为"Top N 缺排名主体"），真实 PostgreSQL 18/18。v4 盲测集已用于归因；prompt 改动后需要 v5 盲测集与真实模型复测才能给出准确率。
+- 翻案条件：需要每月 Top N、占比、多指标同查或同比/环比时，另加形状与语义；扇出（invoice→invoice_line）的多跳需要先定明细行口径，不在本 ADR 范围。
+
+---
+
 ## 待决事项（尚未形成 ADR）
 
 | 议题 | 卡在哪 |

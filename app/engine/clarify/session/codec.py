@@ -19,7 +19,8 @@ def intent_payload(intent: Intent) -> dict:
     if not isinstance(intent, Intent) or intent.org is not None or intent.confidence != 0:
         fail("STATE_INVALID", "会话仅保存严格抽取的Intent，不接受org/置信度授权。")
     time = intent.time_range
-    return {
+    base = intent.base_time_range
+    payload = {
         "metrics": [intent.metric] if intent.metric is not None else [],
         "time": None
         if time is None
@@ -39,6 +40,16 @@ def intent_payload(intent: Intent) -> dict:
         "share": asdict(intent.share) if intent.share else None,
         "unresolved": [],
     }
+    if base is not None:
+        # 只在两区间对比时出现；其余 Intent 的消息与快照逐字不变，银行回放键不漂移。
+        payload["base_time"] = {
+            "grain": base.grain,
+            "points": [p.isoformat() for p in base.points],
+            "start": base.start.isoformat() if base.start else None,
+            "end": base.end.isoformat() if base.end else None,
+            "raw": base.raw,
+        }
+    return payload
 
 
 def _text(value, *, maximum=4096, empty=False):

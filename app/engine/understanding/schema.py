@@ -28,6 +28,7 @@ ROOT_KEYS = frozenset(
         "top_n_grain",
         "source_mode",
         "share",
+        "base_time",
         "unresolved",
     }
 )
@@ -71,32 +72,33 @@ def strict_date(value: object, path: str) -> date:
         fail("TIME_INVALID", "无效日历日期。", path)
 
 
-def validate_time(value: object) -> None:
-    data = object_fields(value, {"grain", "points", "start", "end", "raw"}, "time")
+def validate_time(value: object, path: str = "time") -> None:
+    """校验一个时间对象；``path`` 只影响报错定位（``time`` / ``base_time``）。"""
+    data = object_fields(value, {"grain", "points", "start", "end", "raw"}, path)
     grain = data.get("grain")
-    choice(grain, ("month_end", "day", "month", "quarter", "year", "range"), "time.grain")
-    string(data.get("raw", ""), "time.raw", nonempty=False)
+    choice(grain, ("month_end", "day", "month", "quarter", "year", "range"), f"{path}.grain")
+    string(data.get("raw", ""), f"{path}.raw", nonempty=False)
     raw_points = data.get("points", [])
     if not isinstance(raw_points, list):
-        fail("SCHEMA_INVALID", "必须是日期数组。", "time.points")
-    points = [strict_date(p, f"time.points[{i}]") for i, p in enumerate(raw_points)]
+        fail("SCHEMA_INVALID", "必须是日期数组。", f"{path}.points")
+    points = [strict_date(p, f"{path}.points[{i}]") for i, p in enumerate(raw_points)]
     start, end = data.get("start"), data.get("end")
     if (start is None) != (end is None):
-        fail("TIME_INVALID", "区间必须同时给出起止日期。", "time")
+        fail("TIME_INVALID", "区间必须同时给出起止日期。", path)
     interval = start is not None
     if interval:
-        start_date = strict_date(start, "time.start")
-        end_date = strict_date(end, "time.end")
+        start_date = strict_date(start, f"{path}.start")
+        end_date = strict_date(end, f"{path}.end")
         if start_date > end_date:
-            fail("TIME_INVALID", "起始日期晚于终止日期。", "time")
+            fail("TIME_INVALID", "起始日期晚于终止日期。", path)
     if (bool(points) and interval) or (not points and not interval):
-        fail("TIME_INVALID", "必须且只能给时点或完整区间。", "time")
+        fail("TIME_INVALID", "必须且只能给时点或完整区间。", path)
     if grain in ("month_end", "day") and not points:
-        fail("TIME_INVALID", "该粒度必须使用时点。", "time.points")
+        fail("TIME_INVALID", "该粒度必须使用时点。", f"{path}.points")
     if grain == "range" and not interval:
-        fail("TIME_INVALID", "range 必须使用完整区间。", "time")
+        fail("TIME_INVALID", "range 必须使用完整区间。", path)
     if grain == "month_end" and any(p.day != calendar.monthrange(p.year, p.month)[1] for p in points):
-        fail("TIME_INVALID", "month_end 必须为真实月末。", "time.points")
+        fail("TIME_INVALID", "month_end 必须为真实月末。", f"{path}.points")
 
 
 def _pairs(pairs: list[tuple[str, object]]) -> dict:
@@ -189,6 +191,8 @@ def parse_intent(
                 fail("SCHEMA_INVALID", "IN 数组不得为空。", path + ".value")
     if data.get("time") is not None:
         validate_time(data["time"])
+    if data.get("base_time") is not None:
+        validate_time(data["base_time"], path="base_time")
     if len(metrics) > 1:
         fail("MULTI_METRIC_UNSUPPORTED", "首版不支持多个不同指标短语。", "metrics")
     if unresolved:
@@ -205,6 +209,8 @@ def parse_intent(
         if data.get("time") is not None:
             # 继承/归一化只追加合法时间形状，仍按原边界复核一次。
             validate_time(data["time"])
+        if data.get("base_time") is not None:
+            validate_time(data["base_time"], path="base_time")
     if unresolved:
         raise ExtractionError(
             "EXTRACTION_UNRESOLVED",

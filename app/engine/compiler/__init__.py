@@ -41,13 +41,23 @@ from __future__ import annotations
 
 from sqlglot import exp
 
-from app.engine.compiler.comparison import build_metric_projections, resolve_comparison_points
+from app.engine.compiler.comparison import (
+    Period,
+    build_event_delta_projections,
+    build_metric_projections,
+    resolve_comparison_points,
+    resolve_event_delta,
+)
 from app.engine.compiler.conditions import build_business_conditions, build_policy_conditions
 from app.engine.compiler.errors import (
     AST_INVALID,
+    BASE_TIME_WITHOUT_COMPARISON,
+    COMPARISON_UNSUPPORTED,
     JOIN_OUTPUT_COLLISION,
     ORG_CONTEXT_UNRESOLVED,
     TIME_UNSUPPORTED,
+    TOPN_TIME_UNSUPPORTED,
+    TOPN_UNSUPPORTED,
     UNKNOWN_METRIC,
     CompileError,
     CompileStage,
@@ -58,7 +68,10 @@ from app.engine.compiler.reports import compile_report
 from app.engine.compiler.share import compile_share
 from app.engine.compiler.sources import SourcePlan, dimension_level, resolve_sources
 from app.engine.compiler.time import (
-    build_event_timestamp_points_condition,
+    EVENT_SERIES_GRAINS,
+    PERIOD_ALIAS,
+    build_event_timestamp_period_condition,
+    build_period_expression,
     build_point_condition,
     build_time_condition,
     month_end_range,
@@ -104,8 +117,10 @@ def compile_intent(
 
     # ① resolve —— 符号表查找
     metric = _resolve_metric(intent, catalog)
+    _check_base_time(intent, policy)
+    event_delta: tuple[Period, Period] | None = None
     if policy.time_semantics == "event_timestamp":
-        _check_event_timestamp_shape(intent)
+        event_delta = _check_event_timestamp_shape(intent)
     if intent.share is not None:
         return compile_share(
             intent, metric, catalog, scope=scope, policy=policy, alias=alias, dialect=dialect
@@ -114,7 +129,14 @@ def compile_intent(
         raise CompileError("intent", ORG_CONTEXT_UNRESOLVED, "机构上下文必须先规范到 filters，不能忽略 org。")
     if intent.source_mode in {"report", "union"}:
         return compile_report(intent, metric, catalog, scope=scope, alias=alias, dialect=dialect)
-    sources = resolve_sources(intent, metric, catalog, scope=scope, alias=alias)
+    sources = resolve_sources(
+        intent,
+        metric,
+        catalog,
+        scope=scope,
+        alias=alias,
+        allow_delta_and_top_n=policy.allow_join_with_delta_and_top_n,
+    )
     table = sources.primary
 
     # ② check —— Top N 有两种形状，先定归属再造节点：
@@ -122,12 +144,24 @@ def compile_intent(
     #    Top N 的时点用于分组或单点筛选；只有对比时点才用于分段聚合。
     topn_shape = resolve_topn_shape(intent)
     monthly_points = resolve_monthly_topn(intent) if topn_shape == "monthly" else None
-    global_point = resolve_global_topn(intent) if topn_shape == "global" else None
+    global_point = (
+        resolve_global_topn(intent, time_semantics=policy.time_semantics) if topn_shape == "global" else None
+    )
     points = (
-        () if monthly_points is not None or global_point is not None else resolve_comparison_points(intent)
+        ()
+        if monthly_points is not None or global_point is not None or event_delta is not None
+        else resolve_comparison_points(intent)
     )
 
     # ③ build —— 造节点
+    series_grain = (
+        intent.time_range.grain
+        if policy.time_semantics == "event_timestamp"
+        and event_delta is None
+        and intent.time_range is not None
+        and intent.time_range.grain in EVENT_SERIES_GRAINS
+        else None
+    )
     if monthly_points is not None:
         time_condition = (
             build_point_condition(
@@ -136,31 +170,46 @@ def compile_intent(
             if monthly_points
             else exp.EQ(this=exp.Literal.number(1), expression=exp.Literal.number(0))
         )
+    elif event_delta is not None:
+        # 两个期间一次筛出：WHERE 用 OR 连接，投影里各期间一个 CASE WHEN。
+        column = exp.column(policy.time_column, table=alias)
+        time_condition = exp.Or(
+            this=build_event_timestamp_period_condition(
+                column.copy(), event_delta[0].start, event_delta[0].end, dialect=dialect
+            ),
+            expression=build_event_timestamp_period_condition(
+                column, event_delta[1].start, event_delta[1].end, dialect=dialect
+            ),
+        )
     else:
-        if policy.time_semantics == "event_timestamp" and intent.comparison == "delta":
-            time_condition = build_event_timestamp_points_condition(
-                exp.column(policy.time_column, table=alias), points, dialect=dialect
-            )
-        else:
-            time_condition = build_time_condition(
-                intent.time_range,
-                alias=alias,
-                policy=policy,
-                dialect=dialect,
-            )
+        time_condition = build_time_condition(
+            intent.time_range,
+            alias=alias,
+            policy=policy,
+            dialect=dialect,
+        )
     conditions: list[exp.Expression] = [time_condition]
     conditions.extend(build_business_conditions(intent, catalog, alias=alias, sources=sources))
     conditions.extend(build_policy_conditions(scope, alias=alias, sources=sources))
 
-    metric_projections = build_metric_projections(
-        metric,
-        points=points,
-        comparison=intent.comparison,
-        alias=alias,
-        snapshot_column=policy.time_column,
-        dialect=dialect,
-        time_semantics=policy.time_semantics,
-    )
+    if event_delta is not None:
+        metric_projections = build_event_delta_projections(
+            metric,
+            periods=event_delta,
+            alias=alias,
+            snapshot_column=policy.time_column,
+            dialect=dialect,
+        )
+    else:
+        metric_projections = build_metric_projections(
+            metric,
+            points=points,
+            comparison=intent.comparison,
+            alias=alias,
+            snapshot_column=policy.time_column,
+            dialect=dialect,
+            time_semantics=policy.time_semantics,
+        )
 
     if sources.joined:
         metric_projections = [
@@ -172,6 +221,12 @@ def compile_intent(
     # ④ assemble —— 填 4 个空
     projections: list[exp.Expression] = []
     group_columns: list[exp.Expression] = []
+    period_expression: exp.Expression | None = None
+    if series_grain is not None:
+        # 期间列进投影和 GROUP BY；ORDER BY 重复同一表达式，不引用本层别名。
+        period_expression = build_period_expression(exp.column(policy.time_column, table=alias), series_grain)
+        projections.append(exp.alias_(period_expression.copy(), PERIOD_ALIAS))
+        group_columns.append(period_expression.copy())
     for group_column, display_projection in dimension_items:
         projections.append(exp.alias_(group_column, group_column.name))
         if display_projection is not None:
@@ -201,6 +256,12 @@ def compile_intent(
             raise CompileError("type_check", JOIN_OUTPUT_COLLISION, "双表查询存在重名输出列，不能静默覆盖。")
     if group_columns:
         select = select.group_by(*group_columns)
+    if period_expression is not None:
+        # 序列按期间升序输出；同期间内按分组列升序，输出顺序确定。
+        select = select.order_by(
+            period_expression.copy(),
+            *(exp.Ordered(this=column.copy(), desc=False, nulls_first=True) for column in group_columns[1:]),
+        )
     check_column_scope(select, scope, sources)
 
     if monthly_points is not None:
@@ -269,30 +330,60 @@ def _resolve_metric(intent: Intent, catalog: SemanticCatalog) -> MetricDef:
     return metric
 
 
-def _check_event_timestamp_shape(intent: Intent) -> None:
-    """事件时间首批只允许普通明细 + 明确日期区间。
+def _check_base_time(intent: Intent, policy: ValidationPolicy) -> None:
+    """基准区间（``base_time``）只用于事件时间的 delta；其余组合明确拒绝。"""
+    if intent.base_time_range is None:
+        return
+    if intent.comparison is None:
+        raise CompileError(
+            "intent",
+            BASE_TIME_WITHOUT_COMPARISON,
+            "给了基准区间（base_time）却没说怎么比（comparison 为空）。请明确是差值（delta）还是别的比较方式。",
+        )
+    if intent.comparison != "delta" or policy.time_semantics != "event_timestamp":
+        raise CompileError(
+            "intent",
+            COMPARISON_UNSUPPORTED,
+            "基准区间（base_time）只用于事件时间的两个区间 delta 对比。",
+        )
 
-    这里在造任何节点之前就拒绝：month_end、delta、Top N、占比和报表要的是
-    完全不同的 SQL 形状，不能先套银行快照规则再指望执行器报错。
+
+def _check_event_timestamp_shape(intent: Intent) -> tuple[Period, Period] | None:
+    """事件时间的形状门禁：在造任何节点之前拒绝不支持的组合。
+
+    支持：明确日期区间；按月/季/年分组；区间上的全局 Top N；两个单日或两个区间的
+    delta。拒绝：占比、报表/UNION、月末快照、每月 Top N，以及它们之间的混用。
+    返回已校验的 delta 期间（当前、基准）；不是 delta 时返回 None。
     """
     if intent.share is not None:
-        raise CompileError("intent", TIME_UNSUPPORTED, "事件时间首批不支持占比。")
+        raise CompileError("intent", TIME_UNSUPPORTED, "事件时间暂不支持占比。")
     if intent.source_mode in {"report", "union"}:
-        raise CompileError("intent", TIME_UNSUPPORTED, "事件时间首批不支持报表或 UNION 来源。")
+        raise CompileError("intent", TIME_UNSUPPORTED, "事件时间暂不支持报表或 UNION 来源。")
+    time = intent.time_range
+    if time is not None and time.grain in EVENT_SERIES_GRAINS and time.points:
+        raise CompileError(
+            "intent", TIME_UNSUPPORTED, f"按{time.grain}分组必须给出完整起止区间，不接受时点列表。"
+        )
     if intent.comparison is not None:
         if intent.comparison != "delta":
-            raise CompileError("intent", TIME_UNSUPPORTED, "事件时间首批只支持 delta，不支持其他比较方式。")
-        time = intent.time_range
-        if time is None or time.grain != "day" or len(time.points) != 2:
+            raise CompileError("intent", TIME_UNSUPPORTED, "事件时间只支持 delta，不支持其他比较方式。")
+        if intent.top_n is not None or intent.top_n_grain is not None:
+            raise CompileError("intent", TOPN_UNSUPPORTED, "事件时间 delta 不与排名混用。")
+        if time is not None and time.grain in EVENT_SERIES_GRAINS:
+            raise CompileError("intent", TIME_UNSUPPORTED, "按月/季/年分组不与两个期间对比混用。")
+        return resolve_event_delta(intent)
+    if intent.top_n is not None:
+        if intent.top_n_grain is not None:
+            raise CompileError("intent", TOPN_TIME_UNSUPPORTED, "事件时间暂不支持每月 Top N。")
+        if time is not None and time.grain in EVENT_SERIES_GRAINS:
             raise CompileError(
                 "intent",
-                TIME_UNSUPPORTED,
-                "事件时间 delta 只支持两个明确的单日时点（当前、基准）。",
+                TOPN_UNSUPPORTED,
+                "按月/季/年分组的序列不与全局 Top N 混用；逐期排名需要每月 Top N，事件时间暂不支持。",
             )
-    if intent.top_n is not None:
-        raise CompileError("intent", TIME_UNSUPPORTED, "事件时间首批不支持 Top N。")
-    if intent.time_range is not None and intent.time_range.grain != "range" and intent.comparison != "delta":
-        raise CompileError("intent", TIME_UNSUPPORTED, "事件时间首批只支持明确日期区间（range）。")
+    if time is not None and time.grain != "range" and time.grain not in EVENT_SERIES_GRAINS:
+        raise CompileError("intent", TIME_UNSUPPORTED, "事件时间只支持明确日期区间或按月/季/年分组。")
+    return None
 
 
 def _dimension_items(

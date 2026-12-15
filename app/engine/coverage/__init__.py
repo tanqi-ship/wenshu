@@ -21,6 +21,7 @@ _CLARIFICATIONS = {
     ("intent", codes.TIME_UNSUPPORTED): "请用带年份的日期、月末时点或起止日期指定统计时间。",
     ("intent", codes.MULTI_POINT_WITHOUT_COMPARISON): "请说明多个时点需要怎样比较。",
     ("intent", codes.COMPARISON_POINT_COUNT): "请明确对比使用的两个时点。",
+    ("intent", codes.BASE_TIME_WITHOUT_COMPARISON): "请说明基准期间要与哪个期间比较、怎样比较。",
     ("intent", codes.DIMENSION_LEVEL_UNRESOLVED): "请明确要查询的维度层级。",
     ("intent", codes.TOPN_INVALID_N): "请明确需要排名前多少位。",
     ("intent", codes.TOPN_DIMENSION_REQUIRED): "请说明按机构、产品还是其他维度排名。",

@@ -43,14 +43,16 @@ _INTENT_FIELD_LABELS = (
     ("top_n_grain", "排名粒度"),
     ("source_mode", "数据来源"),
     ("share", "占比口径"),
+    ("base_time", "基准期间"),
 )
 
 
 def _semantic_payload(intent: Intent) -> dict:
     """只比较业务含义；raw 是诊断原文，不影响编译结果。"""
     payload = intent_payload(intent)
-    if payload["time"] is not None:
-        payload["time"].pop("raw", None)
+    for key in ("time", "base_time"):
+        if payload.get(key) is not None:
+            payload[key].pop("raw", None)
     for filter_payload in payload["filters"]:
         filter_payload.pop("raw", None)
     return payload
@@ -58,7 +60,8 @@ def _semantic_payload(intent: Intent) -> dict:
 
 def _changed_business_fields(initial: Intent, candidate: Intent) -> list[str]:
     before, after = _semantic_payload(initial), _semantic_payload(candidate)
-    return [name for name, _label in _INTENT_FIELD_LABELS if before[name] != after[name]]
+    # base_time 只在两区间对比时出现，两边都没有该键即视为相同。
+    return [name for name, _label in _INTENT_FIELD_LABELS if before.get(name) != after.get(name)]
 
 
 def _restatement_question(changed_fields: list[str]) -> str:

@@ -43,6 +43,7 @@ SQL **不允许同一个 SELECT 里引用本层别名**：``cur_balance - base_b
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date
 
 from sqlglot import exp
@@ -53,10 +54,14 @@ from app.engine.compiler.errors import (
     COMPARISON_UNSUPPORTED,
     DELTA_NOT_ADDITIVE,
     MULTI_POINT_WITHOUT_COMPARISON,
+    TIME_UNSUPPORTED,
     CompileError,
 )
 from app.engine.compiler.metrics import parse_metric_formula
-from app.engine.compiler.time import build_event_timestamp_point_condition
+from app.engine.compiler.time import (
+    build_event_timestamp_period_condition,
+    build_event_timestamp_point_condition,
+)
 from app.engine.semantic.models import Comparison, Intent, MetricDef
 from app.engine.validation.policy import TimeSemantics
 
@@ -64,8 +69,11 @@ __all__ = [
     "BASE_BALANCE_ALIAS",
     "CUR_BALANCE_ALIAS",
     "DELTA_ALIAS",
+    "Period",
+    "build_event_delta_projections",
     "build_metric_projections",
     "resolve_comparison_points",
+    "resolve_event_delta",
 ]
 
 #: 三列的别名。这是 ``eval/cases/asset_quality.yaml`` 里 AQ-004 已经定下的输出约定
@@ -80,6 +88,68 @@ _SUPPORTED_COMPARISONS: frozenset[str] = frozenset({"delta"})
 
 #: 能用差值的时点粒度。``range`` 不行：那是闭区间，没有"当前/基准"两个点。
 _POINT_GRAINS: frozenset[str] = frozenset({"month_end", "day"})
+
+
+@dataclass(frozen=True, slots=True)
+class Period:
+    """事件时间 delta 的一个期间：闭区间 ``[start, end]``，单日即 ``start == end``。"""
+
+    start: date
+    end: date
+
+
+def resolve_event_delta(intent: Intent) -> tuple[Period, Period]:
+    """校验事件时间 delta 的两个期间，返回 ``(当前, 基准)``。
+
+    恰好两种合法形状，其余一律 ``TIME_UNSUPPORTED``：
+
+    * 两个单日时点：``time.grain == "day"`` 且 ``points`` 恰好两个；
+    * 两个完整区间：``time.grain == "range"`` 配 ``base_time`` 也是 ``range``。
+
+    不合法就明确拒绝：放过去会把两个期间当成一个区间相加，或者把基准期间丢掉。
+    """
+    time_range = intent.time_range
+    base = intent.base_time_range
+    if time_range is not None and time_range.grain == "day" and base is None:
+        if len(time_range.points) != 2:
+            raise CompileError(
+                "intent",
+                TIME_UNSUPPORTED,
+                "事件时间 delta 的单日形状需要恰好两个时点（当前、基准）。",
+            )
+        return (
+            Period(time_range.points[0], time_range.points[0]),
+            Period(time_range.points[1], time_range.points[1]),
+        )
+    if (
+        time_range is not None
+        and time_range.grain == "range"
+        and base is not None
+        and base.grain == "range"
+        and not time_range.points
+        and not base.points
+    ):
+        if time_range.start is None or time_range.end is None or base.start is None or base.end is None:
+            raise CompileError(
+                "intent",
+                TIME_UNSUPPORTED,
+                "事件时间 delta 的两个区间都必须给出完整起止日期。",
+            )
+        if time_range.start > time_range.end or base.start > base.end:
+            raise CompileError(
+                "intent",
+                TIME_UNSUPPORTED,
+                "事件时间 delta 的区间开始日期不能晚于结束日期。",
+            )
+        return (
+            Period(time_range.start, time_range.end),
+            Period(base.start, base.end),
+        )
+    raise CompileError(
+        "intent",
+        TIME_UNSUPPORTED,
+        "事件时间 delta 只支持两个单日时点，或两个明确日期区间（当前区间 + base_time 基准区间）。",
+    )
 
 
 def resolve_comparison_points(intent: Intent) -> tuple[date, ...]:
@@ -201,6 +271,60 @@ def build_metric_projections(
     ]
 
 
+def build_event_delta_projections(
+    metric: MetricDef,
+    *,
+    periods: tuple[Period, Period],
+    alias: str,
+    snapshot_column: str,
+    dialect: str = "postgresql",
+) -> list[exp.Expression]:
+    """事件时间 delta 的三列投影：``cur_balance`` / ``base_balance`` / ``delta``。
+
+    与时点版同一口径：期间条件注入聚合**参数**，差值重复写两遍完整表达式。
+    每个期间编译成半开区间，单日就是 ``>= 当日 AND < 次日``。
+    """
+    metric_expr = parse_metric_formula(metric, alias=alias, dialect=dialect)
+    if not isinstance(metric_expr, exp.Sum):
+        raise CompileError(
+            "type_check",
+            DELTA_NOT_ADDITIVE,
+            f"指标「{metric.name}」的公式顶层不是 SUM，无法做差值对比。只支持可加总指标（金额这类）。",
+        )
+    current = _period_sum(
+        metric_expr, periods[0], alias=alias, snapshot_column=snapshot_column, dialect=dialect
+    )
+    base = _period_sum(metric_expr, periods[1], alias=alias, snapshot_column=snapshot_column, dialect=dialect)
+    delta = exp.Sub(this=current.copy(), expression=base.copy())
+    return [
+        exp.alias_(current, CUR_BALANCE_ALIAS),
+        exp.alias_(base, BASE_BALANCE_ALIAS),
+        exp.alias_(delta, DELTA_ALIAS),
+    ]
+
+
+def _period_sum(
+    metric_expr: exp.Sum,
+    period: Period,
+    *,
+    alias: str,
+    snapshot_column: str,
+    dialect: str,
+) -> exp.Sum:
+    condition = build_event_timestamp_period_condition(
+        exp.column(snapshot_column, table=alias), period.start, period.end, dialect=dialect
+    )
+    return _guarded_sum(metric_expr, condition)
+
+
+def _guarded_sum(metric_expr: exp.Sum, condition: exp.Expression) -> exp.Sum:
+    guarded = exp.Case(
+        ifs=[exp.If(this=condition, true=metric_expr.this.copy())],
+        default=exp.Literal.number(0),
+    )
+    return exp.Sum(this=guarded)
+
+
 def _point_sum(
     metric_expr: exp.Sum,
     point: date,
@@ -224,8 +348,4 @@ def _point_sum(
             this=column,
             expression=exp.Literal.string(point.isoformat()),
         )
-    guarded = exp.Case(
-        ifs=[exp.If(this=point_condition, true=metric_expr.this.copy())],
-        default=exp.Literal.number(0),
-    )
-    return exp.Sum(this=guarded)
+    return _guarded_sum(metric_expr, point_condition)
