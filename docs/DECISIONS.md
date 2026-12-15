@@ -998,6 +998,7 @@ YAML：fixture / export / import / review / backup / rollback artifact
 
 - “贷款”登记为“贷款余额”的同义词，“不良率”登记为“不良贷款率”的同义词；沿用 `MetricDef.synonyms` 与 `SemanticCatalog.metric()` 的精确查找（去空白 + casefold），不新增运行时推断。
 - 模型在目录里看到这些别名，可以映射成登记名；即使原样输出“贷款”，`_resolve_metric` 也按同义词解析出同一个指标。两条路都到同一份 SQL。
+- 评测判分补充（2026-12-15，用户确认）：抽取预期和实际若使用不同的指标写法，仅在**当次评测目录**里都解析到同一个指标 code 时判等；日期、维度、过滤等照常比较。未登记的相近写法不猜，维度别名判分不变；历史报告保留原判分。
 - 不做模糊匹配或最近实体猜测；跨实体别名冲突仍由目录构造拒绝（`EXTRACTION_CONTEXT_INVALID`）。多个指标短语仍走 `MULTI_METRIC_UNSUPPORTED` 澄清；未登记指标仍 `UNKNOWN_METRIC` 拒答。
 
 ### 理由

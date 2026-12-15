@@ -1,6 +1,6 @@
 """评测判定：抽取与执行两套共用的规则。
 
-抽取判定照搬 ``scripts/evaluate.py`` 的现有逻辑，不引入第二种判法。
+抽取判定由离线与真实评测共用；登记的指标别名按当次语义目录解析。
 执行判定按 Spec 的结果形状：标量、按行键映射、按列名映射、多行；
 另加数据缺失与不可答两条行为题。全部是纯函数，不调用模型、不执行 SQL。
 """
@@ -220,7 +220,7 @@ def judge_extraction(
     dialect: str = "sqlite",
     policy: ValidationPolicy | None = None,
 ) -> Verdict:
-    """判定一条抽取样本；规则与离线评测原有逻辑一致。"""
+    """判定一条抽取样本；只有登记到同一指标的不同写法才等价。"""
     expected_error = case.get("expected_error")
     if error is not None:
         if expected_error == error.code and _fragments_match(
@@ -233,11 +233,22 @@ def judge_extraction(
     if expected_error:
         return _fail("understanding", "UNEXPECTED_SUCCESS", "预期抽取失败，但模型回放成功。")
 
-    expected_intent = intent_from_mapping(case["expected"])
-    if _strip_raw(intent) != _strip_raw(expected_intent):
+    if semantic is None:
+        semantic = semantic_catalog()
+    expected = _strip_raw(intent_from_mapping(case["expected"]))
+    actual = _strip_raw(intent)
+    if actual.metric != expected.metric and actual.metric and expected.metric:
+        actual_metric = semantic.metric(actual.metric)
+        expected_metric = semantic.metric(expected.metric)
+        if (
+            actual_metric is not None
+            and expected_metric is not None
+            and actual_metric.code == expected_metric.code
+        ):
+            actual = replace(actual, metric=expected.metric)
+    if actual != expected:
         return _fail("understanding", "INTENT_MISMATCH", "Intent 与手写预期不一致。")
 
-    semantic = semantic or semantic_catalog()
     physical = physical or validation_catalog()
 
     if case.get("compile_error"):

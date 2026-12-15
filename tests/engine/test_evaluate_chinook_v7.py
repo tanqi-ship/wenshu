@@ -17,7 +17,7 @@ from app.engine.validation import validate_sql
 from scripts.bootstrap_chinook import SOURCE_ID
 from scripts.evaluate_real import CHINOOK_BLIND_CASES, CHINOOK_BLIND_V7_CASES, _load_execution_cases
 from scripts.judging import judge_extraction, match_rows, match_scalar
-from tests.engine.test_chinook_catalog import document_v3, make_physical
+from tests.engine.test_chinook_catalog import document_v2, document_v3, make_physical
 
 
 def test_v7_is_default_and_has_unique_new_questions() -> None:
@@ -57,6 +57,36 @@ def test_v7_intents_match_the_compiler_and_l4(tmp_path) -> None:
             policy=CHINOOK_DOMAIN.policy,
         )
         assert verdict.ok, (case["id"], verdict)
+
+
+@pytest.mark.parametrize(
+    ("actual_name", "expected_name", "end", "catalog_version", "expected_ok"),
+    [
+        ("曲目收入", "曲目销售额", "2025-11-30", 3, True),
+        ("曲目销售额", "曲目收入", "2025-11-30", 3, True),
+        ("销售额", "曲目销售额", "2025-11-30", 3, False),
+        ("曲目营收", "曲目销售额", "2025-11-30", 3, False),
+        ("曲目收入", "曲目销售额", "2025-11-29", 3, False),
+        ("曲目收入", "曲目销售额", "2025-11-30", 2, False),
+    ],
+)
+def test_extraction_metric_alias_is_equivalent_only_in_the_active_catalog(
+    actual_name: str, expected_name: str, end: str, catalog_version: int, expected_ok: bool
+) -> None:
+    case = {
+        "expected": {
+            "metric": expected_name,
+            "time": {"grain": "range", "start": "2025-11-01", "end": "2025-11-30"},
+        },
+    }
+    actual = intent_from_mapping(
+        {"metric": actual_name, "time": {"grain": "range", "start": "2025-11-01", "end": end}}
+    )
+    semantic = (document_v3() if catalog_version == 3 else document_v2()).catalog
+    verdict = judge_extraction(case, intent=actual, semantic=semantic)
+    assert verdict.ok is expected_ok, verdict
+    if not expected_ok:
+        assert (verdict.stage, verdict.code) == ("understanding", "INTENT_MISMATCH")
 
 
 @pytest.mark.db
