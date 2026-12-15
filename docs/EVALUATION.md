@@ -215,11 +215,17 @@ uv run python -m scripts.evaluate_real                            # 全量
 - 真值由独立 PostgreSQL 聚合查询算出，不从编译器产物生成；行为题沿用 `clarify_or_disclose` / `refuse_with_alternative`。
 - 结论边界：单模型单版本、题集由同一代理编写、共 23 题；**不能外推为真实用户准确率**，也不能当作生产可用的证据。
 
-### 6.2.7 Chinook 盲测 v7（待运行）
+### 6.2.7 Chinook 盲测 v7（已运行，2026-12-15）
 
 - 默认题集 `eval/chinook/blind/cases_v7.yaml`：12 条抽取 + 8 条执行，覆盖明细口径、关联表时间列、区间排名、两区间差值、粒度澄清、权限拒答与发票级回归。保持既有评测判定口径；精确的 `METRIC_GRAIN_MISMATCH` / `OUT_OF_SCOPE` 路由另由确定性测试验证。
 - 对照：`G-148~G-161` 新增 10 个正例、4 个负例；`CH-024~CH-033` 真值来自独立只读 PostgreSQL 聚合。`G-119` 固定在 `chinook-v1`，继续验证首批目录未登记曲目销售额，原预期不动。跑全量结构验收前先依次发布 v1、v2、v3。
-- 当前证据：黄金 61/61、真实 PostgreSQL 33/33，新增黄金 SQL、真值和 v7 题集待人工评审。**没有真实模型 v7 结果**：回放、离线题集检查和真实数据库验证不衡量 L1 准确率。
+- 确定性对照：黄金 61/61、真实 PostgreSQL 33/33；用户手测的典型出数、澄清与权限用例符合预期。手测不代替整套黄金 SQL 和真值人工审阅。
+- 真实模型首轮：run `20261215T090154Z-e9cb38e`，`chinook-v3` / `deepseek-flash`（关闭思考，temperature=0，每题 3 次）。60 次调用、111,030 tokens；抽取 **7/12 题三次全对（21/36 次，58.33%）**；执行 **8/8 题三次全对（24/24 次）**。无不稳定、未完成、排除或 transport 失败。报告 `failed` 表示有抽取题未通过，不是任务中断。
+- 抽取失败归因（以下各题三次都失败；不改本轮分数）：
+  - `V7-003` / `V7-009`：起止日期及比较方向正确；严格比较没有剥掉 `base_time_range.raw`，实际保留了「同年10月」/「2月」，与预期空值不同。回放后前者 SQL 相同，后者仍为 `DELTA_NOT_ADDITIVE`。
+  - `V7-005` / `V7-008`：模型输出已登记同义词「曲目收入」，预期是「曲目销售额」。严格 Intent 比较判错；回放证实经理视角 SQL 相同，`V7-008` 的美国客户经理执行仍拒答 `OUT_OF_SCOPE`。
+  - `V7-011`：模型把「唱片公司」同时写到 `dimensions` 和 `unresolved`，归一化去掉重复的 `unresolved` 后，L1 没有发出题目要求的 `EXTRACTION_UNRESOLVED`。本题不在执行套件内；离线回放确认 L3 报 `UNKNOWN_DIMENSION`、L2 会澄清，不会出数。
+- 执行题覆盖明细真值、发票口径、粒度澄清、权限拒答和不可加差值拒绝。当前建议先评审抽取比较的 `raw` 与别名等价边界，以及未知维度应在哪一层拦截，不据此改本轮题目、提示词或预期。小样本、单模型单版本，不外推生产准确率。
 - 人工复测：确认运行库当前发布的是 `chinook-v3` 后运行 `uv run --env-file .env python -m scripts.evaluate_real --domain chinook --catalog-db <catalog.sqlite> --repeats 3`。不提交 `eval/real/` 产物，不根据结果修改已冻结的题或预期。
 
 ### 6.3 双路由与语义发布验收（规划）

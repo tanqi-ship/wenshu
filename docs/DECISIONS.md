@@ -1577,7 +1577,7 @@ BL-015/BL-016 和 EX-019 的抽取早就正确：模型输出 `top_n` 且不填 
 
 ## ADR-0046：Chinook 明细行事实与发票级事实并存
 
-- 状态：已接受（2026-12-15，第三批）。新黄金 SQL 和独立计算的真值待人工评审；真实模型 v7 未运行。
+- 状态：已接受（2026-12-15，第三批）。新黄金 SQL 和独立计算的真值待人工评审；v7 首轮真实模型结果见 `docs/EVALUATION.md`。
 - 背景：从 `invoice` 反向关联 `invoice_line` 会让多行发票的金额重复累计。流派、艺术家和专辑的问数必须从明细行开始，不可放宽 ADR-0045 的关联基数门禁。
 - 决策：
   1. `chinook-v3` 保留发票级「销售额」`SUM(invoice.total)`；新明细事实以 `invoice_line` 为主表：「曲目销售额」`SUM(unit_price * quantity)`、「曲目数」`SUM(quantity)`、「明细订单数」`COUNT(DISTINCT invoice_id)`。不把「销售额」登记为曲目销售额同义词。
