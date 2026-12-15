@@ -178,8 +178,9 @@ def _matches_result(rows: QueryRows, expected: object) -> bool:
 def _strip_raw(intent: Intent) -> Intent:
     """比较前去掉所有 raw 展示字段；它们不属于抽取契约。"""
     time_range = replace(intent.time_range, raw="") if intent.time_range is not None else None
+    base_time_range = replace(intent.base_time_range, raw="") if intent.base_time_range is not None else None
     filters = tuple(replace(item, raw="") for item in intent.filters)
-    return replace(intent, time_range=time_range, filters=filters, raw={})
+    return replace(intent, time_range=time_range, base_time_range=base_time_range, filters=filters, raw={})
 
 
 def _fragments_match(expected: Sequence[str], actual: Sequence[str]) -> bool:

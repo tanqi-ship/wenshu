@@ -94,6 +94,38 @@ def test_extraction_ignores_raw_display_fields() -> None:
     assert judge_extraction(case, intent=intent).ok
 
 
+@pytest.mark.parametrize(
+    ("change", "expected_ok"),
+    [("raw_only", True), ("wrong_start", False), ("wrong_end", False), ("reversed", False)],
+)
+def test_interval_delta_ignores_base_time_raw_but_checks_dates_and_direction(
+    change: str, expected_ok: bool
+) -> None:
+    case = {
+        "expected": {
+            "metric": "曲目销售额",
+            "time": {"grain": "range", "start": "2025-11-01", "end": "2025-11-30"},
+            "base_time": {"grain": "range", "start": "2025-10-01", "end": "2025-10-31"},
+            "comparison": "delta",
+        },
+    }
+    expected = intent_from_mapping(case["expected"])
+    assert expected.base_time_range is not None
+    base = replace(expected.base_time_range, raw="同年10月")
+    current = expected.time_range
+    if change == "wrong_start":
+        base = replace(base, start=date(2025, 10, 2))
+    elif change == "wrong_end":
+        base = replace(base, end=date(2025, 10, 30))
+    elif change == "reversed":
+        current, base = base, current
+
+    verdict = judge_extraction(case, intent=replace(expected, time_range=current, base_time_range=base))
+    assert verdict.ok is expected_ok, verdict
+    if not expected_ok:
+        assert (verdict.stage, verdict.code) == ("understanding", "INTENT_MISMATCH")
+
+
 def test_extraction_expected_error_matches() -> None:
     case = {
         "expected_error": "EXTRACTION_UNRESOLVED",
