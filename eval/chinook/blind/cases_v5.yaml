@@ -1,9 +1,9 @@
-# Chinook 真实模型盲测集 v5（草稿，待人工评审）
+# Chinook 真实模型盲测集 v5（已人工评审，尚未运行）
 #
 # v4 已用于归因，不再作为盲测。v5 在 prompt 升到 chinook-intent-extraction-v4、
 # 事件时间新增区间 Top N / 按月季年分组 / 两区间 delta 之后编写，覆盖三类新形状和既有契约。
-# 本文件尚未运行；运行前须经人工评审，运行后不改题、不改预期。
-# 默认盲测集仍是 v4（scripts.evaluate_real 的 CHINOOK_BLIND_CASES），评审后再切换。
+# 已人工评审（2026-12-15）；尚未运行，运行后不改题、不改预期。
+# 默认盲测集仍是 v4（scripts.evaluate_real 的 CHINOOK_BLIND_CASES），运行出结果后再切换。
 # execution_cases 的结果真值由独立 PostgreSQL 聚合查询算出，不从编译器产物生成。
 
 cases:
@@ -546,6 +546,111 @@ execution_cases:
   covers:
   - R-TIME-001
   - R-COMP-001
+- id: V5-011
+  question: 按客户国家看，2024年销售额比2023年多多少？
+  principal: chinook-manager
+  expected:
+    result:
+    - country: Argentina
+      cur_balance: '0'
+      base_balance: '0.99'
+      delta: '-0.99'
+    - country: Australia
+      cur_balance: '22.77'
+      base_balance: '1.98'
+      delta: '20.79'
+    - country: Austria
+      cur_balance: '11.88'
+      base_balance: '0'
+      delta: '11.88'
+    - country: Belgium
+      cur_balance: '0'
+      base_balance: '24.75'
+      delta: '-24.75'
+    - country: Brazil
+      cur_balance: '53.46'
+      base_balance: '19.80'
+      delta: '33.66'
+    - country: Canada
+      cur_balance: '42.57'
+      base_balance: '55.44'
+      delta: '-12.87'
+    - country: Chile
+      cur_balance: '6.93'
+      base_balance: '5.94'
+      delta: '0.99'
+    - country: Czech Republic
+      cur_balance: '19.83'
+      base_balance: '12.87'
+      delta: '6.96'
+    - country: Denmark
+      cur_balance: '15.84'
+      base_balance: '0'
+      delta: '15.84'
+    - country: Finland
+      cur_balance: '0.99'
+      base_balance: '15.88'
+      delta: '-14.89'
+    - country: France
+      cur_balance: '36.66'
+      base_balance: '42.61'
+      delta: '-5.95'
+    - country: Germany
+      cur_balance: '18.81'
+      base_balance: '48.57'
+      delta: '-29.76'
+    - country: Hungary
+      cur_balance: '11.88'
+      base_balance: '0'
+      delta: '11.88'
+    - country: India
+      cur_balance: '10.89'
+      base_balance: '24.75'
+      delta: '-13.86'
+    - country: Ireland
+      cur_balance: '0'
+      base_balance: '32.75'
+      delta: '-32.75'
+    - country: Italy
+      cur_balance: '15.84'
+      base_balance: '0'
+      delta: '15.84'
+    - country: Netherlands
+      cur_balance: '0.99'
+      base_balance: '12.90'
+      delta: '-11.91'
+    - country: Norway
+      cur_balance: '8.91'
+      base_balance: '17.84'
+      delta: '-8.93'
+    - country: Poland
+      cur_balance: '11.88'
+      base_balance: '0'
+      delta: '11.88'
+    - country: Portugal
+      cur_balance: '24.77'
+      base_balance: '8.91'
+      delta: '15.86'
+    - country: Spain
+      cur_balance: '0'
+      base_balance: '22.77'
+      delta: '-22.77'
+    - country: Sweden
+      cur_balance: '24.75'
+      base_balance: '0'
+      delta: '24.75'
+    - country: USA
+      cur_balance: '127.98'
+      base_balance: '103.01'
+      delta: '24.97'
+    - country: United Kingdom
+      cur_balance: '9.90'
+      base_balance: '17.82'
+      delta: '-7.92'
+  why_hard: 跨表维度与两区间对比：24 个国家；某年无发票的国家该年为 0，不缺行。
+  covers:
+  - R-COMP-001
+  - R-JOIN-001
 - id: V5-012
   question: 2022年全年销售额比2021年下半年多多少？
   principal: chinook-manager
@@ -623,8 +728,8 @@ execution_cases:
   question: 2023年曲目销量是多少？
   principal: chinook-manager
   expected:
-    behavior: clarify_or_disclose
-  why_hard: 未知指标应拒答。
+    behavior: refuse_with_alternative
+  why_hard: 未知指标应明确拒答，不能当作澄清或静默作答。
   covers:
   - R-SHAPE-001
 - id: V5-022

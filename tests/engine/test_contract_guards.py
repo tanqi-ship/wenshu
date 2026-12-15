@@ -77,18 +77,19 @@ def test_valid_delta_shape_is_not_blocked() -> None:
     assert len(intent.time_range.points) == 2
 
 
-def test_relative_time_is_forced_to_clarify() -> None:
+@pytest.mark.parametrize("phrase", ["今年", "前年", "明年", "上个月"])
+def test_relative_time_is_forced_to_clarify(phrase: str) -> None:
     with pytest.raises(ExtractionError) as error:
         _parse(
-            "今年销售额是多少？",
+            f"{phrase}销售额是多少？",
             {
                 "metrics": ["销售额"],
                 "unresolved": [],
-                "time": _time("2024-01-01", "2024-12-31", "今年"),
+                "time": _time("2024-01-01", "2024-12-31", phrase),
             },
         )
     assert error.value.code == "EXTRACTION_UNRESOLVED"
-    assert error.value.fragments == ("今年",)
+    assert error.value.fragments == (phrase,)
 
 
 def test_bank_default_does_not_apply_chinook_guards() -> None:

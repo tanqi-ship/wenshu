@@ -293,12 +293,14 @@ def test_range_delta_uses_two_half_open_ranges_and_three_columns() -> None:
     assert _l4(sql, intent).ok
 
 
-def test_range_delta_with_dimension_joins_once_and_groups_by_country() -> None:
+def test_range_delta_with_dimension_joins_once_groups_and_orders_by_country() -> None:
     intent = _range_delta(dimensions=("客户国家",))
     select = compile_intent(intent, _semantic(), policy=POLICY, dialect="postgresql")
 
     assert len(list(select.find_all(exp.Join))) == 1
     assert select.args["group"].expressions[0].sql(dialect="postgres") == "t2.country"
+    order = select.args["order"].expressions
+    assert len(order) == 1 and order[0].sql(dialect="postgres") == "t2.country ASC NULLS FIRST"
     assert _l4(select.sql(dialect="postgres"), intent).ok
 
 

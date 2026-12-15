@@ -37,3 +37,5 @@ WHERE
   AND t1.invoice_date < '2023-01-01'
 GROUP BY
   t2.country
+ORDER BY
+  t2.country ASC NULLS FIRST

@@ -3,7 +3,7 @@
 > **用途**：换会话也不丢背景的交接文档。这里只保留**当前状态、下一步和已知坑**；
 > 里程碑历史与落地细节在 `docs/ROADMAP.md`，架构在 `docs/ARCHITECTURE.md`，决策在 `docs/DECISIONS.md`。
 >
-> **最后更新** 2026-12-15，Chinook 事件时间新增区间 Top N、按月/季/年分组与两区间 delta（ADR-0044）；prompt 升到 `chinook-intent-extraction-v4`，v5 盲测集是草稿、尚未运行；新黄金 SQL 与真值已经人工评审通过。此前：2026-12-11，完成 Chinook 阶段 7、L1 unresolved 去重、时间契约 v3 与 v4 盲测；v4 抽取 19/20、执行 19/19，v3 抽取 16/20，v2 29 题全对。v1-v3 保留为归因/回归材料；当前仍不能外推为生产准确率。**产品化子项目 A 批次 0-6 全部完成**（页面同源托管、控制注册表、数据源端点、扫描任务、语义配置页、域装配读注册表、ADR-0042/0043 与文档）。
+> **最后更新** 2026-12-15，Chinook 事件时间新增区间 Top N、按月/季/年分组与两区间 delta（ADR-0044）；prompt 升到 `chinook-intent-extraction-v4`，v5 盲测集已人工评审、尚未运行；新黄金 SQL 与真值已经人工评审通过。此前：2026-12-11，完成 Chinook 阶段 7、L1 unresolved 去重、时间契约 v3 与 v4 盲测；v4 抽取 19/20、执行 19/19，v3 抽取 16/20，v2 29 题全对。v1-v3 保留为归因/回归材料；当前仍不能外推为生产准确率。**产品化子项目 A 批次 0-6 全部完成**（页面同源托管、控制注册表、数据源端点、扫描任务、语义配置页、域装配读注册表、ADR-0042/0043 与文档）。
 
 ---
 
@@ -119,7 +119,7 @@
 
 - 2026-12-14 修复两处前端缺陷（用户实测发现）：① 经控制注册表装配的域（`build_registered_app`）其 `/api/demo` 漏了 `questions` 数组，聊天页对它直接 `forEach`，导致 Chinook 走注册表路径启动后整页报 `Cannot read properties of undefined (reading 'forEach')`；现在按 `domain_code` 给出演示题（chinook / bank-mini 各自一套，未知域给空数组），并补回归断言 `questions` 必为数组。② `/scans` 的"← 数据源"与 `/datasources` 的"扫描任务/返回问数"链接写死不带 `principal`，从 Chinook 域返回时数据源页回落成 `head-office` 而该身份不存在，报"未识别的调用方"；两页现在都按当前身份改写链接（输入框变化即时同步），已用 DOM 桩模拟验证链接带 `?principal=chinook-manager`。门禁：pytest 2226 passed、18 skipped，Ruff 与格式通过。
 
-- 2026-12-15 Chinook 事件时间新增三类形状（ADR-0044）：区间全局 Top N、按月/季/年分组、两个区间的 delta（`Intent.base_time_range`，加载键 `base_time`）。跨表维度与 delta / 全局 Top N 的组合由策略开关 `allow_join_with_delta_and_top_n` 放开（仅 Chinook）；L4 新增 R-TIME-002，R-COMP-001 扩展到事件时间 delta。prompt 升为 `chinook-intent-extraction-v4`，Chinook cassette 按新消息重算键。Chinook 黄金 38/38、真实 PostgreSQL 18/18；**新黄金 SQL（G-127～G-138）、真值（CH-013～CH-018）与 G-115 的预期错误码变更已经人工评审通过（2026-12-15）**。当日门禁：全量 pytest 2278 passed、18 skipped（另 `-m db` 18 项真实 PostgreSQL 通过），Ruff 与格式通过，银行黄金 31/31、Chinook 黄金 38/38、离线评测 72/72、真实 Chinook 18/18。
+- 2026-12-15 Chinook 事件时间新增三类形状（ADR-0044）：区间全局 Top N、按月/季/年分组、两个区间的 delta（`Intent.base_time_range`，加载键 `base_time`）。跨表维度与 delta / 全局 Top N 的组合由策略开关 `allow_join_with_delta_and_top_n` 放开（仅 Chinook）；L4 新增 R-TIME-002，R-COMP-001 扩展到事件时间 delta。prompt 升为 `chinook-intent-extraction-v4`，Chinook cassette 按新消息重算键。Chinook 黄金 38/38、真实 PostgreSQL 18/18；**新黄金 SQL（G-127～G-138）、真值（CH-013～CH-018）与 G-115 的预期错误码变更已经人工评审通过（2026-12-15）**。当日门禁：全量 pytest 2281 passed、18 skipped（另 `-m db` 18 项真实 PostgreSQL 通过），Ruff 与格式通过，银行黄金 31/31、Chinook 黄金 38/38、离线评测 72/72、真实 Chinook 18/18。
 
 **现在还不能做什么**
 
@@ -140,7 +140,7 @@
 
 主线：**产品化子项目 A（数据源接入与语义配置闭环）批次 0-6 全部完成**（设计见 `docs/superpowers/specs/2026-12-10-datasource-onboarding-design.md`、分批计划见 `docs/superpowers/plans/2026-12-10-datasource-onboarding-plan.md`）。后续子项目 B（控制平面存储统一）、C（会话与上下文记忆）、D（回答层 AnswerComposer，需新 ADR）排队中。
 
-1. Chinook 阶段 7、L1 去重、时间契约 v3 与 v4 盲测已完成：v4 抽取 19/20、执行 19/19；唯一失败是未知维度仍被模型放进 unresolved。prompt 已升到 v4（三类新形状），`eval/chinook/blind/cases_v5.yaml` 是草稿（26 抽取 + 22 执行，真值来自独立 SQL），尚未评审、尚未运行；真实模型复测仍是需要密钥的人工步骤。Docker/MCP 接入是独立范围，未开始。
+1. Chinook 阶段 7、L1 去重、时间契约 v3 与 v4 盲测已完成：v4 抽取 19/20、执行 19/19；唯一失败是未知维度仍被模型放进 unresolved。prompt 已升到 v4（三类新形状），`eval/chinook/blind/cases_v5.yaml` 已人工评审（26 抽取 + 23 执行，真值来自独立 SQL），尚未运行；评审中修正了 V5-021 的行为预期、补了跨表 delta 的执行题，并给按维度的两区间 delta 加了确定排序（G-132 同步），真实模型复测仍是需要密钥的人工步骤。Docker/MCP 接入是独立范围，未开始。
 2. 产品化子项目 A 批次 0-6 全部完成：页面同源托管、控制注册表与 CLI、数据源端点与页面、扫描/差异/应用、`/semantics` 结构化编辑页、`--domain` 读注册表装配，以及 ADR-0042/0043 和架构/README 文档。批次 6 走查中发现并修复 `/datasources` 内联脚本的字面量 `
 ` 缺陷（整页 SyntaxError），新增 `node --check` 内联脚本语法门禁防复发。当日门禁：全量 pytest 2225 passed、18 skipped，银行黄金 31/31、Chinook 黄金 26/26、离线评测 72/72、真实 Chinook 12/12。
 3. 子项目 A 收口后，下一步在子项目 B（控制平面存储统一）、C（会话与上下文记忆）、D（回答层 AnswerComposer，需新 ADR）之间排序；同时可补 Docker/MCP 对 Chinook 的接入（独立范围）。

@@ -262,6 +262,11 @@ def compile_intent(
             period_expression.copy(),
             *(exp.Ordered(this=column.copy(), desc=False, nulls_first=True) for column in group_columns[1:]),
         )
+    elif event_delta is not None and group_columns:
+        # 按维度的两区间对比表按分组列升序输出，保证同一输入只有一份输出顺序。
+        select = select.order_by(
+            *(exp.Ordered(this=column.copy(), desc=False, nulls_first=True) for column in group_columns)
+        )
     check_column_scope(select, scope, sources)
 
     if monthly_points is not None:

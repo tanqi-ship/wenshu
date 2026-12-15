@@ -46,14 +46,14 @@ def test_v5_execution_cases_are_subset_and_readable() -> None:
     payload = _payload()
     extraction_ids = {str(case["id"]) for case in payload["cases"]}
     execution = _load_execution_cases(V5_CASES)
-    assert len(execution) == 22
+    assert len(execution) == 23
     assert {str(case["id"]) for case in execution} < extraction_ids
     for case in execution:
         assert case["principal"] in {"chinook-manager", "chinook-us", "chinook-no-access"}
         assert "result" in case["expected"] or "behavior" in case["expected"]
 
 
-def test_v5_is_a_draft_and_v4_remains_the_default() -> None:
+def test_v5_is_reviewed_but_v4_remains_the_default() -> None:
     assert CHINOOK_BLIND_CASES == CHINOOK_BLIND_V4_CASES
 
 

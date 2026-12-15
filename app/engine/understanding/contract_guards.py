@@ -23,7 +23,7 @@ _GENERIC_QUESTION_FRAGMENTS = frozenset(
     }
 )
 _DELTA_CUE = re.compile(r"比[^，。？！,.;；]*(?:多|少|增加|减少|变化)[^，。？！,.;；]*")
-_RELATIVE_TIME = re.compile(r"(?:今年|去年|本月|上月|最近|近\d+天|近\d+个月)")
+_RELATIVE_TIME = re.compile(r"(?:今年|去年|前年|前一年|明年|本月|上月|上个月|下个月|最近|近\d+天|近\d+个月)")
 
 
 def _unresolved(data: dict) -> list:
