@@ -9,6 +9,7 @@
 - slot-reply-v1与intent-extraction-v7消息协议分开；固定键不含owner/UUID/数据库路径，不依赖随机ID。
 - `query_execution/AQ-001.json`：M3.4 手写假响应，固定键对应 `eval/cases/asset_quality.yaml` 中的原题；与本地业务 SQLite 一起验收结果，不替换 EX-001。
 - `chinook/demo.json`：5 条手写假响应（全量/分组/单日/澄清/补答），固定键对应 Chinook prompt `chinook-intent-extraction-v4`、reply `slot-reply-v3` 与已发布 `chinook-v1` 目录；只用于 `--domain chinook` 回放演示，不证明真实模型质量。
+- `chinook/demo_v2.json`：同样 5 条响应正文逐字相同的分录，键按 `chinook-v2` 目录（新增销售代表维度，业务目录 JSON 变了）机械重算；`serve.py` 的 `CassetteChain` 先试 v1 再试 v2，两个语义版本都能回放。
 - provenance=handwritten_fixture，model=synthetic/handwritten-fixture，token 数为 0。
 - 真实手动录制写入 `<WENSHU_LLM_CASSETTE_DIR>/recorded/intent_extraction/<case>.json`，
   同目录 `.provenance.json` 标记 recorded_real、协议版本与抽取成功/失败状态；不自动替换手写样本。

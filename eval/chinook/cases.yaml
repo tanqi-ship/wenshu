@@ -447,3 +447,130 @@
   why_hard: |
     24 个国家；某一年没有发票的国家，该年金额为 0（ELSE 0），不是 NULL 也不缺行。
   covers: [R-COMP-001, R-JOIN-001]
+
+# ---------------------------------------------------------------------------
+# 第二批：安全链多跳（invoice → customer → employee）。
+# 真值由独立 PostgreSQL 聚合查询算出，不是编译器产物。
+# ---------------------------------------------------------------------------
+
+- id: CH-019
+  question: "2021年1月1日至2025年12月31日，按销售代表看销售额。"
+  difficulty: medium
+  standard_sql: |
+    SELECT e.employee_id, MAX(e.last_name), SUM(i.total)
+    FROM invoice i
+    JOIN customer c ON i.customer_id = c.customer_id
+    LEFT JOIN employee e ON c.support_rep_id = e.employee_id
+    WHERE i.invoice_date >= DATE '2021-01-01' AND i.invoice_date < DATE '2026-01-01'
+    GROUP BY e.employee_id
+  expected:
+    tables: [invoice, customer, employee]
+    answer_path: event_timestamp
+    columns: [employee_id, last_name, sales_amount]
+    rows:
+      - [3, Peacock, "833.04"]
+      - [4, Park, "775.40"]
+      - [5, Johnson, "720.16"]
+  why_hard: |
+    销售代表只能经 customer 桥接；三个代表的金额合计 2328.60，等于 CH-001 的全量口径，
+    说明每一跳都没有扩行。本数据集没有 support_rep_id 为空的客户，因此 LEFT 不产生 NULL 分组。
+  covers: [R-JOIN-002]
+
+- id: CH-020
+  question: "2021年1月1日至2025年12月31日，销售额最高的3个销售代表是谁？"
+  difficulty: medium
+  standard_sql: |
+    SELECT e.employee_id, MAX(e.last_name), SUM(i.total)
+    FROM invoice i
+    JOIN customer c ON i.customer_id = c.customer_id
+    LEFT JOIN employee e ON c.support_rep_id = e.employee_id
+    WHERE i.invoice_date >= DATE '2021-01-01' AND i.invoice_date < DATE '2026-01-01'
+    GROUP BY e.employee_id
+    ORDER BY SUM(i.total) DESC, e.employee_id ASC
+    LIMIT 3
+  expected:
+    tables: [invoice, customer, employee]
+    answer_path: event_timestamp
+    columns: [employee_id, last_name, sales_amount]
+    rows:
+      - [3, Peacock, "833.04"]
+      - [4, Park, "775.40"]
+      - [5, Johnson, "720.16"]
+  why_hard: |
+    截断必须发生在 SQL 层；只有 3 个代表有发票，LIMIT 3 刚好全部返回，
+    因此“行数对不对”在这里看不出错，必须看排序与金额。
+  covers: [R-TOPN-001, R-JOIN-002]
+
+- id: CH-021
+  question: "按销售代表看，2023年销售额比2022年多多少？"
+  difficulty: hard
+  standard_sql: |
+    SELECT
+      e.employee_id,
+      MAX(e.last_name),
+      SUM(CASE WHEN i.invoice_date >= DATE '2023-01-01' AND i.invoice_date < DATE '2024-01-01' THEN i.total ELSE 0 END),
+      SUM(CASE WHEN i.invoice_date >= DATE '2022-01-01' AND i.invoice_date < DATE '2023-01-01' THEN i.total ELSE 0 END),
+      SUM(CASE WHEN i.invoice_date >= DATE '2023-01-01' AND i.invoice_date < DATE '2024-01-01' THEN i.total ELSE 0 END)
+        - SUM(CASE WHEN i.invoice_date >= DATE '2022-01-01' AND i.invoice_date < DATE '2023-01-01' THEN i.total ELSE 0 END)
+    FROM invoice i
+    JOIN customer c ON i.customer_id = c.customer_id
+    LEFT JOIN employee e ON c.support_rep_id = e.employee_id
+    WHERE (i.invoice_date >= DATE '2023-01-01' AND i.invoice_date < DATE '2024-01-01')
+       OR (i.invoice_date >= DATE '2022-01-01' AND i.invoice_date < DATE '2023-01-01')
+    GROUP BY e.employee_id
+  expected:
+    tables: [invoice, customer, employee]
+    answer_path: event_timestamp
+    columns: [employee_id, last_name, cur_balance, base_balance, delta]
+    rows:
+      - [3, Peacock, "184.34", "221.92", "-37.58"]
+      - [4, Park, "125.77", "122.76", "3.01"]
+      - [5, Johnson, "159.47", "136.77", "22.70"]
+  why_hard: |
+    三表链 + 两区间对比；三个代表的当前值合计 469.58、基准值合计 481.45，
+    与 CH-017 的单表口径一致，说明关联没有把金额放大。
+  covers: [R-COMP-001, R-JOIN-002]
+
+- id: CH-022
+  question: "只看美国客户，2021年1月1日至2025年12月31日按销售代表看销售额。"
+  difficulty: medium
+  standard_sql: |
+    SELECT e.employee_id, MAX(e.last_name), SUM(i.total)
+    FROM invoice i
+    JOIN customer c ON i.customer_id = c.customer_id
+    LEFT JOIN employee e ON c.support_rep_id = e.employee_id
+    WHERE i.invoice_date >= DATE '2021-01-01' AND i.invoice_date < DATE '2026-01-01'
+      AND c.country = 'USA'
+    GROUP BY e.employee_id
+  expected:
+    tables: [invoice, customer, employee]
+    answer_path: event_timestamp
+    columns: [employee_id, last_name, sales_amount]
+    rows:
+      - [3, Peacock, "119.86"]
+      - [4, Park, "239.72"]
+      - [5, Johnson, "163.48"]
+  why_hard: |
+    行策略落在桥接表上；三个代表合计 523.06，等于 CH-007 的美国口径。
+  covers: [R-POLICY-001, R-JOIN-002]
+
+- id: CH-023
+  question: "只允许看 employee_id=3 的销售代表，2021年1月1日至2025年12月31日他的销售额是多少？"
+  difficulty: medium
+  standard_sql: |
+    SELECT e.employee_id, MAX(e.last_name), SUM(i.total)
+    FROM invoice i
+    JOIN customer c ON i.customer_id = c.customer_id
+    LEFT JOIN employee e ON c.support_rep_id = e.employee_id
+    WHERE i.invoice_date >= DATE '2021-01-01' AND i.invoice_date < DATE '2026-01-01'
+      AND e.employee_id = 3
+    GROUP BY e.employee_id
+  expected:
+    tables: [invoice, customer, employee]
+    answer_path: event_timestamp
+    columns: [employee_id, last_name, sales_amount]
+    rows:
+      - [3, Peacock, "833.04"]
+  why_hard: |
+    行策略落在末端表上；受限用户只看到自己那一行，看不到其他代表的金额。
+  covers: [R-POLICY-001, R-JOIN-002]

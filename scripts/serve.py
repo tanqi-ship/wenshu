@@ -64,7 +64,11 @@ CHINOOK_GROUP_QUESTION = "按客户国家看2021年1月1日至2025年12月31日�
 CHINOOK_BOUNDARY_QUESTION = "2025年12月22日销售额是多少？"
 CHINOOK_CLARIFY_QUESTION = "销售额是多少？"
 CHINOOK_CASSETTE = Path("tests/cassettes/chinook/demo.json")
-CHINOOK_CASSETTES = (CHINOOK_CASSETTE,)
+#: 第二批语义（新增销售代表维度）会改变 L1 的业务目录 JSON，回放键随之改变。
+#: 两份 cassette 的响应正文逐字相同，只是键分别对应 chinook-v1 与 chinook-v2 目录；
+#: CassetteChain 按顺序试，全未命中才报错，因此两个版本都能回放演示。
+CHINOOK_CASSETTE_V2 = Path("tests/cassettes/chinook/demo_v2.json")
+CHINOOK_CASSETTES = (CHINOOK_CASSETTE, CHINOOK_CASSETTE_V2)
 
 #: 页面与静态资源都在根目录 frontend/，与 API 同源托管，不引入构建链。
 _FRONTEND = Path(__file__).resolve().parent.parent / "frontend"

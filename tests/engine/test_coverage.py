@@ -29,6 +29,13 @@ from app.llm.fake import FakeLLM
         ("type_check", errors.DELTA_NOT_ADDITIVE, "refuse", "UNANSWERABLE"),
         ("intent", errors.TOPN_UNSUPPORTED, "refuse", errors.TOPN_UNSUPPORTED),
         ("intent", errors.JOIN_SHAPE_UNSUPPORTED, "agent", errors.JOIN_SHAPE_UNSUPPORTED),
+        ("symbol_table", errors.JOIN_RELATION_MISSING, "refuse", "UNANSWERABLE"),
+        ("type_check", errors.JOIN_RELATION_AMBIGUOUS, "refuse", "UNANSWERABLE"),
+        ("symbol_table", errors.JOIN_PATH_MISSING, "refuse", "UNANSWERABLE"),
+        ("type_check", errors.JOIN_PATH_AMBIGUOUS, "refuse", "UNANSWERABLE"),
+        ("type_check", errors.JOIN_CARDINALITY_UNSAFE, "refuse", "UNANSWERABLE"),
+        ("type_check", errors.JOIN_TYPE_UNSUPPORTED, "refuse", "UNANSWERABLE"),
+        ("type_check", errors.JOIN_TABLE_LIMIT, "refuse", "UNANSWERABLE"),
     ],
 )
 def test_registered_routes_have_fixed_messages(stage, code, action, reason) -> None:
@@ -40,7 +47,14 @@ def test_registered_routes_have_fixed_messages(stage, code, action, reason) -> N
 
 @pytest.mark.parametrize(
     ("stage", "code"),
-    [("internal", errors.AST_INVALID), ("intent", "NEW_CODE"), ("internal", errors.TOPN_DIMENSION_REQUIRED)],
+    [
+        ("internal", errors.AST_INVALID),
+        ("intent", "NEW_CODE"),
+        ("internal", errors.TOPN_DIMENSION_REQUIRED),
+        # 同一错误码换 stage 就不认：登记的是 (stage, code) 对，不是裸码。
+        ("intent", errors.JOIN_TABLE_LIMIT),
+        ("type_check", errors.JOIN_SHAPE_UNSUPPORTED),
+    ],
 )
 def test_unregistered_or_technical_errors_keep_their_failure_path(stage, code) -> None:
     assert route_compile_failure(errors.CompileError(stage, code, "internal detail")) is None

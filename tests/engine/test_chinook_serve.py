@@ -33,6 +33,7 @@ from scripts.serve import (
 
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG_FILE = ROOT / "fixtures/chinook/catalog.yaml"
+CATALOG_V2_FILE = ROOT / "fixtures/chinook/catalog_v2.yaml"
 DSN_ENV = "WENSHU_CHINOOK_DATABASE_URL"
 DSN = os.environ.get(DSN_ENV, "").strip()
 pytestmark = [
@@ -64,7 +65,14 @@ def _tables() -> tuple[PhysicalTable, ...]:
                 PhysicalColumn("support_rep_id", "integer", True),
             ),
         ),
-        PhysicalTable("public", "employee", (PhysicalColumn("employee_id", "integer", False),)),
+        PhysicalTable(
+            "public",
+            "employee",
+            (
+                PhysicalColumn("employee_id", "integer", False),
+                PhysicalColumn("last_name", "character varying", False),
+            ),
+        ),
     )
 
 
@@ -105,6 +113,15 @@ def _evidence() -> tuple[RelationEvidence, ...]:
 
 @pytest.fixture
 def chinook(tmp_path):
+    yield from _build(tmp_path, CATALOG_FILE)
+
+
+@pytest.fixture
+def chinook_v2(tmp_path):
+    yield from _build(tmp_path, CATALOG_V2_FILE, "chinook-v2")
+
+
+def _build(tmp_path, catalog_file: Path, revision: str = "chinook-v1"):
     database = tmp_path / "catalog.sqlite"
     physical = SqlitePhysicalRepository(database)
     physical.register_source(
@@ -117,7 +134,7 @@ def chinook(tmp_path):
         )
     )
     physical.save_scan(SOURCE_ID, _tables(), keys=_keys(), evidence=_evidence())
-    assert bootstrap(database, CATALOG_FILE) == 0
+    assert bootstrap(database, catalog_file, revision) == 0
     app_db = tmp_path / "app.sqlite"
     session_db = tmp_path / "session.sqlite"
     app = build_chinook_app(
@@ -267,3 +284,13 @@ def test_governance_publish_rollback_and_restart(chinook) -> None:
 def test_restricted_principal_cannot_govern(chinook) -> None:
     response = chinook.client.get("/api/catalog", headers={"X-Principal": "chinook-us"})
     assert response.status_code == 403
+
+
+def test_v2_catalog_replays_through_the_second_cassette(chinook_v2) -> None:
+    """新增销售代表维度会改变 L1 的目录 JSON：v2 目录必须命中 demo_v2.json。"""
+    demo = chinook_v2.client.get("/api/demo").json()
+    assert demo["catalog_revision"] == "chinook-v2"
+    answer = ask(chinook_v2.client, "chinook-manager", CHINOOK_SALES_QUESTION)
+    assert answer["result"]["rows"] == [["2328.60"]]
+    group = ask(chinook_v2.client, "chinook-manager", CHINOOK_GROUP_QUESTION)
+    assert len(group["result"]["rows"]) == 24

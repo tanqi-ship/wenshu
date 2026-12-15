@@ -1,0 +1,485 @@
+# Chinook 真实模型盲测集 v6（第二批多跳关联；已编写，未运行）
+#
+# v5 已运行并保留为回归/归因材料。v6 在语义层新增「销售代表」维度（employee，
+# 只能经 customer 桥接）之后编写，覆盖多跳链与既有契约回归。
+# 提示词文本未改（仍是 chinook-intent-extraction-v4），但 L1 的业务目录 JSON 变了，
+# 因此仍按"输入变了就换新盲测集"处理。
+# execution_cases 的结果真值由独立 PostgreSQL 聚合查询算出，不从编译器产物生成；
+# 只取输出顺序确定的形状（Top N、delta、按期间分组），普通分组只做抽取题。
+# 运行前写死，运行后不改题、不改预期。
+
+cases:
+- id: V6-001
+  question: 2022年各销售代表的销售额是多少？
+  expected:
+    metric: 销售额
+    time:
+      grain: range
+      start: '2022-01-01'
+      end: '2022-12-31'
+    dimensions:
+    - 销售代表
+  compile: true
+  why_hard: 销售代表是新登记维度；模型不能因为不熟悉就放进 unresolved。
+  covers:
+  - R-JOIN-002
+- id: V6-002
+  question: 2021年1月1日至2025年12月31日销售额最高的3个销售代表是谁？
+  expected:
+    metric: 销售额
+    time:
+      grain: range
+      start: '2021-01-01'
+      end: '2025-12-31'
+    dimensions:
+    - 销售代表
+    top_n: 3
+  compile: true
+  why_hard: 区间 Top N 与两跳维度组合；top_n_grain 必须留空。
+  covers:
+  - R-TOPN-001
+  - R-JOIN-002
+- id: V6-003
+  question: 2022年销售额最高的3个销售代表是谁？
+  expected:
+    metric: 销售额
+    time:
+      grain: range
+      start: '2022-01-01'
+      end: '2022-12-31'
+    dimensions:
+    - 销售代表
+    top_n: 3
+  compile: true
+  why_hard: 自然年仍归一为完整区间；排名主体是末端维表。
+  covers:
+  - R-TOPN-001
+  - R-JOIN-002
+- id: V6-004
+  question: 2023年各销售代表的销售额比2022年多多少？
+  expected:
+    metric: 销售额
+    time:
+      grain: range
+      start: '2023-01-01'
+      end: '2023-12-31'
+    base_time:
+      grain: range
+      start: '2022-01-01'
+      end: '2022-12-31'
+    comparison: delta
+    dimensions:
+    - 销售代表
+  compile: true
+  why_hard: 两区间 delta + 多跳维度；base_time 不能丢。
+  covers:
+  - R-COMP-001
+  - R-JOIN-002
+- id: V6-005
+  question: 2024年每月各销售代表的销售额。
+  expected:
+    metric: 销售额
+    time:
+      grain: month
+      start: '2024-01-01'
+      end: '2024-12-31'
+    dimensions:
+    - 销售代表
+  compile: true
+  why_hard: 按月分组与多跳维度同时出现；"每月"是分组不是 12 个月相加。
+  covers:
+  - R-TIME-002
+  - R-JOIN-002
+- id: V6-006
+  question: 按销售代表和客户国家看2023年销售额。
+  expected:
+    metric: 销售额
+    time:
+      grain: range
+      start: '2023-01-01'
+      end: '2023-12-31'
+    dimensions:
+    - 销售代表
+    - 客户国家
+  compile: true
+  why_hard: 两个维度落在同一棵树上（customer 既是桥接表又是维度表）。
+  covers:
+  - R-JOIN-002
+- id: V6-007
+  question: 2022年各销售代表卖了多少单？
+  expected:
+    metric: 订单数
+    time:
+      grain: range
+      start: '2022-01-01'
+      end: '2022-12-31'
+    dimensions:
+    - 销售代表
+  compile: true
+  why_hard: 指标换成 COUNT；多跳关联不得把订单数放大。
+  covers:
+  - R-JOIN-002
+- id: V6-008
+  question: 销售代表 Peacock 在2023年的销售额是多少？
+  expected:
+    metric: 销售额
+    time:
+      grain: range
+      start: '2023-01-01'
+      end: '2023-12-31'
+    filters:
+    - dimension: 销售代表
+      value: Peacock
+  compile_error: EXACT_VALUE_MAP_MISSING
+  why_hard: 销售代表是高基数值且本批未登记精确码表；按姓名过滤必须 fail-closed。
+  covers:
+  - R-CODE-001
+- id: V6-009
+  question: 2022年按员工看的销售额是多少？
+  expected:
+    metric: 销售额
+    time:
+      grain: range
+      start: '2022-01-01'
+      end: '2022-12-31'
+    dimensions:
+    - 员工
+  compile_error: UNKNOWN_DIMENSION
+  why_hard: 「员工」不是已登记维度（只登记了销售代表/客服代表），必须拒答而不是猜。
+  covers:
+  - R-SHAPE-001
+- id: V6-010
+  question: 2023年按唱片公司看销售额。
+  expected:
+    metric: 销售额
+    time:
+      grain: range
+      start: '2023-01-01'
+      end: '2023-12-31'
+    dimensions:
+    - 唱片公司
+  compile_error: UNKNOWN_DIMENSION
+  why_hard: 未知维度回归；不能因为有了多跳就放宽维度登记。
+  covers:
+  - R-SHAPE-001
+- id: V6-011
+  question: 2023年上半年销售额是多少？
+  expected:
+    metric: 销售额
+    time:
+      grain: range
+      start: '2023-01-01'
+      end: '2023-06-30'
+  compile: true
+  why_hard: 既有契约回归：上半年归一为完整区间。
+  covers:
+  - R-TIME-001
+- id: V6-012
+  question: 2023年各客服代表的销售额是多少？
+  expected:
+    metric: 销售额
+    time:
+      grain: range
+      start: '2023-01-01'
+      end: '2023-12-31'
+    dimensions:
+    - 客服代表
+  compile: true
+  why_hard: 客服代表是销售代表的登记同义词；按原文填维度也应能编译。
+  covers:
+  - R-JOIN-002
+- id: V6-013
+  question: 去年各销售代表的销售额是多少？
+  expected_error: EXTRACTION_UNRESOLVED
+  expected_fragments:
+  - 去年
+  model_response: '{"metrics":["销售额"],"dimensions":["销售代表"],"unresolved":["去年"]}'
+  why_hard: 相对时间不能读取系统时钟；维度仍应照常抽取。
+  covers:
+  - R-TIME-001
+- id: V6-014
+  question: 2022年销售额最高的3个销售代表是谁？
+  expected:
+    metric: 销售额
+    time:
+      grain: range
+      start: '2022-01-01'
+      end: '2022-12-31'
+    dimensions:
+    - 销售代表
+    top_n: 3
+  compile: true
+  why_hard: 同一问题在受限身份下应被行策略过滤。
+  covers:
+  - R-POLICY-001
+- id: V6-015
+  question: 2022年销售额最高的3个销售代表是谁？
+  expected:
+    metric: 销售额
+    time:
+      grain: range
+      start: '2022-01-01'
+      end: '2022-12-31'
+    dimensions:
+    - 销售代表
+    top_n: 3
+  compile: true
+  why_hard: 无可见表身份应在编译期拒答。
+  covers:
+  - R-PERM-001
+execution_cases:
+- id: V6-002
+  question: 2021年1月1日至2025年12月31日销售额最高的3个销售代表是谁？
+  principal: chinook-manager
+  expected:
+    result:
+    - employee_id: 3
+      last_name: Peacock
+      sales_amount: '833.04'
+    - employee_id: 4
+      last_name: Park
+      sales_amount: '775.40'
+    - employee_id: 5
+      last_name: Johnson
+      sales_amount: '720.16'
+  why_hard: 跨三表先聚合再排序截断；并列按 employee_id 升序。
+  covers:
+  - R-TOPN-001
+  - R-JOIN-002
+- id: V6-003
+  question: 2022年销售额最高的3个销售代表是谁？
+  principal: chinook-manager
+  expected:
+    result:
+    - employee_id: 3
+      last_name: Peacock
+      sales_amount: '221.92'
+    - employee_id: 5
+      last_name: Johnson
+      sales_amount: '136.77'
+    - employee_id: 4
+      last_name: Park
+      sales_amount: '122.76'
+  why_hard: 2022 年的排序与 2021-2025 合计不同（Johnson 超过 Park）。
+  covers:
+  - R-TOPN-001
+  - R-JOIN-002
+- id: V6-004
+  question: 2023年各销售代表的销售额比2022年多多少？
+  principal: chinook-manager
+  expected:
+    result:
+    - employee_id: 3
+      last_name: Peacock
+      cur_balance: '184.34'
+      base_balance: '221.92'
+      delta: '-37.58'
+    - employee_id: 4
+      last_name: Park
+      cur_balance: '125.77'
+      base_balance: '122.76'
+      delta: '3.01'
+    - employee_id: 5
+      last_name: Johnson
+      cur_balance: '159.47'
+      base_balance: '136.77'
+      delta: '22.70'
+  why_hard: 两区间 delta + 多跳；当前值合计 469.58 与单表口径一致。
+  covers:
+  - R-COMP-001
+  - R-JOIN-002
+- id: V6-005
+  question: 2024年每月各销售代表的销售额。
+  principal: chinook-manager
+  expected:
+    result:
+    - period: '2024-01-01'
+      employee_id: 3
+      last_name: Peacock
+      sales_amount: '9.90'
+    - period: '2024-01-01'
+      employee_id: 4
+      last_name: Park
+      sales_amount: '16.83'
+    - period: '2024-01-01'
+      employee_id: 5
+      last_name: Johnson
+      sales_amount: '10.89'
+    - period: '2024-02-01'
+      employee_id: 3
+      last_name: Peacock
+      sales_amount: '3.96'
+    - period: '2024-02-01'
+      employee_id: 4
+      last_name: Park
+      sales_amount: '24.75'
+    - period: '2024-02-01'
+      employee_id: 5
+      last_name: Johnson
+      sales_amount: '8.91'
+    - period: '2024-03-01'
+      employee_id: 3
+      last_name: Peacock
+      sales_amount: '10.89'
+    - period: '2024-03-01'
+      employee_id: 4
+      last_name: Park
+      sales_amount: '18.81'
+    - period: '2024-03-01'
+      employee_id: 5
+      last_name: Johnson
+      sales_amount: '7.92'
+    - period: '2024-04-01'
+      employee_id: 3
+      last_name: Peacock
+      sales_amount: '5.94'
+    - period: '2024-04-01'
+      employee_id: 4
+      last_name: Park
+      sales_amount: '1.98'
+    - period: '2024-04-01'
+      employee_id: 5
+      last_name: Johnson
+      sales_amount: '29.70'
+    - period: '2024-05-01'
+      employee_id: 3
+      last_name: Peacock
+      sales_amount: '31.68'
+    - period: '2024-05-01'
+      employee_id: 4
+      last_name: Park
+      sales_amount: '3.96'
+    - period: '2024-05-01'
+      employee_id: 5
+      last_name: Johnson
+      sales_amount: '1.98'
+    - period: '2024-06-01'
+      employee_id: 3
+      last_name: Peacock
+      sales_amount: '10.89'
+    - period: '2024-06-01'
+      employee_id: 4
+      last_name: Park
+      sales_amount: '22.77'
+    - period: '2024-06-01'
+      employee_id: 5
+      last_name: Johnson
+      sales_amount: '3.96'
+    - period: '2024-07-01'
+      employee_id: 3
+      last_name: Peacock
+      sales_amount: '1.98'
+    - period: '2024-07-01'
+      employee_id: 4
+      last_name: Park
+      sales_amount: '1.98'
+    - period: '2024-07-01'
+      employee_id: 5
+      last_name: Johnson
+      sales_amount: '35.66'
+    - period: '2024-08-01'
+      employee_id: 3
+      last_name: Peacock
+      sales_amount: '5.94'
+    - period: '2024-08-01'
+      employee_id: 4
+      last_name: Park
+      sales_amount: '39.70'
+    - period: '2024-08-01'
+      employee_id: 5
+      last_name: Johnson
+      sales_amount: '1.98'
+    - period: '2024-09-01'
+      employee_id: 3
+      last_name: Peacock
+      sales_amount: '9.95'
+    - period: '2024-09-01'
+      employee_id: 4
+      last_name: Park
+      sales_amount: '24.82'
+    - period: '2024-09-01'
+      employee_id: 5
+      last_name: Johnson
+      sales_amount: '11.94'
+    - period: '2024-10-01'
+      employee_id: 3
+      last_name: Peacock
+      sales_amount: '24.78'
+    - period: '2024-10-01'
+      employee_id: 4
+      last_name: Park
+      sales_amount: '10.91'
+    - period: '2024-10-01'
+      employee_id: 5
+      last_name: Johnson
+      sales_amount: '6.93'
+    - period: '2024-11-01'
+      employee_id: 3
+      last_name: Peacock
+      sales_amount: '7.92'
+    - period: '2024-11-01'
+      employee_id: 4
+      last_name: Park
+      sales_amount: '24.75'
+    - period: '2024-11-01'
+      employee_id: 5
+      last_name: Johnson
+      sales_amount: '4.95'
+    - period: '2024-12-01'
+      employee_id: 3
+      last_name: Peacock
+      sales_amount: '22.77'
+    - period: '2024-12-01'
+      employee_id: 4
+      last_name: Park
+      sales_amount: '5.94'
+    - period: '2024-12-01'
+      employee_id: 5
+      last_name: Johnson
+      sales_amount: '8.91'
+  why_hard: 36 行；期间与多跳维度同时分组，输出按期间、再按 employee_id 升序。
+  covers:
+  - R-TIME-002
+  - R-JOIN-002
+- id: V6-014
+  question: 2022年销售额最高的3个销售代表是谁？
+  principal: chinook-us
+  expected:
+    result:
+    - employee_id: 4
+      last_name: Park
+      sales_amount: '53.46'
+    - employee_id: 3
+      last_name: Peacock
+      sales_amount: '38.63'
+    - employee_id: 5
+      last_name: Johnson
+      sales_amount: '10.89'
+  why_hard: 行策略落在桥接表 customer 上，排名主体仍是末端维度；受限用户只看到美国客户。
+  covers:
+  - R-POLICY-001
+  - R-JOIN-002
+- id: V6-015
+  question: 2022年销售额最高的3个销售代表是谁？
+  principal: chinook-no-access
+  expected:
+    behavior: refuse_with_alternative
+  why_hard: 无可见表身份应在编译期拒答，不能因为多跳而漏掉权限检查。
+  covers:
+  - R-PERM-001
+- id: V6-009
+  question: 2022年按员工看的销售额是多少？
+  principal: chinook-manager
+  expected:
+    behavior: clarify_or_disclose
+  why_hard: 未登记维度应澄清或拒绝，不能猜成销售代表。
+  covers:
+  - R-SHAPE-001
+- id: V6-010
+  question: 2023年按唱片公司看销售额。
+  principal: chinook-manager
+  expected:
+    behavior: clarify_or_disclose
+  why_hard: 未知维度回归。
+  covers:
+  - R-SHAPE-001

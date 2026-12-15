@@ -17,6 +17,7 @@
     R-TOPN-001  Top N 必须在 SQL 层生效：每月靠分区窗口，全局靠排序截断（C-12）
     R-TBL-001   ETL 明细分支最多 2 张表                  （C-04）
     R-JOIN-001  报表 / UNION 分支禁止 JOIN               （C-06）
+    R-JOIN-002  明细分支的 JOIN 必须是物理表 + 单列等值 ON  （C-14）
     R-TIME-002  按月/季/年分组必须截断时间列后分组        （C-13）
     R-RATIO-001 占比整体分母与分层过滤（实现在 ratio.py）
     R-ORG-001   机构原值等值匹配（实现在 org.py / org_sources.py）
@@ -408,6 +409,108 @@ def join_not_allowed(
             message=(f"{intent.source_mode} 分支不允许 JOIN。多张报表请分别查询后用 UNION ALL 合并。"),
         )
     ]
+
+
+# ---------------------------------------------------------------------------
+# R-JOIN-002
+# ---------------------------------------------------------------------------
+
+
+def join_chain_invalid(
+    statement: exp.Expression,
+    intent: Intent | None,
+    policy: ValidationPolicy,
+) -> list[Problem]:
+    """明细分支的每个 JOIN 必须是"物理表 + 单列等值 ON"。
+
+    多跳关联把"关联写错"的风险从一对表放大到整条链。L4 只看 SQL 文本，
+    没有语义关系，**判断不了基数是否安全**（那由 L3 与发布门禁负责），
+    但结构上的越界形状可以独立抓住：没有 ON 的笛卡尔积、ON 不是单列等值、
+    JOIN 到子查询、同一张物理表出现两次（自关联）。
+    """
+    if intent is not None and intent.source_mode != "plain":
+        return []
+    problems: list[Problem] = []
+    for select in statement.find_all(exp.Select):
+        problems.extend(_select_join_problems(select))
+    return _dedupe(problems)
+
+
+def _select_join_problems(select: exp.Select) -> list[Problem]:
+    joins = select.args.get("joins") or []
+    if not joins:
+        return []
+    problems: list[Problem] = []
+    seen = set(_direct_table_names(select.args.get("from_")))
+    for join in joins:
+        node = join.this
+        while isinstance(node, exp.Alias):
+            node = node.this
+        if not isinstance(node, exp.Table):
+            problems.append(
+                Problem(
+                    code="JOIN_DERIVED_TABLE",
+                    rule="C-14",
+                    message="JOIN 的右端必须是物理表，不允许关联子查询或 CTE。",
+                )
+            )
+            continue
+        name = node.name.lower()
+        if name in seen:
+            problems.append(
+                Problem(
+                    code="JOIN_SELF_REFERENCE",
+                    rule="C-14",
+                    message=f"同一张物理表 {node.name} 在同一层出现两次，本轮不支持自关联。",
+                )
+            )
+        seen.add(name)
+        if join.args.get("using"):
+            problems.append(
+                Problem(
+                    code="JOIN_CONDITION_NOT_EQUALITY",
+                    rule="C-14",
+                    message="JOIN 条件必须是显式的单列等值 ON，不使用 USING。",
+                )
+            )
+            continue
+        on = join.args.get("on")
+        if on is None:
+            problems.append(
+                Problem(
+                    code="JOIN_WITHOUT_CONDITION",
+                    rule="C-14",
+                    message="JOIN 没有 ON 条件，会产生笛卡尔积。",
+                )
+            )
+            continue
+        if not _is_single_column_equality(on):
+            problems.append(
+                Problem(
+                    code="JOIN_CONDITION_NOT_EQUALITY",
+                    rule="C-14",
+                    message="JOIN 的 ON 必须是两个列之间的单列等值条件。",
+                )
+            )
+    return problems
+
+
+def _direct_table_names(node: exp.Expression | None) -> list[str]:
+    """本层 FROM 直接引用的物理表名（不 descend 到子查询）。"""
+    target = node
+    while isinstance(target, (exp.From, exp.Alias)):
+        target = target.this
+    if isinstance(target, exp.Table) and target.name:
+        return [target.name.lower()]
+    return []
+
+
+def _is_single_column_equality(node: exp.Expression | None) -> bool:
+    while isinstance(node, exp.Paren):
+        node = node.this
+    if not isinstance(node, exp.EQ):
+        return False
+    return all(isinstance(side, exp.Column) for side in (node.this, node.expression))
 
 
 # ---------------------------------------------------------------------------

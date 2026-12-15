@@ -1,7 +1,4 @@
-"""Chinook v5 盲测集草稿的离线结构检查。
-
-v5 尚未运行、尚未经人工评审；默认盲测集仍是 v4。运行并评审后，再把默认切到 v5。
-"""
+"""Chinook v5 盲测集的离线结构检查（v5 已运行，保留为回归材料）。"""
 
 from __future__ import annotations
 
@@ -12,12 +9,10 @@ import yaml
 
 from app.engine.semantic.models import intent_from_mapping
 from scripts.evaluate_real import (
-    CHINOOK_BLIND_CASES,
     CHINOOK_BLIND_V1_CASES,
     CHINOOK_BLIND_V2_CASES,
     CHINOOK_BLIND_V3_CASES,
     CHINOOK_BLIND_V4_CASES,
-    CHINOOK_BLIND_V5_CASES,
     _load_execution_cases,
 )
 
@@ -52,11 +47,6 @@ def test_v5_execution_cases_are_subset_and_readable() -> None:
     for case in execution:
         assert case["principal"] in {"chinook-manager", "chinook-us", "chinook-no-access"}
         assert "result" in case["expected"] or "behavior" in case["expected"]
-
-
-def test_v5_is_the_default_chinook_blind_set() -> None:
-    # 2026-12-15 首轮运行后切换默认；v1-v4 保留为回归/归因材料。
-    assert CHINOOK_BLIND_CASES == CHINOOK_BLIND_V5_CASES
 
 
 def test_v5_questions_do_not_reuse_previous_blind_sets() -> None:

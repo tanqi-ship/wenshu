@@ -24,6 +24,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 import sqlglot
 from sqlglot import exp
 
@@ -112,24 +114,26 @@ def qualify_columns(expression: exp.Expression, alias: str) -> exp.Expression:
 
 
 def bind_join_metric(
-    expression: exp.Expression, *, primary: str, secondary: str, alias: str
+    expression: exp.Expression, *, primary: str, secondary: Iterable[str] = (), alias: str
 ) -> exp.Expression:
-    """双表路径仅允许主表指标，显式物理表名规范化到本次别名。
+    """跨表路径仅允许主表指标，显式物理表名规范化到本次别名。
 
     关联表度量即使来自唯一维表，也可能按事实记录数重复累计，因此本轮拒绝。
+    ``secondary`` 是本次全部关联表的物理名（两表路径只有一张，多跳可以有多张）。
     """
-    if alias.casefold() == secondary.casefold():
+    secondaries = {name.casefold() for name in secondary}
+    if alias.casefold() in secondaries:
         raise CompileError(
             "type_check", JOIN_FORMULA_UNSUPPORTED, "主表别名与关联表物理名冲突，无法无歧义绑定公式。"
         )
     if expression.find(exp.Query, exp.Window) is not None:
-        raise CompileError("type_check", JOIN_FORMULA_UNSUPPORTED, "双表指标公式不支持子查询或窗口函数。")
+        raise CompileError("type_check", JOIN_FORMULA_UNSUPPORTED, "跨表指标公式不支持子查询或窗口函数。")
     result = expression.copy()
     for column in result.find_all(exp.Column):
         qualifier = ".".join(part for part in (column.catalog, column.db, column.table) if part).casefold()
         if qualifier and qualifier not in {primary.casefold(), alias.casefold()}:
             raise CompileError(
-                "type_check", JOIN_FORMULA_UNSUPPORTED, f"双表指标不能引用非主表列 {column.sql()}。"
+                "type_check", JOIN_FORMULA_UNSUPPORTED, f"跨表指标不能引用非主表列 {column.sql()}。"
             )
         column.set("table", exp.to_identifier(alias))
         column.set("db", None)

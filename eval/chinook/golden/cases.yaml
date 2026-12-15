@@ -275,18 +275,21 @@
     Chinook 只接受明确日期区间；月末快照是银行时间语义，不能直接复用。
 
 - id: G-118
-  shape: unsupported_employee_dimension
+  shape: multihop_sales_rep_group
   intent:
     metric: 销售额
     time:
       grain: range
       start: "2021-01-01"
       end: "2025-12-31"
-    dimensions: [员工]
-  expected_compile_error: symbol_table/UNKNOWN_DIMENSION
-  covers: [R-SHAPE-001]
+    dimensions: [销售代表]
+  golden: G-118.sql
+  eval_case: CH-019
+  covers: [R-JOIN-001, R-JOIN-002]
   why_hard: |
-    Employee 只作 Customer 关系的唯一性证据，不开放员工姓名问数。
+    销售代表在 employee 上，只能经 customer 桥接（两跳）；第二跳是目录声明的 LEFT，
+    保留侧必须是已引入的 customer。分组仍按 employee_id，last_name 只进 MAX()。
+    （本条原为 unsupported_employee_dimension 负例，随第二批转为正例。）
 
 - id: G-119
   shape: unsupported_invoice_line_metric
@@ -616,3 +619,197 @@
   covers: [R-COMP-001]
   why_hard: |
     COUNT 不是 SUM；分段计数相减没有既定口径，必须拒绝而不是生成可执行 SQL。
+
+# ---------------------------------------------------------------------------
+# 第二批：安全链多跳（invoice → customer → employee）。唯一生成树，逐跳右端唯一。
+# ---------------------------------------------------------------------------
+
+- id: G-139
+  shape: multihop_two_dimensions_one_tree
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+    dimensions: [客户国家, 销售代表]
+  golden: G-139.sql
+  covers: [R-JOIN-001, R-JOIN-002]
+  why_hard: |
+    两个维度落在同一棵树上：customer 是桥接表也是维度表，不能被关联两次，
+    也不能因为“已经有 customer 了”就漏掉第二跳。
+
+- id: G-140
+  shape: multihop_range_topn_sales_rep
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+    dimensions: [销售代表]
+    top_n: 3
+  golden: G-140.sql
+  eval_case: CH-020
+  covers: [R-TOPN-001, R-JOIN-002]
+  why_hard: |
+    跨三张表先聚合再排序截断；排名主体是末端维表的编号，并列按编号升序打破。
+
+- id: G-141
+  shape: multihop_range_delta_sales_rep
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2023-01-01"
+      end: "2023-12-31"
+    base_time:
+      grain: range
+      start: "2022-01-01"
+      end: "2022-12-31"
+    comparison: delta
+    dimensions: [销售代表]
+  golden: G-141.sql
+  eval_case: CH-021
+  covers: [R-COMP-001, R-JOIN-002]
+  why_hard: |
+    两区间 delta 与三表链组合：每一跳都必须右端唯一，否则每个销售代表的金额会被放大。
+
+- id: G-142
+  shape: multihop_policy_on_bridge_table
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+    dimensions: [销售代表]
+  scope:
+    tables: [invoice, customer, employee]
+    row_policies:
+      - table: customer
+        column: country
+        operator: eq
+        values: [USA]
+  golden: G-142.sql
+  eval_case: CH-022
+  covers: [R-POLICY-001, R-JOIN-002]
+  why_hard: |
+    行策略落在桥接表上：策略必须用桥接表自己的别名，不能被末端维度带偏。
+
+- id: G-143
+  shape: multihop_policy_on_far_table
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+    dimensions: [销售代表]
+  scope:
+    tables: [invoice, customer, employee]
+    row_policies:
+      - table: employee
+        column: employee_id
+        operator: eq
+        values: [3]
+  golden: G-143.sql
+  eval_case: CH-023
+  covers: [R-POLICY-001, R-JOIN-002]
+  why_hard: |
+    行策略落在末端表上：受限用户只看得到自己的销售代表，看不到其他代表却能看全局金额。
+
+- id: G-144
+  shape: multihop_path_missing
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+    dimensions: [销售代表]
+  relations:
+    - left_table: invoice
+      left_column: customer_id
+      right_table: customer
+      right_column: customer_id
+      join_type: INNER
+      cardinality: many_to_one
+  expected_compile_error: symbol_table/JOIN_PATH_MISSING
+  covers: [R-JOIN-002]
+  why_hard: |
+    去掉 customer→employee 后没有任何路径可达 employee；必须拒答，不能悄悄丢掉维度。
+
+- id: G-145
+  shape: multihop_path_ambiguous
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+    dimensions: [销售代表]
+  relations:
+    - left_table: invoice
+      left_column: customer_id
+      right_table: customer
+      right_column: customer_id
+      join_type: INNER
+      cardinality: many_to_one
+    - left_table: customer
+      left_column: support_rep_id
+      right_table: employee
+      right_column: employee_id
+      join_type: LEFT
+      cardinality: many_to_one
+    - left_table: invoice
+      left_column: customer_id
+      right_table: employee
+      right_column: employee_id
+      join_type: INNER
+      cardinality: many_to_one
+  expected_compile_error: type_check/JOIN_PATH_AMBIGUOUS
+  covers: [R-JOIN-002]
+  why_hard: |
+    直连捷径让 employee 有两条路径；规划器不做路径打分，必须直接拒绝。
+
+- id: G-146
+  shape: multihop_cardinality_unsafe
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+    dimensions: [销售代表]
+  relations:
+    - left_table: invoice
+      left_column: customer_id
+      right_table: customer
+      right_column: customer_id
+      join_type: INNER
+      cardinality: one_to_many
+    - left_table: customer
+      left_column: support_rep_id
+      right_table: employee
+      right_column: employee_id
+      join_type: LEFT
+      cardinality: many_to_one
+  expected_compile_error: type_check/JOIN_CARDINALITY_UNSAFE
+  covers: [R-JOIN-002]
+  why_hard: |
+    桥接表不再唯一：每张发票会按 customer 行数重复累计金额，金额看着对但口径错了。
+
+- id: G-147
+  shape: unknown_dimension_label
+  intent:
+    metric: 销售额
+    time:
+      grain: range
+      start: "2021-01-01"
+      end: "2025-12-31"
+    dimensions: [唱片公司]
+  expected_compile_error: symbol_table/UNKNOWN_DIMENSION
+  covers: [R-SHAPE-001]
+  why_hard: |
+    G-118 转正后补回未登记维度的覆盖：未知维度必须拒答，不能猜成相似维度。

@@ -70,6 +70,11 @@ class ValidationPolicy:
     #: 因此分组后再排序或分段求和不会放大主表指标。每月 Top N 与 JOIN 仍拒绝。
     allow_join_with_delta_and_top_n: bool = False
 
+    #: 编译期能力开关：允许在关系图上求唯一生成树的多跳关联。
+    #: 银行保持 ``False``（ADR-0009 的受限双表）；开启后表数上限仍由
+    #: :attr:`max_tables_plain` 独立把关，路径缺失/歧义/成环/基数不安全一律拒绝。
+    allow_multi_hop_joins: bool = False
+
     #: 读查询里禁止出现的函数。默认值是"能读文件 / 能连外网 / 能让数据库睡着"的那类。
     forbidden_functions: frozenset[str] = frozenset(
         {
@@ -121,6 +126,10 @@ class ValidationPolicy:
             raise ValueError("time_semantics 只能是 snapshot_date 或 event_timestamp。")
         if type(self.allow_join_with_delta_and_top_n) is not bool:
             raise ValueError("allow_join_with_delta_and_top_n 必须是布尔值。")
+        if type(self.allow_multi_hop_joins) is not bool:
+            raise ValueError("allow_multi_hop_joins 必须是布尔值。")
+        if type(self.max_tables_plain) is not int or self.max_tables_plain < 1:
+            raise ValueError("max_tables_plain 必须是正整数。")
         if not isinstance(self.org_columns, Mapping):
             raise ValueError("org_columns 必须是全限定表名到列集合的映射。")
         copied: dict[str, frozenset[str]] = {}

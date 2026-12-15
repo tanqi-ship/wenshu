@@ -60,6 +60,10 @@ CHINOOK_DOMAIN = DomainSpec(
         # Chinook 的维度都在 customer 上：不放开这个开关，Top N 与两区间 delta
         # 就没有任何能按维度问的入口。关联仍受多对一/右端唯一约束。
         allow_join_with_delta_and_top_n=True,
+        # 销售代表在 employee 上，只能经 customer 桥接：必须允许两跳以上。
+        # 路径仍必须是唯一且每一跳右端唯一，表数上限独立把关。
+        allow_multi_hop_joins=True,
+        max_tables_plain=4,
     ),
 )
 DOMAIN_SPECS = MappingProxyType({domain.code: domain for domain in (BANK_MINI_DOMAIN, CHINOOK_DOMAIN)})

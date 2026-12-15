@@ -29,6 +29,7 @@
 + 按拆分列聚合 + 差值列，禁止子查询（见 ``compiler/comparison.py``）。
 **已实现（M2.2）**：每月 Top N：月末聚合 + ROW_NUMBER 排名 + 外层筛选。
 **已实现（M2.3）**：受限双表 INNER/LEFT JOIN；关系、基数、字段与权限确定性绑定。
+**已实现（第二批）**：显式放开后的多跳关联 —— 以主表为根的唯一生成树，路径缺失/歧义/成环/基数不安全均拒绝。
 **已实现（M2.4）**：显式报表来源、整月分区与逐分支权限检查、UNION ALL。
 **已实现（M2.5）**：单表月末单维度占比；上下文/权限先过滤、整体窗口后筛展示。
 **已实现（M2.6）**：严格机构登记与 eq/in 过滤，未规范 org 明确拒绝。
@@ -136,6 +137,8 @@ def compile_intent(
         scope=scope,
         alias=alias,
         allow_delta_and_top_n=policy.allow_join_with_delta_and_top_n,
+        allow_multi_hop=policy.allow_multi_hop_joins,
+        max_tables=policy.max_tables_plain,
     )
     table = sources.primary
 
@@ -213,7 +216,7 @@ def compile_intent(
 
     if sources.joined:
         metric_projections = [
-            bind_join_metric(p, primary=table, secondary=sources.tables[1], alias=alias)
+            bind_join_metric(p, primary=table, secondary=sources.tables[1:], alias=alias)
             for p in metric_projections
         ]
     dimension_items = _dimension_items(intent, catalog, sources=sources)
@@ -248,12 +251,12 @@ def compile_intent(
             "where": exp.Where(this=_combine(conditions)),
         },
     )
-    join = sources.join_expression()
-    if join is not None:
-        select.set("joins", [join])
+    joins = sources.join_expressions()
+    if joins:
+        select.set("joins", joins)
         names = [projection.alias_or_name.casefold() for projection in projections]
         if len(set(names)) != len(names):
-            raise CompileError("type_check", JOIN_OUTPUT_COLLISION, "双表查询存在重名输出列，不能静默覆盖。")
+            raise CompileError("type_check", JOIN_OUTPUT_COLLISION, "跨表查询存在重名输出列，不能静默覆盖。")
     if group_columns:
         select = select.group_by(*group_columns)
     if period_expression is not None:

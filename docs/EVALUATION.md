@@ -201,6 +201,20 @@ uv run python -m scripts.evaluate_real                            # 全量
 - 运行：`uv run --env-file .env python -m scripts.evaluate_real --domain chinook --extraction-cases eval/chinook/blind/cases_v5.yaml --execution-cases eval/chinook/blind/cases_v5.yaml --repeats 3`。
 - 为支持期间列，`scripts/judging.py::match_rows` 对日期单元格按 ISO 字符串比较；数值仍用容差，其余非数值单元格仍要求精确相等。
 
+### 6.2.6 Chinook 盲测 v6（已运行，2026-12-15）
+
+- 题集：`eval/chinook/blind/cases_v6.yaml`，15 条抽取 + 8 条执行；覆盖第二批多跳关联（销售代表分组 / Top N / 两区间 delta / 按月分组 / 与客户国家同树）、行策略落在桥接表与末端表、无可见表，以及既有契约回归。题目不与 v1-v5 重复。
+- 状态：**已运行，仍是 Chinook 默认盲测集**（`scripts.evaluate_real` 的 `CHINOOK_BLIND_CASES`）。两处失败已归因，**没有据此改提示词、契约或预期**，因此 v6 仍是有效盲测；v1-v5 保留为回归/归因材料。后续若再改 prompt 或契约，必须建立 v7。
+- 结果（run `20261215T071124Z-a858021`，`deepseek-flash`，3 次重复，69 次调用，119,303 tokens，语义版本 `chinook-v5`）：抽取 **14/15、93.33%**；执行 **7/8、87.50%**；零不稳定、无未完成题、无 transport 失败。报告里的 `status: failed` 只是因为有失败题，**不是运行崩溃**。
+- 多跳本身全部通过：分组、区间 Top N、两区间 delta、按月分组、行策略落在桥接表与末端表、无可见表拒答。
+- 失败归因（未修改题集或预期来变绿）：
+  - `V6-012`（抽取 3/3）：问“客服代表”，模型输出登记名“销售代表”。**两者编译出的 SQL 逐字相同**（同义词解析到同一维度），但 `judging` 严格比较 Intent 原始字符串，记 `INTENT_MISMATCH`。按盲测 v1 `BL-009` 的先例归为**预期歧义**：不改键、计失败。指标侧已有 ADR-0022（别名等价），维度侧没有对应规则；若要把维度同义词也算等价，属于评测口径变更，需新 ADR。
+  - `V6-014`（执行 3/3）：`chinook-us` 的 Scope 只有 `invoice` / `customer`，**看不到 `employee`**；按销售代表问数必须读 employee，编译器 fail-closed 报 `scope/TABLE_NOT_IN_SCOPE`，L2 映射为 `OUT_OF_SCOPE`。**引擎行为正确**，错的是本题预期——写题时假设美国客户经理能看销售代表。已确认权限语义不变（不加 employee 可见性）；下一轮题集按实际可见性写 `refuse_with_alternative`。
+- 为什么提示词没改也要换题集：新增「销售代表」维度会改变 L1 消息里的业务目录 JSON，输入变了就不再是同一道题。
+- 执行题只取**输出顺序确定**的形状（Top N、delta、按期间分组）；普通分组没有 ORDER BY，只做抽取题，避免把数据库返回顺序当成契约。
+- 真值由独立 PostgreSQL 聚合查询算出，不从编译器产物生成；行为题沿用 `clarify_or_disclose` / `refuse_with_alternative`。
+- 结论边界：单模型单版本、题集由同一代理编写、共 23 题；**不能外推为真实用户准确率**，也不能当作生产可用的证据。
+
 ### 6.3 双路由与语义发布验收（规划）
 
 - 发布验收使用固定业务库与人工预期，覆盖草稿校验失败、版本切换、关系扩行和回滚后的结果复现。

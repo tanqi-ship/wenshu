@@ -35,6 +35,17 @@ _UNSUPPORTED = {
     codes.REPORT_SHAPE_UNSUPPORTED: "当前报表暂不支持这种查询组合。",
     codes.TOPN_UNSUPPORTED: "当前暂不支持这种排名组合。",
 }
+#: 关联失败一律拒答：这些都是**配置层**的问题（关系缺失、路径歧义、基数不安全），
+#: 用户补一句话解决不了；文案不泄露表名、列名与 SQL。
+_UNANSWERABLE_JOINS: dict[tuple[str, str], str] = {
+    ("symbol_table", codes.JOIN_RELATION_MISSING): "当前语义层没有配置所需的表间关联，无法回答该问题。",
+    ("type_check", codes.JOIN_RELATION_AMBIGUOUS): "所需的表间关联存在多条，必须先消除配置歧义。",
+    ("symbol_table", codes.JOIN_PATH_MISSING): "当前语义层没有通往该维度的关联路径，无法回答该问题。",
+    ("type_check", codes.JOIN_PATH_AMBIGUOUS): "通往该维度存在多条关联路径，必须先消除配置歧义。",
+    ("type_check", codes.JOIN_CARDINALITY_UNSAFE): "所需的关联会重复汇总主表指标，当前不支持。",
+    ("type_check", codes.JOIN_TYPE_UNSUPPORTED): "当前只支持单列等值的关联方式，无法回答该问题。",
+    ("type_check", codes.JOIN_TABLE_LIMIT): "该问题需要的表数超出当前支持范围。",
+}
 
 
 def route_compile_failure(error: codes.CompileError) -> RouteDecision | None:
@@ -53,6 +64,8 @@ def route_compile_failure(error: codes.CompileError) -> RouteDecision | None:
         return RouteDecision("refuse", "UNANSWERABLE", "当前指标不支持差值对比。")
     if (stage, code) == ("intent", codes.JOIN_SHAPE_UNSUPPORTED):
         return RouteDecision("agent", code, "当前暂不支持把跨表维度与这种统计方式组合查询。")
+    if (message := _UNANSWERABLE_JOINS.get((stage, code))) is not None:
+        return RouteDecision("refuse", "UNANSWERABLE", message)
     if question := _CLARIFICATIONS.get((stage, code)):
         return RouteDecision("clarify", code, question)
     if stage == "intent" and (message := _UNSUPPORTED.get(code)):

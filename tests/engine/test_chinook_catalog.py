@@ -25,10 +25,15 @@ from scripts.bootstrap_chinook import SOURCE_ID, bootstrap, main
 
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG_FILE = ROOT / "fixtures/chinook/catalog.yaml"
+CATALOG_V2_FILE = ROOT / "fixtures/chinook/catalog_v2.yaml"
 
 
 def document():
     return from_document(yaml.safe_load(CATALOG_FILE.read_text(encoding="utf-8")))
+
+
+def document_v2():
+    return from_document(yaml.safe_load(CATALOG_V2_FILE.read_text(encoding="utf-8")))
 
 
 def physical_tables() -> tuple[PhysicalTable, ...]:
@@ -54,7 +59,14 @@ def physical_tables() -> tuple[PhysicalTable, ...]:
                 PhysicalColumn("support_rep_id", "integer", True),
             ),
         ),
-        PhysicalTable("public", "employee", (PhysicalColumn("employee_id", "integer", False),)),
+        PhysicalTable(
+            "public",
+            "employee",
+            (
+                PhysicalColumn("employee_id", "integer", False),
+                PhysicalColumn("last_name", "character varying", False),
+            ),
+        ),
     )
 
 
@@ -143,6 +155,68 @@ def test_catalog_passes_governance_against_scanned_shaped_physical_catalog(tmp_p
         evidence=repository.load_evidence(SOURCE_ID),
     )
     assert issues == ()
+
+
+def test_catalog_v2_only_adds_the_sales_rep_dimension() -> None:
+    v1 = document().catalog
+    parsed = document_v2()
+    assert parsed.revision == "chinook-v2"
+    assert set(parsed.catalog.dimensions) == {*v1.dimensions, "sales_rep"}
+    rep = parsed.catalog.dimensions["sales_rep"]
+    assert rep.name == "销售代表"
+    assert rep.value_kind == "high_cardinality"
+    level = rep.levels["default"]
+    assert (level.table, level.group_by, level.display) == ("employee", "employee_id", "last_name")
+    # 指标、关系与码值与 v1 逐项相同：v2 只是多一个维度，v1 仍可回滚。
+    assert parsed.catalog.metrics == v1.metrics
+    assert parsed.catalog.relations == v1.relations
+    assert parsed.catalog.code_map == v1.code_map
+
+
+def test_catalog_v2_passes_governance_against_scanned_shaped_physical_catalog(tmp_path) -> None:
+    repository = make_physical(tmp_path / "catalog.sqlite")
+    issues = validate_catalog(
+        document_v2().catalog,
+        repository.load_catalog(SOURCE_ID),
+        keys=repository.load_keys(SOURCE_ID),
+        evidence=repository.load_evidence(SOURCE_ID),
+    )
+    assert issues == ()
+
+
+def test_catalog_v2_compiles_the_sales_rep_chain_with_the_chinook_policy() -> None:
+    from datetime import date
+
+    from sqlglot import exp
+
+    from app.engine.compiler import compile_intent
+    from app.engine.domain import CHINOOK_DOMAIN
+    from app.engine.semantic.models import Intent, TimeRange
+
+    statement = compile_intent(
+        Intent(
+            metric="销售额",
+            time_range=TimeRange(grain="range", start=date(2021, 1, 1), end=date(2025, 12, 31)),
+            dimensions=("销售代表",),
+        ),
+        document_v2().catalog,
+        policy=CHINOOK_DOMAIN.policy,
+        dialect="postgresql",
+    )
+    assert [table.name for table in statement.find_all(exp.Table)] == ["invoice", "customer", "employee"]
+    assert len(statement.args["joins"]) == 2
+    assert CHINOOK_DOMAIN.policy.allow_multi_hop_joins is True
+    assert CHINOOK_DOMAIN.policy.max_tables_plain == 4
+
+
+def test_bootstrap_publishes_chinook_v2_next_to_v1(tmp_path) -> None:
+    db = tmp_path / "catalog.sqlite"
+    make_physical(db)
+    assert bootstrap(db, CATALOG_FILE) == 0
+    assert bootstrap(db, CATALOG_V2_FILE, "chinook-v2") == 0
+    repository = SqliteSemanticRepository(db)
+    assert repository.load("chinook-v1") == document().catalog
+    assert repository.load("chinook-v2") == document_v2().catalog
 
 
 def test_bootstrap_publishes_chinook_v1_and_reads_it_back(tmp_path) -> None:

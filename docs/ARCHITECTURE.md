@@ -158,6 +158,9 @@ Chinook 的 `PrincipalRegistry` 与银行完全分开：管理员可治理；美
 
 事件时间另支持三类形状（ADR-0044）：区间全局 Top N、按月/季/年分组（`DATE_TRUNC` 截断后分组，投影 `period`）、两个区间的 delta（`time` + `base_time`）。跨表维度与 delta / 全局 Top N 的组合由 `ValidationPolicy.allow_join_with_delta_and_top_n` 控制，Chinook 开启、银行关闭；关联的多对一/右端唯一约束不变。
 
+第二批起 Chinook 还打开 `allow_multi_hop_joins` 并把 `max_tables_plain` 提到 4（ADR-0045），
+销售代表这类只能经桥接表到达的维度才问得出来；银行仍是受限双表。
+
 真实模型盲测与回放分离：回放 cassette 只替代模型，不替代 PostgreSQL；盲测结果见 `docs/EVALUATION.md`，不能当作生产准确率。
 
 ### 语义治理端点（M7b 批次 1 已实现）
@@ -537,6 +540,24 @@ INNER 可规范化方向并同步反转基数；LEFT 只允许主表为声明左
 **LEFT 的安全语义**：ON 只放关系键；业务过滤和行级权限都在 WHERE。
 无右表限制时保留未匹配主表行到 NULL 分组；有右表筛选或权限时，这些行会被排除。
 右表空策略生成 WHERE 1 = 0，不能只放 ON 后继续汇总无权主表金额。
+
+### 多跳关联：唯一生成树（第二批，ADR-0045）
+
+`ValidationPolicy.allow_multi_hop_joins` 打开后，`compiler/sources.py` 不再受两表上限约束，
+改为**以指标主表为根求唯一生成树**：
+
+- 必需表 = 指标来源表 + 维度/非空过滤的 `LevelDef.table` + 可见的行策略表。
+- 对每个必需表枚举**全部**简单路径：0 条 → `JOIN_PATH_MISSING`，≥2 条 → `JOIN_PATH_AMBIGUOUS`。
+  不做路径打分，不在多条里挑一条"看起来安全的"。
+- 每一跳沿用上面的安全判据（单列等值、INNER/LEFT、右端唯一、LEFT 不反转保留侧）。
+- 自关联关系不参与路径搜索；每张表只有一个父表，因此结构上写不出环与自连接。
+- 权限覆盖**所有实际参与的表，含桥接表**；行策略表可达且安全才加入，否则 fail-closed。
+- 别名按依赖顺序分配 t1/t2/t3…，JOIN 按父表先于子表的顺序装配；指标仍只读主表。
+
+L4 侧新增 `join_chain_invalid`（R-JOIN-002 / C-14）：plain 分支每个 JOIN 必须是物理表 + 单列等值 ON，
+不得 CROSS JOIN、USING、JOIN 子查询或同表两次。**基数安全 L4 判断不了**（没有语义关系），
+由 L3 与发布门禁（`relation_evidence` / `physical_key`）负责。
+L2 把路径缺失/歧义、基数不安全、类型不支持、超表数一律映射为 `UNANSWERABLE`。
 
 **基数不是数据检查**：编译器不读库；many_to_one 声明必须由维表键唯一约束或独立数据验证保证。
 不能靠 DISTINCT/任意 MAX 掩盖重复。见 ADR-0009 与 G-011~G-014；L4 仍只解析最终 SQL 文本。
