@@ -17,6 +17,10 @@ _CLARIFICATIONS = {
     ("symbol_table", codes.UNKNOWN_DIMENSION): "请确认要按哪个已登记的业务维度查询。",
     ("symbol_table", codes.UNKNOWN_CODE): "请确认过滤值或机构名称。",
     ("symbol_table", codes.AMBIGUOUS_CODE): "过滤值有多个匹配，请给出完整名称。",
+    (
+        "intent",
+        codes.METRIC_GRAIN_MISMATCH,
+    ): "当前指标和该维度的统计粒度不一致。请确认是否改用对应的明细口径指标，或换一个维度。",
     ("intent", codes.TIME_UNRESOLVED): "请给出带年份的统计时点或完整起止日期。",
     ("intent", codes.TIME_UNSUPPORTED): "请用带年份的日期、月末时点或起止日期指定统计时间。",
     ("intent", codes.MULTI_POINT_WITHOUT_COMPARISON): "请说明多个时点需要怎样比较。",

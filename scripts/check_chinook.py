@@ -142,6 +142,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     failures = 0
+    semantics = {runtime.revision: runtime.semantic}
     for case in linked:
         expected_case = expectations.get(case.eval_case)
         if expected_case is None:
@@ -149,9 +150,14 @@ def main(argv: list[str] | None = None) -> int:
             failures += 1
             continue
         try:
+            revision = case.catalog_revision or runtime.revision
+            if revision not in semantics:
+                semantics[revision] = load_runtime_catalogs(
+                    args.catalog_db, source_id=SOURCE_ID, revision=revision
+                ).semantic
             produced = compile_sql(
                 case.intent,
-                runtime.semantic,
+                semantics[revision],
                 scope=case.scope,
                 policy=CHINOOK_DOMAIN.policy,
                 dialect="postgresql",
@@ -183,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"✗ {case.id} ↔ {case.eval_case}: 与人工真值不一致")
                 failures += 1
                 continue
-        except (CompileError, SqlParseError, ExecutionError) as exc:
+        except (CompileError, SqlParseError, ExecutionError, LoadingError) as exc:
             code = getattr(exc, "code", type(exc).__name__)
             print(f"✗ {case.id}: {code}")
             failures += 1

@@ -198,6 +198,11 @@ def render_report(
                 "matches": outcome.matches,
                 "compile_error": outcome.compile_error,
                 "expected_compile_error": outcome.expected_compile_error,
+                **(
+                    {"catalog_revision": outcome.case.catalog_revision}
+                    if outcome.case.catalog_revision
+                    else {}
+                ),
                 "validation_ok": outcome.validation_ok,
                 "validation_codes": list(outcome.validation_codes),
                 "covers": list(outcome.case.covers),
@@ -261,9 +266,20 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"黄金集：{golden_dir}（{len(cases)} 条用例，领域 {domain.code}，方言 {dialect}）")
     outcomes: list[CaseOutcome] = []
+    semantics = {catalog_revision: semantic}
     for case in cases:
+        revision = case.catalog_revision or catalog_revision
         try:
-            outcome = evaluate_case(case, semantic, catalog, dialect=dialect, policy=domain.policy)
+            if revision not in semantics:
+                if args.domain != "chinook":
+                    raise LoadingError("UNKNOWN_REVISION", f"未配置黄金用例的语义版本 {revision}。")
+                semantics[revision] = load_runtime_catalogs(
+                    args.catalog_db, source_id=CHINOOK_SOURCE_ID, revision=revision
+                ).semantic
+            outcome = evaluate_case(case, semantics[revision], catalog, dialect=dialect, policy=domain.policy)
+        except LoadingError as exc:
+            print(f"  ✗ {case.id}  黄金用例目录加载失败：{exc}", file=sys.stderr)
+            return 2
         except SqlParseError as exc:
             # 黄金 SQL 自己坏了：这是"用例配置有误"，不是"引擎算错了"。
             print(f"  ✗ {case.id}  黄金 SQL 无法解析：{exc}", file=sys.stderr)

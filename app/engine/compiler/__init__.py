@@ -63,7 +63,6 @@ from app.engine.compiler.errors import (
     CompileError,
     CompileStage,
 )
-from app.engine.compiler.metrics import bind_join_metric
 from app.engine.compiler.permissions import check_column_scope
 from app.engine.compiler.reports import compile_report
 from app.engine.compiler.share import compile_share
@@ -139,8 +138,10 @@ def compile_intent(
         allow_delta_and_top_n=policy.allow_join_with_delta_and_top_n,
         allow_multi_hop=policy.allow_multi_hop_joins,
         max_tables=policy.max_tables_plain,
+        time_table=policy.time_table,
     )
     table = sources.primary
+    time_alias = sources.alias_for(policy.time_table or table)
 
     # ② check —— Top N 有两种形状，先定归属再造节点：
     #    每月序列逐月分区排名，单时点全局排序截断；两者都是 Top N，但不能互相代替。
@@ -168,14 +169,14 @@ def compile_intent(
     if monthly_points is not None:
         time_condition = (
             build_point_condition(
-                exp.column(policy.time_column, table=alias), monthly_points, dialect=dialect
+                exp.column(policy.time_column, table=time_alias), monthly_points, dialect=dialect
             )
             if monthly_points
             else exp.EQ(this=exp.Literal.number(1), expression=exp.Literal.number(0))
         )
     elif event_delta is not None:
         # 两个期间一次筛出：WHERE 用 OR 连接，投影里各期间一个 CASE WHEN。
-        column = exp.column(policy.time_column, table=alias)
+        column = exp.column(policy.time_column, table=time_alias)
         time_condition = exp.Or(
             this=build_event_timestamp_period_condition(
                 column.copy(), event_delta[0].start, event_delta[0].end, dialect=dialect
@@ -187,7 +188,7 @@ def compile_intent(
     else:
         time_condition = build_time_condition(
             intent.time_range,
-            alias=alias,
+            alias=time_alias,
             policy=policy,
             dialect=dialect,
         )
@@ -202,6 +203,8 @@ def compile_intent(
             alias=alias,
             snapshot_column=policy.time_column,
             dialect=dialect,
+            time_alias=time_alias,
+            sources=sources,
         )
     else:
         metric_projections = build_metric_projections(
@@ -212,13 +215,10 @@ def compile_intent(
             snapshot_column=policy.time_column,
             dialect=dialect,
             time_semantics=policy.time_semantics,
+            time_alias=time_alias,
+            sources=sources,
         )
 
-    if sources.joined:
-        metric_projections = [
-            bind_join_metric(p, primary=table, secondary=sources.tables[1:], alias=alias)
-            for p in metric_projections
-        ]
     dimension_items = _dimension_items(intent, catalog, sources=sources)
 
     # ④ assemble —— 填 4 个空
@@ -227,7 +227,9 @@ def compile_intent(
     period_expression: exp.Expression | None = None
     if series_grain is not None:
         # 期间列进投影和 GROUP BY；ORDER BY 重复同一表达式，不引用本层别名。
-        period_expression = build_period_expression(exp.column(policy.time_column, table=alias), series_grain)
+        period_expression = build_period_expression(
+            exp.column(policy.time_column, table=time_alias), series_grain
+        )
         projections.append(exp.alias_(period_expression.copy(), PERIOD_ALIAS))
         group_columns.append(period_expression.copy())
     for group_column, display_projection in dimension_items:
@@ -236,7 +238,7 @@ def compile_intent(
             projections.append(display_projection)
         group_columns.append(group_column)
     if monthly_points is not None:
-        snapshot = exp.column(policy.time_column, table=alias)
+        snapshot = exp.column(policy.time_column, table=time_alias)
         projections.insert(0, exp.alias_(snapshot.copy(), policy.time_column))
         group_columns.insert(0, snapshot)
     projections.extend(metric_projections)

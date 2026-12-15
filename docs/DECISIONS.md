@@ -1575,6 +1575,22 @@ BL-015/BL-016 和 EX-019 的抽取早就正确：模型输出 `top_n` 且不填 
 
 ---
 
+## ADR-0046：Chinook 明细行事实与发票级事实并存
+
+- 状态：已接受（2026-12-15，第三批）。新黄金 SQL 和独立计算的真值待人工评审；真实模型 v7 未运行。
+- 背景：从 `invoice` 反向关联 `invoice_line` 会让多行发票的金额重复累计。流派、艺术家和专辑的问数必须从明细行开始，不可放宽 ADR-0045 的关联基数门禁。
+- 决策：
+  1. `chinook-v3` 保留发票级「销售额」`SUM(invoice.total)`；新明细事实以 `invoice_line` 为主表：「曲目销售额」`SUM(unit_price * quantity)`、「曲目数」`SUM(quantity)`、「明细订单数」`COUNT(DISTINCT invoice_id)`。不把「销售额」登记为曲目销售额同义词。
+  2. 明细订单数只能在每个请求分组或全量事实上重新去重，不允许把分组结果相加做跨维度汇总；delta 拒绝非可加指标，事件时间仍不支持占比。`CH-032/033` 的同一期间按流派合计 13，整体去重只有 6。
+  3. 五条关联都是 INNER many_to_one：`invoice_line→invoice`、`invoice_line→track`、`track→album`、`album→artist`、`track→genre`。流派、艺术家、专辑按主键分组，名称用 `MAX` 展示；均为 `high_cardinality` 且无登记码表，按名称过滤 fail-closed。
+  4. `ValidationPolicy.time_table` 缺省为空（银行沿用指标主表）；Chinook 配置 `invoice`。时间表和普通来源一样走关联及权限检查，`WHERE`、`DATE_TRUNC` 和 delta 的 `CASE` 使用该表的别名。指标公式在插入这些编译器生成的时间表达式前完成主表绑定，公式不能引用时间表别名。
+  5. `chinook-manager` 才有五张明细相关表的可见权限；`chinook-us` 与无权限身份不扩权。权限不足由 L2 报 `OUT_OF_SCOPE`，不进入校验和执行。Chinook 的 `max_tables_plain` 从 4 提到 6，以覆盖「艺术家 + 客户国家」；L4 独立执行 R-TBL-001、名称检查与 JOIN 结构校验，不新增规则、不借用语义关系图。
+  6. fan-out 仍不能编译。若其阻断了请求的维度且另有可见指标的主表通过唯一安全路径可达该维度，L3 返回 `intent/METRIC_GRAIN_MISMATCH`，L2 提示换明细口径或维度。不自动换指标；无安全替代时仍为 `JOIN_CARDINALITY_UNSAFE`。不改提示词，回放 `demo_v3.json` 只重算键。
+- 验证：`G-119` 固定 `chinook-v1` 目录，仍断言未登记指标被拒绝，不替换原预期；v3 的 `G-148~G-161` 单独验证新契约。Chinook 黄金 61/61、真实 PostgreSQL 33/33；银行黄金 31/31、离线 72/72。v7 为默认盲测集，v1/v2 可回滚。
+- 边界：不加多指标、跨事实表聚合、明细名称过滤或占比。不能以放宽扇出替代语义重建。
+
+---
+
 ## 待决事项（尚未形成 ADR）
 
 | 议题 | 卡在哪 |

@@ -181,6 +181,7 @@ _CASE_KEYS = frozenset(
         "intent",
         "scope",
         "relations",
+        "catalog_revision",
         "golden",
         "expected_compile_error",
         "covers",
@@ -222,6 +223,8 @@ class GoldenCase:
     why_hard: str = ""
     #: None 沿用共用 L0；空元组显式无关系。不是 Intent 的 SQL 指令。
     relations: tuple[RelationDef, ...] | None = None
+    #: 可选的已发布语义版本；保留历史版本特有的预期，不改黄金答案。
+    catalog_revision: str = ""
     #: 预期的编译拒绝；格式为 ``stage/code``。此类用例没有黄金 SQL。
     expected_compile_error: str = ""
 
@@ -330,6 +333,9 @@ def cases_from_payload(
             except ValueError as exc:
                 raise GoldenConfigError(f"{case_id} 的 scope 写错了：{exc}") from exc
 
+        revision = item.get("catalog_revision", "")
+        if not isinstance(revision, str) or ("catalog_revision" in item and not revision.strip()):
+            raise GoldenConfigError(f"{case_id} 的 catalog_revision 必须为非空字符串。")
         cases.append(
             GoldenCase(
                 id=case_id,
@@ -340,6 +346,7 @@ def cases_from_payload(
                 covers=covers,
                 eval_case=str(item.get("eval_case") or "").strip(),
                 why_hard=str(item.get("why_hard") or "").strip(),
+                catalog_revision=revision.strip(),
                 relations=_case_relations(item["relations"], case_id) if "relations" in item else None,
                 expected_compile_error=expected_error,
             )

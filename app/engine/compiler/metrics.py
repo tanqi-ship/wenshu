@@ -30,6 +30,7 @@ import sqlglot
 from sqlglot import exp
 
 from app.engine.compiler.errors import FORMULA_INVALID, JOIN_FORMULA_UNSUPPORTED, CompileError
+from app.engine.compiler.sources import SourcePlan
 from app.engine.dialects import sqlglot_dialect
 from app.engine.semantic.models import MetricDef
 
@@ -42,6 +43,7 @@ def parse_metric_formula(
     *,
     alias: str,
     dialect: str = "sqlite",
+    sources: SourcePlan | None = None,
 ) -> exp.Expression:
     """把指标公式展开成可以直接放进 SELECT 投影的表达式。"""
     raw = str(metric.formula or "").strip()
@@ -59,7 +61,12 @@ def parse_metric_formula(
 
     projection = _parse_projection(text, metric=metric, dialect=dialect)
     # 即使公式混用占位符与裸列，也要把所有裸列绑定到主表。
-    return qualify_columns(projection, alias)
+    projection = qualify_columns(projection, alias)
+    if sources is not None and sources.joined:
+        return bind_join_metric(
+            projection, primary=sources.primary, secondary=sources.tables[1:], alias=alias
+        )
+    return projection
 
 
 def _parse_projection(text: str, *, metric: MetricDef, dialect: str) -> exp.Expression:

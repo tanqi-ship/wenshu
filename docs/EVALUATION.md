@@ -204,7 +204,7 @@ uv run python -m scripts.evaluate_real                            # 全量
 ### 6.2.6 Chinook 盲测 v6（已运行，2026-12-15）
 
 - 题集：`eval/chinook/blind/cases_v6.yaml`，15 条抽取 + 8 条执行；覆盖第二批多跳关联（销售代表分组 / Top N / 两区间 delta / 按月分组 / 与客户国家同树）、行策略落在桥接表与末端表、无可见表，以及既有契约回归。题目不与 v1-v5 重复。
-- 状态：**已运行，仍是 Chinook 默认盲测集**（`scripts.evaluate_real` 的 `CHINOOK_BLIND_CASES`）。两处失败已归因，**没有据此改提示词、契约或预期**，因此 v6 仍是有效盲测；v1-v5 保留为回归/归因材料。后续若再改 prompt 或契约，必须建立 v7。
+- 状态：**已运行，现保留为回归/归因材料**。两处失败已归因，没有据此改提示词、契约或预期；第三批启用 v7。
 - 结果（run `20261215T071124Z-a858021`，`deepseek-flash`，3 次重复，69 次调用，119,303 tokens，语义版本 `chinook-v5`）：抽取 **14/15、93.33%**；执行 **7/8、87.50%**；零不稳定、无未完成题、无 transport 失败。报告里的 `status: failed` 只是因为有失败题，**不是运行崩溃**。
 - 多跳本身全部通过：分组、区间 Top N、两区间 delta、按月分组、行策略落在桥接表与末端表、无可见表拒答。
 - 失败归因（未修改题集或预期来变绿）：
@@ -214,6 +214,13 @@ uv run python -m scripts.evaluate_real                            # 全量
 - 执行题只取**输出顺序确定**的形状（Top N、delta、按期间分组）；普通分组没有 ORDER BY，只做抽取题，避免把数据库返回顺序当成契约。
 - 真值由独立 PostgreSQL 聚合查询算出，不从编译器产物生成；行为题沿用 `clarify_or_disclose` / `refuse_with_alternative`。
 - 结论边界：单模型单版本、题集由同一代理编写、共 23 题；**不能外推为真实用户准确率**，也不能当作生产可用的证据。
+
+### 6.2.7 Chinook 盲测 v7（待运行）
+
+- 默认题集 `eval/chinook/blind/cases_v7.yaml`：12 条抽取 + 8 条执行，覆盖明细口径、关联表时间列、区间排名、两区间差值、粒度澄清、权限拒答与发票级回归。保持既有评测判定口径；精确的 `METRIC_GRAIN_MISMATCH` / `OUT_OF_SCOPE` 路由另由确定性测试验证。
+- 对照：`G-148~G-161` 新增 10 个正例、4 个负例；`CH-024~CH-033` 真值来自独立只读 PostgreSQL 聚合。`G-119` 固定在 `chinook-v1`，继续验证首批目录未登记曲目销售额，原预期不动。跑全量结构验收前先依次发布 v1、v2、v3。
+- 当前证据：黄金 61/61、真实 PostgreSQL 33/33，新增黄金 SQL、真值和 v7 题集待人工评审。**没有真实模型 v7 结果**：回放、离线题集检查和真实数据库验证不衡量 L1 准确率。
+- 人工复测：确认运行库当前发布的是 `chinook-v3` 后运行 `uv run --env-file .env python -m scripts.evaluate_real --domain chinook --catalog-db <catalog.sqlite> --repeats 3`。不提交 `eval/real/` 产物，不根据结果修改已冻结的题或预期。
 
 ### 6.3 双路由与语义发布验收（规划）
 

@@ -52,6 +52,9 @@ class ValidationPolicy:
     #: 新代码统一读 :attr:`time_column`。银行默认 ``etl_dt``。
     snapshot_column: str = "etl_dt"
 
+    #: 普通查询的时间列来源表；空表示指标主表。非空时按正常关联与权限规则规划。
+    time_table: str = ""
+
     #: 时间语义：``snapshot_date`` 是银行快照日期，``event_timestamp`` 是事件时间戳。
     #: 两者对区间端点的处理不同（见 ``compiler/time.py``），不能只换列名。
     time_semantics: TimeSemantics = "snapshot_date"
@@ -120,6 +123,8 @@ class ValidationPolicy:
     org_columns: Mapping[str, frozenset[str]] = field(default_factory=_default_org_columns)
 
     def __post_init__(self) -> None:
+        if self.time_table and not _IDENTIFIER.fullmatch(self.time_table):
+            raise ValueError("time_table must be a valid table identifier.")
         if self.snapshot_column and not _IDENTIFIER.fullmatch(self.snapshot_column):
             raise ValueError("snapshot_column 必须是合法列标识符。")
         if self.time_semantics not in {"snapshot_date", "event_timestamp"}:

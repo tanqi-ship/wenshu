@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "model": "synthetic/handwritten-fixture",
+  "entries": {
+    "eedd4a1ce43652d1": {
+      "text": "{\"metrics\": [\"销售额\"], \"time\": {\"grain\": \"range\", \"start\": \"2021-01-01\", \"end\": \"2025-12-31\"}, \"unresolved\": []}",
+      "model": "synthetic/handwritten-fixture",
+      "prompt_tokens": 0,
+      "completion_tokens": 0
+    },
+    "3e0a02c24b78efb9": {
+      "text": "{\"metrics\": [\"销售额\"], \"time\": {\"grain\": \"range\", \"start\": \"2021-01-01\", \"end\": \"2025-12-31\"}, \"dimensions\": [\"客户国家\"], \"unresolved\": []}",
+      "model": "synthetic/handwritten-fixture",
+      "prompt_tokens": 0,
+      "completion_tokens": 0
+    },
+    "e5823154e5fb5b6d": {
+      "text": "{\"metrics\": [\"销售额\"], \"time\": {\"grain\": \"range\", \"start\": \"2025-12-22\", \"end\": \"2025-12-22\"}, \"unresolved\": []}",
+      "model": "synthetic/handwritten-fixture",
+      "prompt_tokens": 0,
+      "completion_tokens": 0
+    },
+    "9f5796e31e91db13": {
+      "text": "{\"metrics\": [\"销售额\"], \"unresolved\": []}",
+      "model": "synthetic/handwritten-fixture",
+      "prompt_tokens": 0,
+      "completion_tokens": 0
+    },
+    "5b7efbeaa99cb648": {
+      "text": "{\"slot\": \"time_range\", \"status\": \"filled\", \"value\": {\"grain\": \"range\", \"start\": \"2021-01-01\", \"end\": \"2025-12-31\"}, \"unresolved\": []}",
+      "model": "synthetic/handwritten-fixture",
+      "prompt_tokens": 0,
+      "completion_tokens": 0
+    }
+  }
+}

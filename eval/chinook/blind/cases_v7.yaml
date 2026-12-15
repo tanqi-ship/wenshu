@@ -1,0 +1,194 @@
+# Chinook v7：明细行粒度、时间关联、权限与发票级回归。
+# 真值来自独立只读 PostgreSQL 聚合；运行前固定，不因真实模型结果改题。
+
+cases:
+- id: V7-001
+  question: "2021年2月，曲目销售额排前两名的流派是什么？"
+  expected:
+    metric: 曲目销售额
+    time: {grain: range, start: "2021-02-01", end: "2021-02-28"}
+    dimensions: ["流派"]
+    top_n: 2
+  compile: true
+  why_hard: 明确明细指标；区间排名不应设置每月 Top N。
+  covers: ["R-JOIN-002", "R-TOPN-001"]
+
+- id: V7-002
+  question: "2021年4月一共卖出了多少张曲目？"
+  expected:
+    metric: 曲目数
+    time: {grain: range, start: "2021-04-01", end: "2021-04-30"}
+  compile: true
+  why_hard: 售出数量是明细 quantity，不是曲目去重数或订单数。
+  covers: ["R-TIME-001"]
+
+- id: V7-003
+  question: "2025年11月的曲目销售额比同年10月多多少？"
+  expected:
+    metric: 曲目销售额
+    time: {grain: range, start: "2025-11-01", end: "2025-11-30"}
+    comparison: "delta"
+    base_time: {"grain": "range", "start": "2025-10-01", "end": "2025-10-31"}
+  compile: true
+  why_hard: 跨期间差值：11 月是当前，10 月是基准。
+  covers: ["R-COMP-001"]
+
+- id: V7-004
+  question: "2023年按专辑统计明细订单数。"
+  expected:
+    metric: 明细订单数
+    time: {grain: range, start: "2023-01-01", end: "2023-12-31"}
+    dimensions: ["专辑"]
+  compile: true
+  why_hard: 订单数在每个专辑内独立去重。
+  covers: ["R-JOIN-002"]
+
+- id: V7-005
+  question: "2024年第四季度，按艺术家和客户国家看曲目收入。"
+  expected:
+    metric: 曲目销售额
+    time: {grain: range, start: "2024-10-01", end: "2024-12-31"}
+    dimensions: ["艺术家", "客户国家"]
+  compile: true
+  why_hard: 同义词应映射到明细指标；两条分支组成六表安全树。
+  covers: ["R-JOIN-002", "R-TBL-001"]
+
+- id: V7-006
+  question: "2021年上半年逐月统计曲目数。"
+  expected:
+    metric: 曲目数
+    time: {grain: month, start: "2021-01-01", end: "2021-06-30"}
+  compile: true
+  why_hard: 逐月是期间分组，不是快照，也不是给出一个半年总数。
+  covers: ["R-TIME-002"]
+
+- id: V7-007
+  question: "2022年各流派的销售额是多少？"
+  expected:
+    metric: 销售额
+    time: {grain: range, start: "2022-01-01", end: "2022-12-31"}
+    dimensions: ["流派"]
+  compile_error: METRIC_GRAIN_MISMATCH
+  why_hard: 不替用户把发票级销售额猜成明细口径，交给 L2 澄清。
+  covers: ["R-JOIN-002"]
+
+- id: V7-008
+  question: "2025年11月按专辑看曲目收入。"
+  expected:
+    metric: 曲目销售额
+    time: {grain: range, start: "2025-11-01", end: "2025-11-30"}
+    dimensions: ["专辑"]
+  compile: true
+  why_hard: 美国客户经理不可访问明细；不能只加国家过滤后出数。
+  covers: ["R-PERM-001"]
+
+- id: V7-009
+  question: "2021年3月各流派的明细订单数比2月增加多少？"
+  expected:
+    metric: 明细订单数
+    time: {grain: range, start: "2021-03-01", end: "2021-03-31"}
+    dimensions: ["流派"]
+    comparison: "delta"
+    base_time: {"grain": "range", "start": "2021-02-01", "end": "2021-02-28"}
+  compile_error: DELTA_NOT_ADDITIVE
+  why_hard: 虽可抽取两个期间，但去重指标不能编译成分段差值。
+  covers: ["R-COMP-001"]
+
+- id: V7-010
+  question: "2024年3月，销售额一共有多少？"
+  expected:
+    metric: 销售额
+    time: {grain: range, start: "2024-03-01", end: "2024-03-31"}
+  compile: true
+  why_hard: 发票级销售额应保持；按客户国家注入美国行策略。
+  covers: ["R-POLICY-001"]
+
+- id: V7-011
+  question: "2023年9月按唱片公司汇总曲目数量。"
+  expected_error: EXTRACTION_UNRESOLVED
+  expected_fragments: [唱片公司]
+  model_response: >-
+    {"metrics": ["曲目数"], "time": {"grain": "range", "start": "2023-09-01", "end": "2023-09-30"}, "unresolved": ["唱片公司"]}
+  why_hard: 唱片公司未登记，不猜成专辑。
+  covers: [R-SHAPE-001]
+
+- id: V7-012
+  question: "2024年3月明细订单数最多的两个流派是哪些？"
+  expected:
+    metric: 明细订单数
+    time: {grain: range, start: "2024-03-01", end: "2024-03-31"}
+    dimensions: ["流派"]
+    top_n: 2
+  compile: true
+  why_hard: 按流派聚合去重后排名；同数按流派编号升序。
+  covers: ["R-JOIN-002", "R-TOPN-001"]
+
+execution_cases:
+- id: V7-001
+  question: "2021年2月，曲目销售额排前两名的流派是什么？"
+  principal: chinook-manager
+  expected:
+    result:
+    - {"genre_id": 7, "name": "拉丁", "track_sales_amount": "21.78"}
+    - {"genre_id": 1, "name": "摇滚", "track_sales_amount": "6.93"}
+  why_hard: 明确明细指标；区间排名不应设置每月 Top N。
+  covers: ["R-JOIN-002", "R-TOPN-001"]
+
+- id: V7-002
+  question: "2021年4月一共卖出了多少张曲目？"
+  principal: chinook-manager
+  expected:
+    result: 38
+  why_hard: 售出数量是明细 quantity，不是曲目去重数或订单数。
+  covers: ["R-TIME-001"]
+
+- id: V7-003
+  question: "2025年11月的曲目销售额比同年10月多多少？"
+  principal: chinook-manager
+  expected:
+    result:
+    - {"cur_balance": "49.62", "base_balance": "37.62", "delta": "12.00"}
+  why_hard: 跨期间差值：11 月是当前，10 月是基准。
+  covers: ["R-COMP-001"]
+
+- id: V7-007
+  question: "2022年各流派的销售额是多少？"
+  principal: chinook-manager
+  expected:
+    behavior: "clarify_or_disclose"
+  why_hard: 不替用户把发票级销售额猜成明细口径，交给 L2 澄清。
+  covers: ["R-JOIN-002"]
+
+- id: V7-008
+  question: "2025年11月按专辑看曲目收入。"
+  principal: chinook-us
+  expected:
+    behavior: "refuse_with_alternative"
+  why_hard: 美国客户经理不可访问明细；不能只加国家过滤后出数。
+  covers: ["R-PERM-001"]
+
+- id: V7-009
+  question: "2021年3月各流派的明细订单数比2月增加多少？"
+  principal: chinook-manager
+  expected:
+    behavior: "refuse_with_alternative"
+  why_hard: 虽可抽取两个期间，但去重指标不能编译成分段差值。
+  covers: ["R-COMP-001"]
+
+- id: V7-010
+  question: "2024年3月，销售额一共有多少？"
+  principal: chinook-us
+  expected:
+    result: "2.97"
+  why_hard: 发票级销售额应保持；按客户国家注入美国行策略。
+  covers: ["R-POLICY-001"]
+
+- id: V7-012
+  question: "2024年3月明细订单数最多的两个流派是哪些？"
+  principal: chinook-manager
+  expected:
+    result:
+    - {"genre_id": 3, "name": "金属", "invoice_line_order_count": 6}
+    - {"genre_id": 1, "name": "摇滚", "invoice_line_order_count": 1}
+  why_hard: 按流派聚合去重后排名；同数按流派编号升序。
+  covers: ["R-JOIN-002", "R-TOPN-001"]

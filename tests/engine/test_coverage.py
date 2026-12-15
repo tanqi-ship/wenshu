@@ -20,6 +20,7 @@ from app.llm.fake import FakeLLM
     ("stage", "code", "action", "reason"),
     [
         ("intent", errors.REPORT_GRAIN_MISMATCH, "clarify", errors.REPORT_GRAIN_MISMATCH),
+        ("intent", errors.METRIC_GRAIN_MISMATCH, "clarify", errors.METRIC_GRAIN_MISMATCH),
         ("intent", errors.TIME_UNRESOLVED, "clarify", errors.TIME_UNRESOLVED),
         ("intent", errors.TOPN_DIMENSION_REQUIRED, "clarify", errors.TOPN_DIMENSION_REQUIRED),
         ("intent", errors.MULTI_POINT_WITHOUT_COMPARISON, "clarify", errors.MULTI_POINT_WITHOUT_COMPARISON),

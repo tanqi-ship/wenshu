@@ -3,7 +3,7 @@
 > **用途**：换会话也不丢背景的交接文档。这里只保留**当前状态、下一步和已知坑**；
 > 里程碑历史与落地细节在 `docs/ROADMAP.md`，架构在 `docs/ARCHITECTURE.md`，决策在 `docs/DECISIONS.md`。
 >
-> **最后更新** 2026-12-15，第二批安全链多跳已完成（ADR-0045）并跑完 v6 盲测：Chinook 新增「销售代表」维度并打开唯一生成树多跳（`allow_multi_hop_joins`、`max_tables_plain=4`），L4 新增 R-JOIN-002，L2 把路径缺失/歧义/基数不安全映射为拒答；Chinook 黄金 47/47、真实 PostgreSQL 23/23。**v6 盲测（run `20261215T071124Z-a858021`）：抽取 14/15、执行 7/8、零不稳定**；两处失败已归因（`V6-012` 维度同义词属预期歧义、`V6-014` 是我写题时把美国客户经理的权限假设写错了，引擎 fail-closed 正确），未据此改提示词/契约/预期，v6 仍是默认盲测集。**新黄金 SQL 已人工评审通过；同批真值待确认**。此前：2026-12-15，Chinook 事件时间新增区间 Top N、按月/季/年分组与两区间 delta（ADR-0044）；prompt 升到 `chinook-intent-extraction-v4`；v5 盲测集已评审并完成首轮运行（抽取 26/26、执行 23/23、零不稳定，run `20261215T035343Z-5b9cba5`），现保留为回归材料；新黄金 SQL 与真值已经人工评审通过。此前：2026-12-11，完成 Chinook 阶段 7、L1 unresolved 去重、时间契约 v3 与 v4 盲测；v4 抽取 19/20、执行 19/19，v3 抽取 16/20，v2 29 题全对。v1-v5 保留为归因/回归材料；当前仍不能外推为生产准确率。**产品化子项目 A 批次 0-6 全部完成**（页面同源托管、控制注册表、数据源端点、扫描任务、语义配置页、域装配读注册表、ADR-0042/0043 与文档）。
+> **最后更新** 2026-12-15，Chinook 第三批明细行事实已实现（ADR-0046）：`chinook-v3` 新增曲目销售额、曲目数、明细订单数及流派/艺术家/专辑，发票级销售额并存。明细仅 `chinook-manager` 可见；编译器 `METRIC_GRAIN_MISMATCH` 由 L2 澄清，提示词未改。Chinook 黄金 61/61、真实 PostgreSQL 33/33；银行黄金 31/31、离线 72/72；Ruff 两项与全量 pytest 2355 项（含本地真实库集成）通过。v7 已设为默认盲测集，待人工评审黄金 SQL/真值与题集后复测真实模型；不能把离线结果当准确率。产品化子项目 A 批次 0–6 已完成。
 
 ---
 
@@ -54,7 +54,7 @@
 | **M7b** | 语义配置页面、版本发布页面、编译器回归和自由 SQL 对照 | ✅ 配置页已验收，离线与真实模型同题对照均已运行 |
 | **M8** | L2 确定性路由、Tools、ReAct agent 和工具回放 | ✅ L2、工具、ReAct 与轨迹离线回放已验收 |
 | **M9** | MCP Server 和独立运行的完整闭环演示 | ✅ 受控 MCP 和完整离线演示均已验收 |
-| **Chinook** | 第二业务域：阶段 1 领域/提示词解耦、阶段 2 PostgreSQL 物理采集、阶段 3 方言与时间策略、阶段 4 最小语义与黄金集、阶段 5 PostgreSQL 只读执行器、阶段 6 `--domain chinook` 启动与浏览器闭环、阶段 7 真实模型盲测与文档、时间契约 v2/v3、v4/v5 盲测、事件时间三类新形状 | ✅ 1-7 + v2-v5 完成；新形状已通过黄金与真实库验收；v5 为当前盲测（首轮全对，不能外推）；Docker/MCP 未接入 |
+| **Chinook** | 第二业务域：阶段 1 领域/提示词解耦、阶段 2 PostgreSQL 物理采集、阶段 3 方言与时间策略、阶段 4 最小语义与黄金集、阶段 5 PostgreSQL 只读执行器、阶段 6 `--domain chinook` 启动与浏览器闭环、阶段 7 真实模型盲测与文档、时间契约 v2/v3、v4/v5 盲测、事件时间三类新形状 | ✅ 1–7、事件时间与前三批语义扩展已落地；v7 为默认盲测（未运行）；Docker/MCP 未接入 |
 
 **现在能做什么**
 
@@ -136,16 +136,16 @@
 
 - M7b 配置页闭环（批次 2）：运行 `uv run python -m scripts.serve`，在聊天页选「总行」后点「语义治理」。可编辑整份 JSON 草稿、定位校验问题、发布、比较版本和回滚。查询服务与对应版本一起切换，重启保留当前版本和草稿。用户已确认浏览器验收通过。贷款余额从 20,210,000 元变为 40,420,000 元，回滚后恢复为 20,210,000 元。
 - 还没有“接入实际业务库并扫描物理目录”的界面：数据库扫描目前是库函数/CLI（`scan_sqlite`、`scripts.scan_chinook.py`），银行演示域物理目录仍由 `scripts/build_physical_catalog.py` 按演示常量装载；语义配置页仍是整份 YAML 文本，不是结构化表单（P1/P2 未做）。
-- Chinook 已能通过 `--domain chinook` 启动（回放/真实模型模式），黄金 SQL 47/47、真实库检查 23/23 通过；v5 真实模型首轮盲测抽取 26/26、执行 23/23，v6 抽取 14/15、执行 7/8，但题集都只有几十条、只测一个模型版本且由同一代理编写，不能称为生产可用；**新黄金 SQL 已评审通过，同批真值待确认**；Chinook Docker 初始化和 MCP 入口未接入。
+- Chinook 已能通过 `--domain chinook` 启动（回放/真实模型模式），黄金 SQL 61/61、真实库检查 33/33 通过；v5 真实模型首轮盲测抽取 26/26、执行 23/23，v6 抽取 14/15、执行 7/8，但题集都只有几十条、只测一个模型版本且由同一代理编写，不能称为生产可用；**第三批黄金 SQL/真值待人工评审，第二批真值仍待确认**；Chinook Docker 初始化和 MCP 入口未接入。
 
 **下一步**
 
 主线：**产品化子项目 A（数据源接入与语义配置闭环）批次 0-6 全部完成**（设计见 `docs/superpowers/specs/2026-12-10-datasource-onboarding-design.md`、分批计划见 `docs/superpowers/plans/2026-12-10-datasource-onboarding-plan.md`）。后续子项目 B（控制平面存储统一）、C（会话与上下文记忆）、D（回答层 AnswerComposer，需新 ADR）排队中。
 
-1. Chinook 阶段 7、L1 去重、时间契约 v3/v4 与 v5/v6 盲测已完成：v5（26 抽取 + 23 执行）首轮抽取 26/26、执行 23/23；v6（15 抽取 + 8 执行，run `20261215T071124Z-a858021`）抽取 14/15、执行 7/8、零不稳定，两处失败均已归因且未据此改提示词/契约/预期。**待办：同批真值 CH-019~CH-023 的人工确认（新黄金 SQL 已评审通过）**；若之后要改 prompt 或契约，须建立 v7 盲测集，不能在 v6 上调参。Docker/MCP 接入是独立范围，未开始。
+1. Chinook 阶段 7、L1 去重、时间契约 v3/v4 与 v5/v6 盲测已完成：v5（26 抽取 + 23 执行）首轮抽取 26/26、执行 23/23；v6（15 抽取 + 8 执行，run `20261215T071124Z-a858021`）抽取 14/15、执行 7/8、零不稳定，两处失败均已归因且未据此改提示词/契约/预期。**待办：同批真值 CH-019~CH-023 的人工确认（新黄金 SQL 已评审通过）**；第三批 v7 已建，不能在 v6 上调参。Docker/MCP 接入是独立范围，未开始。
 2. 产品化子项目 A 批次 0-6 全部完成：页面同源托管、控制注册表与 CLI、数据源端点与页面、扫描/差异/应用、`/semantics` 结构化编辑页、`--domain` 读注册表装配，以及 ADR-0042/0043 和架构/README 文档。批次 6 走查中发现并修复 `/datasources` 内联脚本的字面量 `
 ` 缺陷（整页 SyntaxError），新增 `node --check` 内联脚本语法门禁防复发。当日门禁：全量 pytest 2225 passed、18 skipped，银行黄金 31/31、Chinook 黄金 26/26、离线评测 72/72、真实 Chinook 12/12。
-3. **第三批（明细行事实：流派 / 艺术家 / 专辑）口径已确认（2026-12-15）**：① 曲目销售额 = `SUM(invoice_line.unit_price * invoice_line.quantity)`，明细行粒度（发票级 `invoice.total` 无法拆到明细维度，实测 412 张发票里 166 张跨 2 个以上流派）；② 曲目数 = `SUM(quantity)`（卖出张数；本数据集 quantity 全为 1，与 `COUNT(track_id)` 数值相同但口径不同）；③ 明细维度的订单数 = `COUNT(DISTINCT invoice_id)`，且**不可加**（实测各流派相加 762，真实订单数 412），因此占比 / 跨维度汇总 / delta 一律拒绝；④ 与发票级「销售额」**并存**，问法歧义时先澄清。实现前需新 ADR（新增指标粒度），且可能动 L1 提示词 → 届时必须建立 v7 盲测集。
+3. **第三批下一步**：人工评审 `G-148~G-161`、`CH-024~CH-033` 与 `cases_v7.yaml` 后，用 `chinook-v3` 跑真实模型 v7（见 `docs/EVALUATION.md`）。本机验收库为 `build/chinook/batch3/catalog.sqlite`：原默认库已存在一份不同内容的不可变 `chinook-v3`，未覆盖。干净环境可按下面命令扫描、依次发布 v1/v2/v3；若已有同名异内容版本，换一个本地目录，不覆写。
 4. 子项目 A 收口后，下一步在子项目 B（控制平面存储统一）、C（会话与上下文记忆）、D（回答层 AnswerComposer，需新 ADR）之间排序；同时可补 Docker/MCP 对 Chinook 的接入（独立范围）。
 5. 报表仍按 ADR-0010 的固定粒度查询。L2 遇到已登记的报表粒度、时间或排名问题时，通过原会话请求重述，用户可按报表粒度提问或显式选择明细口径。
 6. M5.5 四项的 `eval/blind/` 三个契约回归集已就绪，真实模型复测仍是人工步骤；全局 Top N 不需要新题集（抽取层早已产出正确 Intent）。
@@ -231,6 +231,7 @@ uv run python -m scripts.build_physical_catalog   # 装载演示域物理目录 
 uv run --env-file .env python -m scripts.scan_chinook   # Chinook 只读扫描 -> build/chinook/catalog.sqlite（需本地只读 DSN，不提交）
 uv run python -m scripts.bootstrap_chinook   # 装载 fixtures/chinook/catalog.yaml 并发布 chinook-v1（需先扫描）
 uv run python -m scripts.bootstrap_chinook --catalog fixtures/chinook/catalog_v2.yaml --revision chinook-v2   # 第二批：加销售代表维度
+uv run python -m scripts.bootstrap_chinook --catalog fixtures/chinook/catalog_v3.yaml --revision chinook-v3   # 第三批：明细行事实
 uv run --env-file .env python -m scripts.check_chinook   # 真实 PostgreSQL 执行已评审黄金 SQL 并核对人工真值
 uv run --env-file .env python -m scripts.serve --domain chinook --port 8010   # Chinook 聊天（需已发布语义 + 只读 DSN）
 uv run python -m scripts.bootstrap_demo   # 一次准备齐演示环境：物理目录 → 草稿 → 发布并切当前版本（demo_query 的前提）

@@ -574,3 +574,326 @@
   why_hard: |
     行策略落在末端表上；受限用户只看到自己那一行，看不到其他代表的金额。
   covers: [R-POLICY-001, R-JOIN-002]
+
+- id: CH-024
+  question: "2021-01-01 至 2021-01-31，按流派看曲目销售额。"
+  difficulty: medium
+  standard_sql: |
+    WITH facts AS (
+      SELECT l.*, i.invoice_date, i.customer_id
+      FROM invoice i JOIN invoice_line l USING (invoice_id)
+      WHERE i.invoice_date >= '2021-01-01' AND i.invoice_date < '2021-02-01'
+    )
+    SELECT d.genre_id, d.name, SUM(facts.quantity * facts.unit_price)
+    FROM facts
+    JOIN track t USING (track_id)
+    JOIN genre d USING (genre_id)
+    GROUP BY 1, 2
+    ORDER BY 1, 2
+  expected:
+    tables: ["invoice_line", "invoice", "track", "genre"]
+    answer_path: event_timestamp
+    columns: ["genre_id", "name", "track_sales_amount"]
+    rows:
+      - [1, "摇滚", "16.83"]
+      - [2, "爵士", "2.97"]
+      - [3, "金属", "6.93"]
+      - [4, "另类与朋克", "3.96"]
+      - [5, "传统摇滚乐", "0.99"]
+      - [6, "蓝调", "0.99"]
+      - [7, "拉丁", "2.97"]
+  why_hard: |
+    按流派主键分组；用明细单价乘数量，时间取发票。
+  covers: ["R-JOIN-002", "R-TIME-001"]
+
+- id: CH-025
+  question: "2021-01-01 至 2021-01-31，按艺术家看曲目销售额。"
+  difficulty: medium
+  standard_sql: |
+    WITH facts AS (
+      SELECT l.*, i.invoice_date, i.customer_id
+      FROM invoice i JOIN invoice_line l USING (invoice_id)
+      WHERE i.invoice_date >= '2021-01-01' AND i.invoice_date < '2021-02-01'
+    )
+    SELECT d.artist_id, d.name, SUM(facts.quantity * facts.unit_price)
+    FROM facts
+    JOIN track t USING (track_id)
+    JOIN album a USING (album_id)
+    JOIN artist d USING (artist_id)
+    GROUP BY 1, 2
+    ORDER BY 1, 2
+  expected:
+    tables: ["invoice_line", "invoice", "track", "album", "artist"]
+    answer_path: event_timestamp
+    columns: ["artist_id", "name", "track_sales_amount"]
+    rows:
+      - [1, "AC/DC", "5.94"]
+      - [2, "Accept", "1.98"]
+      - [3, "Aerosmith", "3.96"]
+      - [4, "Alanis Morissette", "1.98"]
+      - [5, "Alice In Chains", "1.98"]
+      - [6, "Antônio Carlos Jobim", "1.98"]
+      - [7, "Apocalyptica", "1.98"]
+      - [8, "Audioslave", "2.97"]
+      - [9, "BackBeat", "0.99"]
+      - [10, "Billy Cobham", "0.99"]
+      - [11, "Black Label Society", "1.98"]
+      - [12, "Black Sabbath", "1.98"]
+      - [13, "Body Count", "1.98"]
+      - [14, "Bruce Dickinson", "0.99"]
+      - [15, "Buddy Guy", "0.99"]
+      - [16, "Caetano Veloso", "1.98"]
+      - [17, "Chico Buarque", "0.99"]
+  why_hard: |
+    通过曲目、专辑到达艺术家，显示名称但不按名称合并。
+  covers: ["R-JOIN-002", "R-TIME-001"]
+
+- id: CH-026
+  question: "2021-01-01 至 2021-01-31，按专辑看曲目销售额。"
+  difficulty: medium
+  standard_sql: |
+    WITH facts AS (
+      SELECT l.*, i.invoice_date, i.customer_id
+      FROM invoice i JOIN invoice_line l USING (invoice_id)
+      WHERE i.invoice_date >= '2021-01-01' AND i.invoice_date < '2021-02-01'
+    )
+    SELECT d.album_id, d.title, SUM(facts.quantity * facts.unit_price)
+    FROM facts
+    JOIN track t USING (track_id)
+    JOIN album d USING (album_id)
+    GROUP BY 1, 2
+    ORDER BY 1, 2
+  expected:
+    tables: ["invoice_line", "invoice", "track", "album"]
+    answer_path: event_timestamp
+    columns: ["album_id", "title", "track_sales_amount"]
+    rows:
+      - [1, "For Those About To Rock We Salute You", "3.96"]
+      - [2, "Balls to the Wall", "0.99"]
+      - [3, "Restless and Wild", "0.99"]
+      - [4, "Let There Be Rock", "1.98"]
+      - [5, "Big Ones", "3.96"]
+      - [6, "Jagged Little Pill", "1.98"]
+      - [7, "Facelift", "1.98"]
+      - [8, "Warner 25 Anos", "1.98"]
+      - [9, "Plays Metallica By Four Cellos", "1.98"]
+      - [10, "Audioslave", "0.99"]
+      - [11, "Out Of Exile", "1.98"]
+      - [12, "BackBeat Soundtrack", "0.99"]
+      - [13, "The Best Of Billy Cobham", "0.99"]
+      - [14, "Alcohol Fueled Brewtality Live! [Disc 1]", "0.99"]
+      - [15, "Alcohol Fueled Brewtality Live! [Disc 2]", "0.99"]
+      - [16, "Black Sabbath", "0.99"]
+      - [17, "Black Sabbath Vol. 4 (Remaster)", "0.99"]
+      - [18, "Body Count", "1.98"]
+      - [19, "Chemical Wedding", "0.99"]
+      - [20, "The Best Of Buddy Guy - The Millenium Collection", "0.99"]
+      - [21, "Prenda Minha", "1.98"]
+      - [23, "Minha Historia", "0.99"]
+  why_hard: |
+    专辑标题只用于展示，不能把同名专辑合并。
+  covers: ["R-JOIN-002", "R-TIME-001"]
+
+- id: CH-027
+  question: "2021-01-01 至 2021-01-31，看曲目数。"
+  difficulty: medium
+  standard_sql: |
+    WITH facts AS (
+      SELECT l.*, i.invoice_date, i.customer_id
+      FROM invoice i JOIN invoice_line l USING (invoice_id)
+      WHERE i.invoice_date >= '2021-01-01' AND i.invoice_date < '2021-02-01'
+    )
+    SELECT SUM(facts.quantity)
+    FROM facts
+  expected:
+    tables: ["invoice_line", "invoice"]
+    answer_path: event_timestamp
+    columns: ["track_count"]
+    rows:
+      - [36]
+  why_hard: |
+    统计售出数量，不是去重曲目数。
+  covers: ["R-JOIN-002", "R-TIME-001"]
+
+- id: CH-028
+  question: "2021-01-01 至 2021-01-31，按艺术家和客户国家看曲目销售额。"
+  difficulty: hard
+  standard_sql: |
+    WITH facts AS (
+      SELECT l.*, i.invoice_date, i.customer_id
+      FROM invoice i JOIN invoice_line l USING (invoice_id)
+      WHERE i.invoice_date >= '2021-01-01' AND i.invoice_date < '2021-02-01'
+    )
+    SELECT d.artist_id, d.name, c.country, SUM(facts.quantity * facts.unit_price)
+    FROM facts
+    JOIN track t USING (track_id)
+    JOIN album a USING (album_id)
+    JOIN artist d USING (artist_id)
+    JOIN customer c USING (customer_id)
+    GROUP BY 1, 2, 3
+    ORDER BY 1, 2, 3
+  expected:
+    tables: ["invoice_line", "invoice", "track", "album", "artist", "customer"]
+    answer_path: event_timestamp
+    columns: ["artist_id", "name", "country", "track_sales_amount"]
+    rows:
+      - [1, "AC/DC", "Belgium", "1.98"]
+      - [1, "AC/DC", "Norway", "3.96"]
+      - [2, "Accept", "Germany", "1.98"]
+      - [3, "Aerosmith", "Belgium", "3.96"]
+      - [4, "Alanis Morissette", "Canada", "1.98"]
+      - [5, "Alice In Chains", "Canada", "1.98"]
+      - [6, "Antônio Carlos Jobim", "Canada", "1.98"]
+      - [7, "Apocalyptica", "Canada", "1.98"]
+      - [8, "Audioslave", "Canada", "0.99"]
+      - [8, "Audioslave", "USA", "1.98"]
+      - [9, "BackBeat", "USA", "0.99"]
+      - [10, "Billy Cobham", "USA", "0.99"]
+      - [11, "Black Label Society", "USA", "1.98"]
+      - [12, "Black Sabbath", "USA", "1.98"]
+      - [13, "Body Count", "USA", "1.98"]
+      - [14, "Bruce Dickinson", "USA", "0.99"]
+      - [15, "Buddy Guy", "USA", "0.99"]
+      - [16, "Caetano Veloso", "USA", "1.98"]
+      - [17, "Chico Buarque", "Germany", "0.99"]
+  why_hard: |
+    六表树同时走明细维度与发票客户两条分支，发票只关联一次。
+  covers: ["R-TBL-001", "R-JOIN-002"]
+
+- id: CH-029
+  question: "2021-01-01 至 2021-01-31，按流派看曲目销售额最高的 3 个。"
+  difficulty: hard
+  standard_sql: |
+    WITH facts AS (
+      SELECT l.*, i.invoice_date, i.customer_id
+      FROM invoice i JOIN invoice_line l USING (invoice_id)
+      WHERE i.invoice_date >= '2021-01-01' AND i.invoice_date < '2021-02-01'
+    )
+    SELECT d.genre_id, d.name, SUM(facts.quantity * facts.unit_price)
+    FROM facts
+    JOIN track t USING (track_id)
+    JOIN genre d USING (genre_id)
+    GROUP BY 1, 2
+    ORDER BY 3 DESC, 1 ASC LIMIT 3
+  expected:
+    tables: ["invoice_line", "invoice", "track", "genre"]
+    answer_path: event_timestamp
+    columns: ["genre_id", "name", "track_sales_amount"]
+    rows:
+      - [1, "摇滚", "16.83"]
+      - [3, "金属", "6.93"]
+      - [4, "另类与朋克", "3.96"]
+  why_hard: |
+    发票日期筛选后再按流派聚合排名；并列按流派编号升序。
+  covers: ["R-TOPN-001", "R-JOIN-002"]
+
+- id: CH-030
+  question: "2021-02-01 至 2021-02-28，按流派看曲目销售额比 2021-01-01 至 2021-01-31 多多少。"
+  difficulty: hard
+  standard_sql: |
+    WITH facts AS (
+      SELECT l.*, i.invoice_date, i.customer_id, (i.invoice_date >= '2021-02-01' AND i.invoice_date < '2021-03-01') AS current_period
+      FROM invoice i JOIN invoice_line l USING (invoice_id)
+      WHERE (i.invoice_date >= '2021-02-01' AND i.invoice_date < '2021-03-01') OR (i.invoice_date >= '2021-01-01' AND i.invoice_date < '2021-02-01')
+    )
+    SELECT d.genre_id, d.name, COALESCE(SUM(facts.quantity * facts.unit_price) FILTER (WHERE current_period), 0), COALESCE(SUM(facts.quantity * facts.unit_price) FILTER (WHERE NOT current_period), 0), COALESCE(SUM(facts.quantity * facts.unit_price) FILTER (WHERE current_period), 0) - COALESCE(SUM(facts.quantity * facts.unit_price) FILTER (WHERE NOT current_period), 0)
+    FROM facts
+    JOIN track t USING (track_id)
+    JOIN genre d USING (genre_id)
+    GROUP BY 1, 2
+    ORDER BY 1, 2
+  expected:
+    tables: ["invoice_line", "invoice", "track", "genre"]
+    answer_path: event_timestamp
+    columns: ["genre_id", "name", "cur_balance", "base_balance", "delta"]
+    rows:
+      - [1, "摇滚", "6.93", "16.83", "-9.90"]
+      - [2, "爵士", "0.99", "2.97", "-1.98"]
+      - [3, "金属", "0.99", "6.93", "-5.94"]
+      - [4, "另类与朋克", "0", "3.96", "-3.96"]
+      - [5, "传统摇滚乐", "0", "0.99", "-0.99"]
+      - [6, "蓝调", "0", "0.99", "-0.99"]
+      - [7, "拉丁", "21.78", "2.97", "18.81"]
+      - [8, "雷鬼", "4.95", "0", "4.95"]
+      - [9, "流行", "0.99", "0", "0.99"]
+      - [10, "原声配乐", "0.99", "0", "0.99"]
+  why_hard: |
+    两个 CASE 的时间列来自发票，金额表达式仍来自明细。
+  covers: ["R-COMP-001", "R-JOIN-002"]
+
+- id: CH-031
+  question: "2021-01-01 至 2021-03-31，按月看曲目销售额。"
+  difficulty: hard
+  standard_sql: |
+    WITH facts AS (
+      SELECT l.*, i.invoice_date, i.customer_id
+      FROM invoice i JOIN invoice_line l USING (invoice_id)
+      WHERE i.invoice_date >= '2021-01-01' AND i.invoice_date < '2021-04-01'
+    )
+    SELECT date_trunc('month', invoice_date)::date, SUM(facts.quantity * facts.unit_price)
+    FROM facts
+    GROUP BY 1
+    ORDER BY 1
+  expected:
+    tables: ["invoice_line", "invoice"]
+    answer_path: event_timestamp
+    columns: ["period", "track_sales_amount"]
+    rows:
+      - ["2021-01-01", "35.64"]
+      - ["2021-02-01", "37.62"]
+      - ["2021-03-01", "37.62"]
+  why_hard: |
+    月份由发票日期截断，不从明细表取时间。
+  covers: ["R-TIME-002", "R-JOIN-002"]
+
+- id: CH-032
+  question: "2021-01-01 至 2021-01-31，按流派看明细订单数。"
+  difficulty: medium
+  standard_sql: |
+    WITH facts AS (
+      SELECT l.*, i.invoice_date, i.customer_id
+      FROM invoice i JOIN invoice_line l USING (invoice_id)
+      WHERE i.invoice_date >= '2021-01-01' AND i.invoice_date < '2021-02-01'
+    )
+    SELECT d.genre_id, d.name, COUNT(DISTINCT facts.invoice_id)
+    FROM facts
+    JOIN track t USING (track_id)
+    JOIN genre d USING (genre_id)
+    GROUP BY 1, 2
+    ORDER BY 1, 2
+  expected:
+    tables: ["invoice_line", "invoice", "track", "genre"]
+    answer_path: event_timestamp
+    columns: ["genre_id", "name", "invoice_line_order_count"]
+    rows:
+      - [1, "摇滚", 4]
+      - [2, "爵士", 2]
+      - [3, "金属", 2]
+      - [4, "另类与朋克", 1]
+      - [5, "传统摇滚乐", 1]
+      - [6, "蓝调", 1]
+      - [7, "拉丁", 2]
+  why_hard: |
+    每组去重发票；同一发票可出现在多个流派，组值不能相加。
+  covers: ["R-JOIN-002", "R-TIME-001"]
+
+- id: CH-033
+  question: "2021-01-01 至 2021-01-31，看明细订单数。"
+  difficulty: medium
+  standard_sql: |
+    WITH facts AS (
+      SELECT l.*, i.invoice_date, i.customer_id
+      FROM invoice i JOIN invoice_line l USING (invoice_id)
+      WHERE i.invoice_date >= '2021-01-01' AND i.invoice_date < '2021-02-01'
+    )
+    SELECT COUNT(DISTINCT facts.invoice_id)
+    FROM facts
+  expected:
+    tables: ["invoice_line", "invoice"]
+    answer_path: event_timestamp
+    columns: ["invoice_line_order_count"]
+    rows:
+      - [6]
+  why_hard: |
+    总计从事实行重新去重，不把流派子合计相加。
+  covers: ["R-JOIN-002", "R-TIME-001"]

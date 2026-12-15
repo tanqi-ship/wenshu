@@ -159,7 +159,7 @@ Chinook 的 `PrincipalRegistry` 与银行完全分开：管理员可治理；美
 事件时间另支持三类形状（ADR-0044）：区间全局 Top N、按月/季/年分组（`DATE_TRUNC` 截断后分组，投影 `period`）、两个区间的 delta（`time` + `base_time`）。跨表维度与 delta / 全局 Top N 的组合由 `ValidationPolicy.allow_join_with_delta_and_top_n` 控制，Chinook 开启、银行关闭；关联的多对一/右端唯一约束不变。
 
 第二批起 Chinook 还打开 `allow_multi_hop_joins` 并把 `max_tables_plain` 提到 4（ADR-0045），
-销售代表这类只能经桥接表到达的维度才问得出来；银行仍是受限双表。
+销售代表这类只能经桥接表到达的维度才问得出来。第三批将 Chinook 上限提高到 6、配置 `time_table="invoice"`；银行仍是受限双表（ADR-0046）。
 
 真实模型盲测与回放分离：回放 cassette 只替代模型，不替代 PostgreSQL；盲测结果见 `docs/EVALUATION.md`，不能当作生产准确率。
 
@@ -546,7 +546,7 @@ INNER 可规范化方向并同步反转基数；LEFT 只允许主表为声明左
 `ValidationPolicy.allow_multi_hop_joins` 打开后，`compiler/sources.py` 不再受两表上限约束，
 改为**以指标主表为根求唯一生成树**：
 
-- 必需表 = 指标来源表 + 维度/非空过滤的 `LevelDef.table` + 可见的行策略表。
+- 必需表 = 指标来源表 + 配置的时间表 + 维度/非空过滤的 `LevelDef.table` + 可见的行策略表。
 - 对每个必需表枚举**全部**简单路径：0 条 → `JOIN_PATH_MISSING`，≥2 条 → `JOIN_PATH_AMBIGUOUS`。
   不做路径打分，不在多条里挑一条"看起来安全的"。
 - 每一跳沿用上面的安全判据（单列等值、INNER/LEFT、右端唯一、LEFT 不反转保留侧）。
@@ -557,10 +557,18 @@ INNER 可规范化方向并同步反转基数；LEFT 只允许主表为声明左
 L4 侧新增 `join_chain_invalid`（R-JOIN-002 / C-14）：plain 分支每个 JOIN 必须是物理表 + 单列等值 ON，
 不得 CROSS JOIN、USING、JOIN 子查询或同表两次。**基数安全 L4 判断不了**（没有语义关系），
 由 L3 与发布门禁（`relation_evidence` / `physical_key`）负责。
-L2 把路径缺失/歧义、基数不安全、类型不支持、超表数一律映射为 `UNANSWERABLE`。
+L2 把路径缺失/歧义、基数不安全、类型不支持、超表数映射为 `UNANSWERABLE`；可换口径的粒度冲突是下面的单独分支。
 
 **基数不是数据检查**：编译器不读库；many_to_one 声明必须由维表键唯一约束或独立数据验证保证。
 不能靠 DISTINCT/任意 MAX 掩盖重复。见 ADR-0009 与 G-011~G-014；L4 仍只解析最终 SQL 文本。
+
+### 明细事实与关联表时间列（Chinook 第三批，ADR-0046）
+
+`chinook-v3` 按指标确定主表：发票级「销售额」仍以 `invoice` 为根，明细指标以 `invoice_line` 为根。后者沿多对一关联读取 `invoice.invoice_date`。区间筛选、期间分组和事件 delta 使用同一个时间表别名；指标公式仍只引用主表。流派、艺术家和专辑按键分组，名称只用于展示。
+
+「销售额 + 流派」不能经反向 `invoice_line` 扇出求和。当另有已登记的指标能安全到达所请求的维度时，L3 报 `METRIC_GRAIN_MISMATCH`，L2 请求用户确认是否换明细口径；没有替代指标时保留基数拒绝。表权限优先于该澄清，只有 `chinook-manager` 能查询明细。
+
+明细订单数是 `COUNT(DISTINCT invoice_id)`。总计直接在明细事实重新去重，各分组的结果不可累加，也不可用于 delta 或占比。L4 仍只用 SQL 文本、独立物理目录与策略校验，不重新推断指标粒度。
 
 ### 显式报表来源与多月合并（M2.4）
 

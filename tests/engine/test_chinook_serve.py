@@ -14,15 +14,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from app.engine.semantic.physical import (
-    DataSource,
-    PhysicalColumn,
-    PhysicalKey,
-    PhysicalTable,
-    RelationEvidence,
-    SqlitePhysicalRepository,
-)
-from scripts.bootstrap_chinook import SOURCE_ID, bootstrap
+from scripts.bootstrap_chinook import bootstrap
 from scripts.serve import (
     CHINOOK_BOUNDARY_QUESTION,
     CHINOOK_CLARIFY_QUESTION,
@@ -30,6 +22,7 @@ from scripts.serve import (
     CHINOOK_SALES_QUESTION,
     build_chinook_app,
 )
+from tests.engine.test_chinook_catalog import CATALOG_V3_FILE, make_physical
 
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG_FILE = ROOT / "fixtures/chinook/catalog.yaml"
@@ -40,75 +33,6 @@ pytestmark = [
     pytest.mark.db,
     pytest.mark.skipif(not DSN, reason=f"未提供 {DSN_ENV}；真实 PostgreSQL 未运行"),
 ]
-
-
-def _tables() -> tuple[PhysicalTable, ...]:
-    return (
-        PhysicalTable(
-            "public",
-            "invoice",
-            (
-                PhysicalColumn("invoice_id", "integer", False),
-                PhysicalColumn("customer_id", "integer", False),
-                PhysicalColumn("invoice_date", "timestamp without time zone", False),
-                PhysicalColumn("total", "numeric", False),
-            ),
-        ),
-        PhysicalTable(
-            "public",
-            "customer",
-            (
-                PhysicalColumn("customer_id", "integer", False),
-                PhysicalColumn("country", "character varying", True),
-                PhysicalColumn("city", "character varying", True),
-                PhysicalColumn("last_name", "character varying", False),
-                PhysicalColumn("support_rep_id", "integer", True),
-            ),
-        ),
-        PhysicalTable(
-            "public",
-            "employee",
-            (
-                PhysicalColumn("employee_id", "integer", False),
-                PhysicalColumn("last_name", "character varying", False),
-            ),
-        ),
-    )
-
-
-def _keys() -> tuple[PhysicalKey, ...]:
-    return (
-        PhysicalKey("invoice", "invoice_pkey", "primary", ("invoice_id",), "public"),
-        PhysicalKey("customer", "customer_pkey", "primary", ("customer_id",), "public"),
-        PhysicalKey("employee", "employee_pkey", "primary", ("employee_id",), "public"),
-    )
-
-
-def _evidence() -> tuple[RelationEvidence, ...]:
-    return (
-        RelationEvidence(
-            "invoice",
-            "customer_id",
-            "customer",
-            "customer_id",
-            True,
-            59,
-            "scanned FK",
-            left_schema="public",
-            right_schema="public",
-        ),
-        RelationEvidence(
-            "customer",
-            "support_rep_id",
-            "employee",
-            "employee_id",
-            True,
-            8,
-            "scanned FK",
-            left_schema="public",
-            right_schema="public",
-        ),
-    )
 
 
 @pytest.fixture
@@ -123,17 +47,7 @@ def chinook_v2(tmp_path):
 
 def _build(tmp_path, catalog_file: Path, revision: str = "chinook-v1"):
     database = tmp_path / "catalog.sqlite"
-    physical = SqlitePhysicalRepository(database)
-    physical.register_source(
-        DataSource(
-            source_id=SOURCE_ID,
-            name="Chinook",
-            kind="postgresql",
-            dialect="postgresql",
-            default_schema="public",
-        )
-    )
-    physical.save_scan(SOURCE_ID, _tables(), keys=_keys(), evidence=_evidence())
+    make_physical(database)
     assert bootstrap(database, catalog_file, revision) == 0
     app_db = tmp_path / "app.sqlite"
     session_db = tmp_path / "session.sqlite"
@@ -294,3 +208,29 @@ def test_v2_catalog_replays_through_the_second_cassette(chinook_v2) -> None:
     assert answer["result"]["rows"] == [["2328.60"]]
     group = ask(chinook_v2.client, "chinook-manager", CHINOOK_GROUP_QUESTION)
     assert len(group["result"]["rows"]) == 24
+
+
+@pytest.fixture
+def chinook_v3(tmp_path):
+    yield from _build(tmp_path, CATALOG_V3_FILE, "chinook-v3")
+
+
+def test_v3_replays_existing_answers_and_time_reply(chinook_v3) -> None:
+    client = chinook_v3.client
+    manager = "chinook-manager"
+    assert client.get("/api/demo").json()["catalog_revision"] == "chinook-v3"
+    assert ask(client, manager, CHINOOK_SALES_QUESTION)["result"]["rows"] == [["2328.60"]]
+    assert len(ask(client, manager, CHINOOK_GROUP_QUESTION)["result"]["rows"]) == 24
+    assert ask(client, manager, CHINOOK_BOUNDARY_QUESTION)["result"]["rows"] == [["1.99"]]
+    started = ask(client, manager, CHINOOK_CLARIFY_QUESTION)
+    assert started["kind"] == "clarification"
+    reply = ask(
+        client,
+        manager,
+        "",
+        thread_id=started["thread_id"],
+        session_id=started["session_id"],
+        answer="2021年1月1日至2025年12月31日",
+        expected_version=started["version"],
+    )
+    assert reply["result"]["rows"] == [["2328.60"]]

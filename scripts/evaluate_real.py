@@ -58,8 +58,9 @@ CHINOOK_BLIND_V3_CASES = ROOT / "eval/chinook/blind/cases_v3.yaml"
 CHINOOK_BLIND_V4_CASES = ROOT / "eval/chinook/blind/cases_v4.yaml"
 CHINOOK_BLIND_V5_CASES = ROOT / "eval/chinook/blind/cases_v5.yaml"
 CHINOOK_BLIND_V6_CASES = ROOT / "eval/chinook/blind/cases_v6.yaml"
-#: 当前 Chinook 默认盲测集：v6（第二批多跳关联后编写，尚未运行）；v1-v5 保留为回归/归因材料。
-CHINOOK_BLIND_CASES = CHINOOK_BLIND_V6_CASES
+CHINOOK_BLIND_V7_CASES = ROOT / "eval/chinook/blind/cases_v7.yaml"
+#: v1-v6 保留为回归/归因材料。
+CHINOOK_BLIND_CASES = CHINOOK_BLIND_V7_CASES
 CHINOOK_GOLDEN_DIR = ROOT / "eval/chinook/golden"
 CHINOOK_CATALOG_DB = ROOT / "build/chinook/catalog.sqlite"
 CHINOOK_SOURCE_ID = "chinook-postgresql"

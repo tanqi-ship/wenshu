@@ -58,6 +58,7 @@ from app.engine.compiler.errors import (
     CompileError,
 )
 from app.engine.compiler.metrics import parse_metric_formula
+from app.engine.compiler.sources import SourcePlan
 from app.engine.compiler.time import (
     build_event_timestamp_period_condition,
     build_event_timestamp_point_condition,
@@ -209,6 +210,8 @@ def build_metric_projections(
     alias: str,
     snapshot_column: str,
     dialect: str = "sqlite",
+    time_alias: str | None = None,
+    sources: SourcePlan | None = None,
     time_semantics: TimeSemantics = "snapshot_date",
 ) -> list[exp.Expression]:
     """产出指标投影。
@@ -220,7 +223,7 @@ def build_metric_projections(
     这样"哪些形状合法"的判断留在 :func:`resolve_comparison_points` 一处，
     这里只负责造节点。
     """
-    metric_expr = parse_metric_formula(metric, alias=alias, dialect=dialect)
+    metric_expr = parse_metric_formula(metric, alias=alias, dialect=dialect, sources=sources)
 
     if len(points) != 2:
         # M1 原有形状：时间条件由 time.py 负责（单点 =、区间 BETWEEN），
@@ -247,17 +250,17 @@ def build_metric_projections(
     current = _point_sum(
         metric_expr,
         points[0],
-        alias=alias,
         snapshot_column=snapshot_column,
         dialect=dialect,
+        time_alias=time_alias or alias,
         time_semantics=time_semantics,
     )
     base = _point_sum(
         metric_expr,
         points[1],
-        alias=alias,
         snapshot_column=snapshot_column,
         dialect=dialect,
+        time_alias=time_alias or alias,
         time_semantics=time_semantics,
     )
 
@@ -278,13 +281,15 @@ def build_event_delta_projections(
     alias: str,
     snapshot_column: str,
     dialect: str = "postgresql",
+    time_alias: str | None = None,
+    sources: SourcePlan | None = None,
 ) -> list[exp.Expression]:
     """事件时间 delta 的三列投影：``cur_balance`` / ``base_balance`` / ``delta``。
 
     与时点版同一口径：期间条件注入聚合**参数**，差值重复写两遍完整表达式。
     每个期间编译成半开区间，单日就是 ``>= 当日 AND < 次日``。
     """
-    metric_expr = parse_metric_formula(metric, alias=alias, dialect=dialect)
+    metric_expr = parse_metric_formula(metric, alias=alias, dialect=dialect, sources=sources)
     if not isinstance(metric_expr, exp.Sum):
         raise CompileError(
             "type_check",
@@ -292,9 +297,19 @@ def build_event_delta_projections(
             f"指标「{metric.name}」的公式顶层不是 SUM，无法做差值对比。只支持可加总指标（金额这类）。",
         )
     current = _period_sum(
-        metric_expr, periods[0], alias=alias, snapshot_column=snapshot_column, dialect=dialect
+        metric_expr,
+        periods[0],
+        time_alias=time_alias or alias,
+        snapshot_column=snapshot_column,
+        dialect=dialect,
     )
-    base = _period_sum(metric_expr, periods[1], alias=alias, snapshot_column=snapshot_column, dialect=dialect)
+    base = _period_sum(
+        metric_expr,
+        periods[1],
+        time_alias=time_alias or alias,
+        snapshot_column=snapshot_column,
+        dialect=dialect,
+    )
     delta = exp.Sub(this=current.copy(), expression=base.copy())
     return [
         exp.alias_(current, CUR_BALANCE_ALIAS),
@@ -307,12 +322,12 @@ def _period_sum(
     metric_expr: exp.Sum,
     period: Period,
     *,
-    alias: str,
+    time_alias: str,
     snapshot_column: str,
     dialect: str,
 ) -> exp.Sum:
     condition = build_event_timestamp_period_condition(
-        exp.column(snapshot_column, table=alias), period.start, period.end, dialect=dialect
+        exp.column(snapshot_column, table=time_alias), period.start, period.end, dialect=dialect
     )
     return _guarded_sum(metric_expr, condition)
 
@@ -329,10 +344,10 @@ def _point_sum(
     metric_expr: exp.Sum,
     point: date,
     *,
-    alias: str,
     snapshot_column: str,
     dialect: str,
     time_semantics: TimeSemantics,
+    time_alias: str,
 ) -> exp.Sum:
     """把时点条件注入聚合**参数**：``SUM(x)`` → ``SUM(CASE WHEN etl_dt = '<p>' THEN x ELSE 0 END)``。
 
@@ -340,7 +355,7 @@ def _point_sum(
     "缺失快照就是零"的业务语义**（见 ``eval/golden/G-008.sql`` 的口径提醒）：
     它在数学上是"分段求和"的正确写法，业务上是"没有数据就当 0"，两者要分开谈。
     """
-    column = exp.column(snapshot_column, table=alias)
+    column = exp.column(snapshot_column, table=time_alias)
     if time_semantics == "event_timestamp":
         point_condition = build_event_timestamp_point_condition(column, point, dialect=dialect)
     else:

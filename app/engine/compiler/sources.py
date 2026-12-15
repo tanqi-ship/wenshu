@@ -27,6 +27,7 @@ from app.engine.compiler.errors import (
     JOIN_SHAPE_UNSUPPORTED,
     JOIN_TABLE_LIMIT,
     JOIN_TYPE_UNSUPPORTED,
+    METRIC_GRAIN_MISMATCH,
     METRIC_OUT_OF_SCOPE,
     POLICY_JOIN_UNSUPPORTED,
     TABLE_NOT_IN_SCOPE,
@@ -112,15 +113,20 @@ def resolve_sources(
     allow_delta_and_top_n: bool = False,
     allow_multi_hop: bool = False,
     max_tables: int = 2,
+    time_table: str = "",
 ) -> SourcePlan:
     sources = catalog.metric_tables(metric)
     if not sources:
         raise CompileError("symbol_table", UNKNOWN_SOURCE, f"指标「{metric.name}」没有配置来源表。")
     # 有序去重。Scope 与关系声明顺序都不能改变主表。
     tables = dict.fromkeys(table.casefold() for table in sources)
+    if time_table:
+        tables.setdefault(time_table.casefold(), None)
+    dimension_tables: set[str] = set()
     for name in (*intent.dimensions, *(f.dimension for f in intent.filters if f.value is not None)):
         _, level = dimension_level(catalog, name)
         if level.table:
+            dimension_tables.add(level.table.casefold())
             tables.setdefault(level.table.casefold(), None)
     if allow_multi_hop:
         return _resolve_join_tree(
@@ -131,6 +137,8 @@ def resolve_sources(
             alias=alias,
             allow_delta_and_top_n=allow_delta_and_top_n,
             max_tables=max_tables,
+            metric=metric,
+            dimension_tables=dimension_tables,
         )
     if len(tables) > 2:
         raise CompileError("type_check", JOIN_TABLE_LIMIT, "当前只支持至多两张表，不自动搜索关联路径。")
@@ -226,6 +234,8 @@ def _resolve_join_tree(
     alias: str,
     allow_delta_and_top_n: bool,
     max_tables: int,
+    metric: MetricDef,
+    dimension_tables: set[str],
 ) -> SourcePlan:
     """以主表为根，为每个必需表求唯一简单路径，拼成一棵生成树。"""
     primary = next(iter(required))
@@ -249,6 +259,7 @@ def _resolve_join_tree(
     planned: dict[str, tuple[str, RelationDef]] = {}
     order: list[str] = [primary]
     policy_edges: set[tuple[str, str]] = set()
+    dimensions_by_edge: dict[tuple[str, str], list[str]] = {}
     for target in targets:
         paths = _simple_paths(adjacency, primary, target)
         if not paths:
@@ -270,19 +281,14 @@ def _resolve_join_tree(
         for parent, child, relation in paths[0]:
             if target in policy_tables:
                 policy_edges.add((parent, child))
+            if target in dimension_tables:
+                dimensions_by_edge.setdefault((parent, child), []).append(target)
             if child not in planned:
                 # 每个目标表只有唯一简单路径时，并集必然是树：
                 # 同一张表若在别处已有父表，就等于给下游目标多出第二条路径，
                 # 而那会在上面的歧义检查里先被拒绝。
                 planned[child] = (parent, relation)
                 order.append(child)
-
-    if len(order) > max_tables:
-        raise CompileError(
-            "type_check",
-            JOIN_TABLE_LIMIT,
-            f"当前最多支持 {max_tables} 张表，本次查询需要 {len(order)} 张。",
-        )
 
     # 权限：所有实际参与的表（含桥接表）都必须可见，缺一张就 fail-closed。
     if scope is not None:
@@ -299,6 +305,13 @@ def _resolve_join_tree(
                 )
             raise CompileError("scope", TABLE_NOT_IN_SCOPE, f"来源表 {table} 不在当前可见范围内。")
 
+    if len(order) > max_tables:
+        raise CompileError(
+            "type_check",
+            JOIN_TABLE_LIMIT,
+            f"当前最多支持 {max_tables} 张表，本次查询需要 {len(order)} 张。",
+        )
+
     relations: list[RelationDef] = []
     for child in order[1:]:
         parent, relation = planned[child]
@@ -311,12 +324,51 @@ def _resolve_join_tree(
                     POLICY_JOIN_UNSUPPORTED,
                     f"行策略表无法安全关联到主表：{exc.message}",
                 ) from exc
+            if exc.code == JOIN_CARDINALITY_UNSAFE and any(
+                _has_safe_metric_path(catalog, adjacency, target, metric, scope)
+                for target in dimensions_by_edge.get((parent, child), ())
+            ):
+                raise CompileError(
+                    "intent",
+                    METRIC_GRAIN_MISMATCH,
+                    f"指标「{metric.name}」与请求的维度粒度不一致。请确认是否改用明细口径。",
+                ) from exc
             raise
     return SourcePlan(
         tables=tuple(order),
         aliases=_allocate_aliases(tuple(order), alias),
         relations=tuple(relations),
     )
+
+
+def _has_safe_metric_path(
+    catalog: SemanticCatalog,
+    adjacency: Mapping[str, list[tuple[str, RelationDef]]],
+    target: str,
+    current_metric: MetricDef,
+    scope: Scope | None,
+) -> bool:
+    """只有另一个指标的主表安全可达实际请求的维度时，才提示换口径。"""
+    for candidate in catalog.metrics.values():
+        tables = catalog.metric_tables(candidate)
+        if candidate.code == current_metric.code or not tables:
+            continue
+        primary = tables[0].casefold()
+        if scope is not None and not scope.allows(primary):
+            continue
+        paths = [[]] if primary == target else _simple_paths(adjacency, primary, target)
+        if len(paths) != 1:
+            continue
+        try:
+            for parent, child, relation in paths[0]:
+                if scope is not None and not scope.allows(child):
+                    break
+                _orient_relation(relation, parent, child)
+            else:
+                return True
+        except CompileError:
+            continue
+    return False
 
 
 def _raise_for_target(target: str, policy_tables: set[str], stage: str, code: str, message: str) -> None:

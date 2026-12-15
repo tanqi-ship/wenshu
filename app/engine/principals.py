@@ -136,7 +136,9 @@ def chinook_principals() -> PrincipalRegistry:
                 "chinook-manager",
                 "chinook-manager",
                 "Chinook 管理员",
-                Scope.of(["invoice", "customer", "employee"]),
+                Scope.of(
+                    ["invoice", "customer", "employee", "invoice_line", "track", "album", "artist", "genre"]
+                ),
                 can_govern=True,
             ),
             Principal(

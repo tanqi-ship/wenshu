@@ -8,10 +8,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import yaml
 
 from app.engine.semantic.catalog_document import from_document
-from app.engine.semantic.governance import validate_catalog
+from app.engine.semantic.governance import GovernanceError, SemanticGovernance, validate_catalog
 from app.engine.semantic.physical import (
     DataSource,
     PhysicalColumn,
@@ -26,6 +27,28 @@ from scripts.bootstrap_chinook import SOURCE_ID, bootstrap, main
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG_FILE = ROOT / "fixtures/chinook/catalog.yaml"
 CATALOG_V2_FILE = ROOT / "fixtures/chinook/catalog_v2.yaml"
+CATALOG_V3_FILE = ROOT / "fixtures/chinook/catalog_v3.yaml"
+
+DETAIL_COLUMNS = {
+    "invoice_line": {
+        "invoice_line_id": "integer",
+        "invoice_id": "integer",
+        "track_id": "integer",
+        "unit_price": "numeric",
+        "quantity": "integer",
+    },
+    "track": {"track_id": "integer", "album_id": "integer", "genre_id": "integer"},
+    "album": {"album_id": "integer", "artist_id": "integer", "title": "character varying"},
+    "artist": {"artist_id": "integer", "name": "character varying"},
+    "genre": {"genre_id": "integer", "name": "character varying"},
+}
+DETAIL_RELATIONS = [
+    ("invoice_line", "invoice", "invoice_id"),
+    ("invoice_line", "track", "track_id"),
+    ("track", "album", "album_id"),
+    ("album", "artist", "artist_id"),
+    ("track", "genre", "genre_id"),
+]
 
 
 def document():
@@ -34,6 +57,10 @@ def document():
 
 def document_v2():
     return from_document(yaml.safe_load(CATALOG_V2_FILE.read_text(encoding="utf-8")))
+
+
+def document_v3():
+    return from_document(yaml.safe_load(CATALOG_V3_FILE.read_text(encoding="utf-8")))
 
 
 def physical_tables() -> tuple[PhysicalTable, ...]:
@@ -67,6 +94,14 @@ def physical_tables() -> tuple[PhysicalTable, ...]:
                 PhysicalColumn("last_name", "character varying", False),
             ),
         ),
+        *(
+            PhysicalTable(
+                "public",
+                name,
+                tuple(PhysicalColumn(column, type_name, False) for column, type_name in columns.items()),
+            )
+            for name, columns in DETAIL_COLUMNS.items()
+        ),
     )
 
 
@@ -75,6 +110,7 @@ def physical_keys() -> tuple[PhysicalKey, ...]:
         PhysicalKey("invoice", "invoice_pkey", "primary", ("invoice_id",), "public"),
         PhysicalKey("customer", "customer_pkey", "primary", ("customer_id",), "public"),
         PhysicalKey("employee", "employee_pkey", "primary", ("employee_id",), "public"),
+        *(PhysicalKey(name, f"{name}_pkey", "primary", (f"{name}_id",), "public") for name in DETAIL_COLUMNS),
     )
 
 
@@ -101,6 +137,12 @@ def physical_evidence() -> tuple[RelationEvidence, ...]:
             "scanned FK",
             left_schema="public",
             right_schema="public",
+        ),
+        *(
+            RelationEvidence(
+                left, key, right, key, True, 10, "scanned FK", left_schema="public", right_schema="public"
+            )
+            for left, right, key in DETAIL_RELATIONS
         ),
     )
 
@@ -206,7 +248,7 @@ def test_catalog_v2_compiles_the_sales_rep_chain_with_the_chinook_policy() -> No
     assert [table.name for table in statement.find_all(exp.Table)] == ["invoice", "customer", "employee"]
     assert len(statement.args["joins"]) == 2
     assert CHINOOK_DOMAIN.policy.allow_multi_hop_joins is True
-    assert CHINOOK_DOMAIN.policy.max_tables_plain == 4
+    assert CHINOOK_DOMAIN.policy.max_tables_plain == 6
 
 
 def test_bootstrap_publishes_chinook_v2_next_to_v1(tmp_path) -> None:
@@ -247,3 +289,80 @@ def test_check_golden_chinook_missing_catalog_fails_closed(tmp_path, capsys) -> 
     code = check_golden_main(["--domain", "chinook", "--catalog-db", str(tmp_path / "missing.sqlite")])
     assert code == 2
     assert "Chinook 目录加载失败" in capsys.readouterr().err
+
+
+def test_v3_extends_v2_without_changing_invoice_metrics_or_code_map() -> None:
+    v2 = document_v2().catalog
+    parsed = document_v3()
+    v3 = parsed.catalog
+    assert parsed.revision == "chinook-v3"
+    assert set(v3.metrics) - v2.metrics.keys() == {
+        "track_sales_amount",
+        "track_count",
+        "invoice_line_order_count",
+    }
+    assert {key: v3.metrics[key] for key in v2.metrics} == v2.metrics
+    assert v3.metric("销售额").code == "sales_amount"
+    assert v3.metric("明细销售额").code == "track_sales_amount"
+    assert v3.metrics["track_sales_amount"].formula == "SUM({tbl}.unit_price * {tbl}.quantity)"
+    assert v3.metrics["track_count"].formula == "SUM({tbl}.quantity)"
+    assert v3.metrics["invoice_line_order_count"].formula == "COUNT(DISTINCT {tbl}.invoice_id)"
+    assert set(v3.dimensions) - v2.dimensions.keys() == {"genre", "artist", "album"}
+    assert {key: v3.dimensions[key] for key in v2.dimensions} == v2.dimensions
+    assert v3.code_map == v2.code_map
+    assert v3.relations[: len(v2.relations)] == v2.relations
+    assert [
+        (r.left_table, r.right_table, r.right_column) for r in v3.relations[len(v2.relations) :]
+    ] == DETAIL_RELATIONS
+    assert all(
+        r.join_type == "INNER" and r.cardinality == "many_to_one" for r in v3.relations[len(v2.relations) :]
+    )
+
+
+def test_v3_governance_failure_recovery_and_rollback(tmp_path) -> None:
+    db = tmp_path / "catalog.sqlite"
+    physical = make_physical(db)
+    repository = SqliteSemanticRepository(db)
+    governance = SemanticGovernance(repository, physical, source_id=SOURCE_ID)
+    assert bootstrap(db, CATALOG_FILE) == 0
+    assert bootstrap(db, CATALOG_V2_FILE, "chinook-v2") == 0
+    # Unscanned detail tables must not be published; restore the scan and retry.
+    physical.save_scan(
+        SOURCE_ID, physical_tables()[:3], keys=physical_keys()[:3], evidence=physical_evidence()[:2]
+    )
+    with pytest.raises(GovernanceError, match="VALIDATION_FAILED"):
+        bootstrap(db, CATALOG_V3_FILE, "chinook-v3")
+    assert governance.current_revision() == "chinook-v2"
+    assert "chinook-v3" not in repository.revisions()
+    physical.save_scan(SOURCE_ID, physical_tables(), keys=physical_keys(), evidence=physical_evidence())
+    assert bootstrap(db, CATALOG_V3_FILE, "chinook-v3") == 0
+    assert bootstrap(db, CATALOG_V3_FILE, "chinook-v3") == 0
+    assert governance.current_revision() == "chinook-v3"
+    assert governance.current_catalog() == document_v3().catalog
+    for revision, expected in [("chinook-v2", document_v2()), ("chinook-v1", document())]:
+        governance.rollback(revision)
+        assert governance.current_revision() == revision
+        assert governance.current_catalog() == expected.catalog
+
+
+def test_historical_golden_uses_v1_and_does_not_skip_if_missing(tmp_path) -> None:
+    from scripts.check_golden import main as check_golden_main
+
+    db = tmp_path / "catalog.sqlite"
+    physical = make_physical(db)
+    assert bootstrap(db, CATALOG_V3_FILE, "chinook-v3") == 0
+    args = [
+        "--domain",
+        "chinook",
+        "--catalog-db",
+        str(db),
+        "--only",
+        "G-119",
+        "--output",
+        str(tmp_path / "report.json"),
+    ]
+    assert check_golden_main(args) == 2
+    assert bootstrap(db, CATALOG_FILE) == 0
+    governance = SemanticGovernance(SqliteSemanticRepository(db), physical, source_id=SOURCE_ID)
+    governance.rollback("chinook-v3")
+    assert check_golden_main(args) == 0

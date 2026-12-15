@@ -293,6 +293,7 @@
 
 - id: G-119
   shape: unsupported_invoice_line_metric
+  catalog_revision: chinook-v1
   intent:
     metric: 曲目销售额
     time:
@@ -813,3 +814,221 @@
   covers: [R-SHAPE-001]
   why_hard: |
     G-118 转正后补回未登记维度的覆盖：未知维度必须拒答，不能猜成相似维度。
+
+- id: G-148
+  shape: detail_sales_by_genre
+  intent:
+    metric: 曲目销售额
+    time:
+      grain: "range"
+      start: "2021-01-01"
+      end: "2021-01-31"
+    dimensions: ["流派"]
+  golden: G-148.sql
+  eval_case: CH-024
+  covers: ["R-JOIN-002", "R-TIME-001"]
+  why_hard: |
+    按流派主键分组；用明细单价乘数量，时间取发票。
+
+- id: G-149
+  shape: detail_sales_by_artist
+  intent:
+    metric: 曲目销售额
+    time:
+      grain: "range"
+      start: "2021-01-01"
+      end: "2021-01-31"
+    dimensions: ["艺术家"]
+  golden: G-149.sql
+  eval_case: CH-025
+  covers: ["R-JOIN-002", "R-TIME-001"]
+  why_hard: |
+    通过曲目、专辑到达艺术家，显示名称但不按名称合并。
+
+- id: G-150
+  shape: detail_sales_by_album
+  intent:
+    metric: 曲目销售额
+    time:
+      grain: "range"
+      start: "2021-01-01"
+      end: "2021-01-31"
+    dimensions: ["专辑"]
+  golden: G-150.sql
+  eval_case: CH-026
+  covers: ["R-JOIN-002", "R-TIME-001"]
+  why_hard: |
+    专辑标题只用于展示，不能把同名专辑合并。
+
+- id: G-151
+  shape: detail_track_quantity
+  intent:
+    metric: 曲目数
+    time:
+      grain: "range"
+      start: "2021-01-01"
+      end: "2021-01-31"
+  golden: G-151.sql
+  eval_case: CH-027
+  covers: ["R-JOIN-002", "R-TIME-001"]
+  why_hard: |
+    统计售出数量，不是去重曲目数。
+
+- id: G-152
+  shape: detail_sales_by_artist_and_country
+  intent:
+    metric: 曲目销售额
+    time:
+      grain: "range"
+      start: "2021-01-01"
+      end: "2021-01-31"
+    dimensions: ["艺术家", "客户国家"]
+  golden: G-152.sql
+  eval_case: CH-028
+  covers: ["R-TBL-001", "R-JOIN-002"]
+  why_hard: |
+    六表树同时走明细维度与发票客户两条分支，发票只关联一次。
+
+- id: G-153
+  shape: detail_genre_range_top_n
+  intent:
+    metric: 曲目销售额
+    time:
+      grain: "range"
+      start: "2021-01-01"
+      end: "2021-01-31"
+    dimensions: ["流派"]
+    top_n: 3
+  golden: G-153.sql
+  eval_case: CH-029
+  covers: ["R-TOPN-001", "R-JOIN-002"]
+  why_hard: |
+    发票日期筛选后再按流派聚合排名；并列按流派编号升序。
+
+- id: G-154
+  shape: detail_genre_range_delta
+  intent:
+    metric: 曲目销售额
+    time:
+      grain: "range"
+      start: "2021-02-01"
+      end: "2021-02-28"
+    dimensions: ["流派"]
+    base_time:
+      grain: "range"
+      start: "2021-01-01"
+      end: "2021-01-31"
+    comparison: delta
+  golden: G-154.sql
+  eval_case: CH-030
+  covers: ["R-COMP-001", "R-JOIN-002"]
+  why_hard: |
+    两个 CASE 的时间列来自发票，金额表达式仍来自明细。
+
+- id: G-155
+  shape: detail_sales_month_series
+  intent:
+    metric: 曲目销售额
+    time:
+      grain: "month"
+      start: "2021-01-01"
+      end: "2021-03-31"
+  golden: G-155.sql
+  eval_case: CH-031
+  covers: ["R-TIME-002", "R-JOIN-002"]
+  why_hard: |
+    月份由发票日期截断，不从明细表取时间。
+
+- id: G-156
+  shape: detail_distinct_orders_by_genre
+  intent:
+    metric: 明细订单数
+    time:
+      grain: "range"
+      start: "2021-01-01"
+      end: "2021-01-31"
+    dimensions: ["流派"]
+  golden: G-156.sql
+  eval_case: CH-032
+  covers: ["R-JOIN-002", "R-TIME-001"]
+  why_hard: |
+    每组去重发票；同一发票可出现在多个流派，组值不能相加。
+
+- id: G-157
+  shape: detail_distinct_orders_delta_rejected
+  intent:
+    metric: 明细订单数
+    time:
+      grain: "range"
+      start: "2021-02-01"
+      end: "2021-02-28"
+    dimensions: ["流派"]
+    base_time:
+      grain: "range"
+      start: "2021-01-01"
+      end: "2021-01-31"
+    comparison: delta
+  expected_compile_error: type_check/DELTA_NOT_ADDITIVE
+  covers: ["R-COMP-001"]
+  why_hard: |
+    去重订单不是可加指标，不能进入 SUM 分段差值。
+
+- id: G-158
+  shape: invoice_metric_detail_grain_mismatch
+  intent:
+    metric: 销售额
+    time:
+      grain: "range"
+      start: "2021-01-01"
+      end: "2021-01-31"
+    dimensions: ["流派"]
+  expected_compile_error: intent/METRIC_GRAIN_MISMATCH
+  covers: ["R-JOIN-002"]
+  why_hard: |
+    发票反向关联明细会扇出；已有独立明细指标，必须澄清，不能自动换指标。
+
+- id: G-159
+  shape: detail_dimension_out_of_scope
+  intent:
+    metric: 销售额
+    time:
+      grain: "range"
+      start: "2021-01-01"
+      end: "2021-01-31"
+    dimensions: ["流派"]
+  scope:
+    tables: ["invoice", "customer"]
+  expected_compile_error: scope/TABLE_NOT_IN_SCOPE
+  covers: ["R-PERM-001"]
+  why_hard: |
+    美国客户经理看不到明细路径，权限先于粒度澄清。
+
+- id: G-160
+  shape: detail_primary_out_of_scope
+  intent:
+    metric: 曲目销售额
+    time:
+      grain: "range"
+      start: "2021-01-01"
+      end: "2021-01-31"
+    dimensions: ["流派"]
+  scope:
+    tables: ["invoice", "customer"]
+  expected_compile_error: scope/METRIC_OUT_OF_SCOPE
+  covers: ["R-PERM-001"]
+  why_hard: |
+    直接选用明细指标也不能绕过主表权限。
+
+- id: G-161
+  shape: detail_distinct_orders_total
+  intent:
+    metric: 明细订单数
+    time:
+      grain: "range"
+      start: "2021-01-01"
+      end: "2021-01-31"
+  golden: G-161.sql
+  eval_case: CH-033
+  covers: ["R-JOIN-002", "R-TIME-001"]
+  why_hard: |
+    总计从事实行重新去重，不把流派子合计相加。
