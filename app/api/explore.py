@@ -39,6 +39,7 @@ Return ONLY JSON with either {"kind":"clarification","message":"..."},
 {"kind":"rejection","message":"..."}, or {"kind":"query","sql":"...","message":"..."}.
 The message is in the user's language and must describe definitions and assumptions, never invent results.
 Write a single read-only PostgreSQL SELECT, optionally using nonrecursive CTEs, GROUP BY and windows.
+Use simple window clauses: OVER (PARTITION BY ... ORDER BY ...) and omit explicit ROWS, RANGE or GROUPS frames.
 Use fully qualified base tables, exact columns, explicit equality JOINs from the approved list and no casts.
 Every JOIN ON must contain only equality between a column of the new source and a column of an already joined source.
 Do not put comparisons against literals, functions, or scalar subqueries in ON. Prefilter each ranked CTE (for example,
@@ -51,6 +52,15 @@ Do not mix sales metrics. If unclear, ask before writing SQL. Use customer.count
 For a country's peak year rank by annual sales descending then year ascending. When asked for top N with no
 explicit tie policy, return at most N with a stable ID as secondary sort, and disclose that policy.
 Reuse the selected country's own year for its artists. Preserve strict threshold comparisons.
+The final SELECT must return every requested deliverable; computing it inside a CTE is not enough.
+When the user asks for both a per-period breakdown and a peak or Top N, use the complete grouped period series
+as the final driving rows. Attach prefiltered ranking details only to their matching period with LEFT JOIN.
+Keep other periods with NULL ranking details: do not filter those rows in the final WHERE. Include the period,
+period amount, cumulative amount, selected peak period, and any requested ranking identity and contribution as
+separate named columns. Prefer a flat table over a pivot or JSON. Preserve the order of ranked entries within a group.
+A total across the full requested interval used to qualify or order groups must be the same on every row
+for that group. Compute it once in a grouped CTE and reuse it for filtering, projection and final ordering.
+Do not use an ordered running sum for a full-interval group total. Do not add a running subtotal unless requested.
 """
 
 
@@ -295,6 +305,7 @@ def register_exploration(app: FastAPI, governance, chat, principals, llm, execut
                             attempt=attempt + 1,
                             scope_index=exc.scope_index,
                             join_index=exc.join_index,
+                            syntax_kind=exc.syntax_kind,
                         )
                         break
                     except ExecutionError as exc:

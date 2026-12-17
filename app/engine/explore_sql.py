@@ -93,11 +93,13 @@ class ExploreDenied(ValueError):
         *,
         scope_index: int | None = None,
         join_index: int | None = None,
+        syntax_kind: str | None = None,
     ) -> None:
         super().__init__(code)
         self.reason = reason
         self.scope_index = scope_index
         self.join_index = join_index
+        self.syntax_kind = syntax_kind
 
 
 def _ref(column, sources):
@@ -129,8 +131,10 @@ def validate_candidate(sql, physical, catalog, *, metric: str = "") -> str:
         if len(statements) != 1 or not isinstance(statements[0], (exp.Select, exp.Union)):
             raise ExploreDenied("SQL_POLICY", "REQUIRES_SINGLE_READ_QUERY")
         query = statements[0]
-        if any(type(node).__name__ not in _NODES for node in query.walk()):
-            raise ExploreDenied("SQL_POLICY", "SQL_SYNTAX_NOT_ALLOWED")
+        if unsupported := next(
+            (type(node).__name__ for node in query.walk() if type(node).__name__ not in _NODES), None
+        ):
+            raise ExploreDenied("SQL_POLICY", "SQL_SYNTAX_NOT_ALLOWED", syntax_kind=unsupported)
         if any(node.args.get("recursive") for node in query.find_all(exp.With)):
             raise ExploreDenied("SQL_POLICY", "RECURSIVE_CTE_NOT_ALLOWED")
         if any(node.name.upper() not in _UNITS for node in query.find_all(exp.Var)):

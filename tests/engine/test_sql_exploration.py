@@ -28,6 +28,7 @@ from app.engine.semantic.physical import (
 )
 from app.engine.semantic.repository import SqliteSemanticRepository, catalog_content_hash
 from app.llm.protocol import Completion
+from scripts.check_explore_peak_years import compare_result, expected_from_lines
 
 SOURCE = "chinook-postgresql"
 MANAGER = {"X-Principal": "chinook-manager"}
@@ -234,7 +235,7 @@ WITH annual AS (
  ROW_NUMBER() OVER (PARTITION BY country ORDER BY amount DESC, yr) AS rn
  FROM annual
 ), by_artist AS (
- SELECT c.country, i.invoice_date AS yr, a.artist_id, SUM(l.unit_price*l.quantity) AS amount
+ SELECT c.country, i.invoice_date AS yr, a.artist_id, a.name AS artist_name, SUM(l.unit_price*l.quantity) AS amount
  FROM public.invoice_line l
  JOIN public.invoice i ON l.invoice_id=i.invoice_id
  JOIN public.customer c ON i.customer_id=c.customer_id
@@ -242,14 +243,14 @@ WITH annual AS (
  JOIN public.album b ON t.album_id=b.album_id
  JOIN public.artist a ON b.artist_id=a.artist_id
  WHERE i.invoice_date BETWEEN 2010 AND 2013
- GROUP BY c.country, i.invoice_date, a.artist_id
+ GROUP BY c.country, i.invoice_date, a.artist_id, a.name
 ), artist_ranks AS (
  SELECT *, ROW_NUMBER() OVER (PARTITION BY country, yr ORDER BY amount DESC, artist_id) AS artist_rank
  FROM by_artist
 ), top_artists AS (
  SELECT * FROM artist_ranks WHERE artist_rank<=3
 )
-SELECT y.country, y.yr, y.amount AS annual_amount, w.yr AS peak_year, w.total, r.artist_id, r.amount
+SELECT y.country, y.yr, y.amount AS annual_amount, w.yr AS peak_year, w.total, r.artist_id, r.artist_name, r.amount AS artist_amount
 FROM annual y JOIN winners w ON y.country=w.country
 LEFT JOIN top_artists r ON y.country=r.country AND y.yr=r.yr AND w.yr=r.yr
 WHERE w.rn=1 AND w.total>50
@@ -268,25 +269,66 @@ def test_complex_query_on_independent_synthetic_rows(semantic, physical):
             CREATE TABLE public.invoice_line(invoice_id, track_id, unit_price, quantity);
             CREATE TABLE public.track(track_id, album_id);
             CREATE TABLE public.album(album_id, artist_id);
-            CREATE TABLE public.artist(artist_id);
+            CREATE TABLE public.artist(artist_id, name);
             INSERT INTO public.customer VALUES (1,'A'),(2,'B'),(3,'C');
             INSERT INTO public.invoice VALUES (1,2010,1),(2,2011,1),(3,2010,2),(4,2011,2),(5,2010,3);
             INSERT INTO public.track VALUES (1,1),(2,2),(3,3),(4,4);
             INSERT INTO public.album VALUES (1,1),(2,2),(3,3),(4,4);
-            INSERT INTO public.artist VALUES (1),(2),(3),(4);
+            INSERT INTO public.artist VALUES (1,'A1'),(2,'A2'),(3,'A3'),(4,'A4');
             INSERT INTO public.invoice_line VALUES
                 (1,1,20,1),(1,2,20,1),(1,3,15,1),(1,4,5,1),(2,3,20,1),
                 (3,4,5,1),(4,3,35,2),(5,2,50,1);
         """)
-        rows = db.execute(sql).fetchall()
-    assert rows == [
-        ("A", 2010, 60, 2010, 80, 1, 20),
-        ("A", 2010, 60, 2010, 80, 2, 20),
-        ("A", 2010, 60, 2010, 80, 3, 15),
-        ("A", 2011, 20, 2010, 80, None, None),
-        ("B", 2010, 5, 2011, 75, None, None),
-        ("B", 2011, 70, 2011, 75, 3, 70),
+        result = db.execute(sql)
+        columns = [desc[0] for desc in result.description]
+        rows = result.fetchall()
+        # The user's first SQL limited the final output to peak years even though
+        # annual data had already been calculated. It is safe SQL, not a complete answer.
+        incomplete_sql = COMPLEX.replace(
+            "WHERE w.rn=1 AND w.total>50", "WHERE w.rn=1 AND w.total>50 AND y.yr=w.yr"
+        )
+        incomplete = db.execute(
+            validate_candidate(incomplete_sql, physical, semantic.exploration, metric="track_sales_amount")
+        ).fetchall()
+        lines = db.execute("""
+            SELECT c.country, i.invoice_date, a.artist_id, a.name, l.unit_price, l.quantity
+            FROM public.invoice_line l JOIN public.invoice i USING (invoice_id)
+            JOIN public.customer c USING (customer_id) JOIN public.track t USING (track_id)
+            JOIN public.album b USING (album_id) JOIN public.artist a USING (artist_id)
+        """).fetchall()
+    expected = expected_from_lines(lines)
+    assert expected == [
+        ("A", 2010, 60, 2010, 80, 1, "A1", 20),
+        ("A", 2010, 60, 2010, 80, 2, "A2", 20),
+        ("A", 2010, 60, 2010, 80, 3, "A3", 15),
+        ("A", 2011, 20, 2010, 80, None, None, None),
+        ("B", 2010, 5, 2011, 75, None, None, None),
+        ("B", 2011, 70, 2011, 75, 3, "A3", 70),
     ]
+    assert compare_result(columns, rows, expected) == []
+    alias_columns = ["cumulative_track_sales_amount" if name == "total" else name for name in columns]
+    assert compare_result(alias_columns, rows, expected) == []
+    assert (
+        compare_result(["cumulative_track_sales_amount", *columns], [(0, *row) for row in rows], expected)
+        == []
+    )
+    assert compare_result(columns, incomplete, expected) == ["missing_country_years:2"]
+    assert compare_result(columns, rows, expected, truncated=True) == ["truncated"]
+    running_totals = [(*row[:4], 60, *row[5:]) if row[0:2] == ("A", 2010) else row for row in rows]
+    assert compare_result(columns, running_totals, expected) == [
+        "period_total_mismatch",
+        "country_total_order",
+    ]
+    omit_annual = {"yr", "annual_amount"}
+    assert compare_result([name for name in columns if name not in omit_annual], [], expected) == [
+        "missing_columns:year,annual"
+    ]
+    assert "artist_identity_amount_or_order_mismatch" in compare_result(
+        columns, [rows[1], rows[0], *rows[2:]], expected
+    )
+    assert "annual_amount_mismatch" in compare_result(
+        columns, [(*rows[0][:2], 0, *rows[0][3:]), *rows[1:]], expected
+    )
 
 
 def test_playlist_candidate(semantic, physical):
@@ -314,7 +356,16 @@ def test_exploration_sql_executes_in_real_postgres(semantic, physical):
     result = postgres.execute(
         validate_candidate(raw, physical, semantic.exploration, metric="track_sales_amount")
     )
-    assert result.columns == ("country", "yr", "annual_amount", "peak_year", "total", "artist_id", "amount")
+    assert result.columns == (
+        "country",
+        "yr",
+        "annual_amount",
+        "peak_year",
+        "total",
+        "artist_id",
+        "artist_name",
+        "artist_amount",
+    )
 
 
 def test_qualified_annotations_distinguish_same_named_tables(semantic, physical, keys):

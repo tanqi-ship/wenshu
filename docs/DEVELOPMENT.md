@@ -245,3 +245,11 @@ uv run --env-file .env python -m scripts.serve --domain chinook --port 8011 --ll
 探索历史不保存结果行和 SQL 原文。表列注解可在语义页编辑，新增注解、术语与关系使用同页 JSON 模式。
 
 探索失败时，以结果下方「诊断 #编号」匹配终端的 `SQL exploration run #`。阶段区分口径判定、模型请求、模型响应、SQL 校验及数据库执行；`audit_event` 的 `explore_stage` 记录检查原因和各阶段耗时。有定位时查询块按校验器遍历顺序编号，JOIN 在其块内从 1 开始。不会记录问题原文、候选 SQL 或结果行到诊断日志。
+
+复杂题完整性单独验收（使用真实模型，每次执行同一个原问题，不需要占用 `8011`）：
+
+```powershell
+uv run --env-file .env python -m scripts.check_explore_peak_years --runs 3
+```
+
+脚本从 Chinook 明细独立计算真值，按国家和年份比较年度金额、区间总计、峰值年份、艺术家身份、贡献金额及排序。退出码 0 表示各次都匹配；拒答、缺年度明细或数值不匹配都会失败。只输出诊断、判分结果和行数，不输出候选 SQL 或结果行。
