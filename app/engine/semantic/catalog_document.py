@@ -23,6 +23,7 @@ from typing import NoReturn
 
 from app.engine.semantic.catalog import SemanticCatalog
 from app.engine.semantic.dimension import DimensionDef, LevelDef
+from app.engine.semantic.exploration import ExplorationCatalog
 from app.engine.semantic.models import MetricDef, RelationDef
 from app.engine.semantic.report import ReportDef
 
@@ -200,7 +201,8 @@ def to_document(
         for dimension_code, mapping in catalog.code_map.items()
     ]
     return {
-        "schema_version": DOCUMENT_VERSION,
+        **({"exploration": catalog.exploration.model_dump(mode="json")} if catalog.exploration else {}),
+        "schema_version": 2 if catalog.exploration else DOCUMENT_VERSION,
         "revision": revision,
         "source": source,
         "note": note,
@@ -233,12 +235,13 @@ def from_document(payload: object) -> CatalogDocument:
     目录级校验（报表引用已登记指标/维度、严格维度码值索引）仍由
     ``SemanticCatalog.build`` 负责；这里只管形状、类型与版本。
     """
-    document = _mapping(payload, _TOP_KEYS, "document")
+    extended = isinstance(payload, Mapping) and "exploration" in payload
+    document = _mapping(payload, _TOP_KEYS | {"exploration"} if extended else _TOP_KEYS, "document")
     version = document["schema_version"]
-    if version != DOCUMENT_VERSION:
+    if type(version) is not int or version != (2 if extended else DOCUMENT_VERSION):
         _fail(
             "DOCUMENT_VERSION_UNSUPPORTED",
-            f"工件结构版本是 {version!r}，当前只支持 {DOCUMENT_VERSION}。",
+            f"工件结构版本是 {version!r}，当前文档形状需要版本 {2 if extended else DOCUMENT_VERSION}。",
             "schema_version",
         )
 
@@ -267,6 +270,7 @@ def from_document(payload: object) -> CatalogDocument:
             relations=relations,
             code_map=code_map,
             reports=reports,
+            exploration=ExplorationCatalog.model_validate(document["exploration"]) if extended else None,
         )
     except ValueError as exc:
         # 目录级校验（报表引用、严格码值索引）也归为文档错误：

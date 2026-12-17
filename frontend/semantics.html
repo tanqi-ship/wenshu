@@ -277,6 +277,36 @@ function buildForm() {
     zone.append(body);
     return zone;
   }));
+  if (view.exploration) {
+    const zone = document.createElement("details");
+    zone.className = "zone";
+    const head = document.createElement("summary");
+    head.textContent = `探索目录（${view.exploration.tables.length} 张表）`;
+    zone.append(head);
+    const body = document.createElement("div");
+    body.className = "zone-body";
+    for (const [group, title, fields] of [["tables", "表说明", ["name", "description", "grain"]],
+      ["columns", "字段说明", ["name", "description"]]]) {
+      const groupDetails = document.createElement("details");
+      const groupTitle = document.createElement("summary");
+      groupTitle.textContent = title;
+      groupDetails.append(groupTitle);
+      for (const item of view.exploration[group] || []) {
+        const row = document.createElement("details");
+        const name = document.createElement("summary");
+        name.textContent = `${item.schema_name}.${item.table}${item.column ? "." + item.column : ""}`;
+        row.append(name);
+        for (const field of fields) row.append(fieldEditor(item, field, field === "name" ? "text" : "texta"));
+        groupDetails.append(row);
+      }
+      body.append(groupDetails);
+    }
+    const note = document.createElement("p");
+    note.textContent = "新增表或字段注解，或编辑术语、映射、关系，请使用 JSON 编辑。";
+    body.append(note);
+    zone.append(body);
+    el("zones").append(zone);
+  }
 }
 
 function zoneButton(text, onclick) {

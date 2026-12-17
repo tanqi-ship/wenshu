@@ -121,6 +121,12 @@
     <h2>调用方</h2>
     <select id="principal"></select>
     <p class="hint">权限由服务端映射，页面无法自行指定。</p>
+    <label id="query-mode-wrap" hidden>查询模式
+      <select id="query-mode" aria-label="查询模式">
+        <option value="metrics">指标问数</option>
+        <option value="explore">SQL 探索（实验）</option>
+      </select>
+    </label>
     <h2>会话</h2>
     <button class="ghost" id="new">+ 新建会话</button>
     <div class="threads" id="threads"></div>
@@ -141,7 +147,7 @@
   </section>
 </main>
 <script>
-const state = { principal: "", threadId: "", pending: null, busy: false, mode: "" };
+const state = { principal: "", threadId: "", pending: null, busy: false, mode: "", explore: false };
 const el = (id) => document.getElementById(id);
 
 async function api(path, options = {}) {
@@ -358,8 +364,17 @@ function updatePrincipal() {
   link.href = "/semantics?" + new URLSearchParams({ principal: state.principal });
   datasourceLink.href = "/datasources?" + new URLSearchParams({ principal: state.principal });
 }
+function threadPath() { return state.explore ? "/api/explore/threads" : "/api/threads"; }
+
+async function queryModes() {
+  const available = await api("/api/explore/status").then(x => x.enabled).catch(() => false);
+  el("query-mode-wrap").hidden = !available;
+  if (!available) state.explore = false;
+  el("query-mode").value = state.explore ? "explore" : "metrics";
+}
+
 async function loadThreads() {
-  const body = await api("/api/threads");
+  const body = await api(threadPath());
   const list = el("threads");
   list.replaceChildren();
   body.threads.forEach((thread) => {
@@ -382,7 +397,7 @@ async function openThread(threadId) {
   state.threadId = threadId;
   setPending(null);
   clearStream();
-  const body = await api("/api/threads/" + threadId + "/messages");
+  const body = await api(threadPath() + "/" + threadId + "/messages");
   body.messages.forEach((message) => {
     const box = bubble(message.role, message.kind, message.content);
     renderExecution(box, message.execution);
@@ -396,7 +411,9 @@ async function openThread(threadId) {
   await loadThreads();
   // 重开后若上次停在澄清，取回会话当前版本才能继续补答。
   const last = body.messages[body.messages.length - 1];
-  if (last && last.kind === "clarification" && last.session_id) {
+  if (state.explore && body.pending) {
+    setPending({ sessionId: body.pending.id, question: body.pending.message });
+  } else if (!state.explore && last && last.kind === "clarification" && last.session_id) {
     try {
       const session = await api("/api/sessions/" + last.session_id);
       if (session.status === "awaiting_slot" || session.status === "awaiting_question") {
@@ -414,25 +431,37 @@ async function send() {
   el("send").disabled = true;
   el("principal").disabled = true;
   el("new").disabled = true;
+  el("query-mode").disabled = true;
   say(state.mode === "real" ? "模型正在理解问题…" : "正在查询…");
   el("text").value = "";
   const pending = state.pending;
   bubble("user", "question", text);
-  const payload = pending
+  const payload = state.explore
+    ? { question: text, thread_id: state.threadId, reply_to: pending?.sessionId || "" }
+    : pending
     ? { thread_id: state.threadId, session_id: pending.sessionId, answer: text, expected_version: pending.version, debug: true }
     : { question: text, thread_id: state.threadId, debug: true };
   setPending(null);
   try {
-    const body = await api("/api/ask", { method: "POST", body: JSON.stringify(payload) });
+    const body = await api(state.explore ? "/api/explore" : "/api/ask", { method: "POST", body: JSON.stringify(payload) });
     state.threadId = body.thread_id;
     el("revision").textContent = "语义版本 " + body.catalog_revision;
     const box = bubble("assistant", body.kind, body.message);
     if (body.result) renderResult(box, body.result);
+    if (state.explore && body.sql) {
+      const details = document.createElement("details");
+      const label = document.createElement("summary");
+      label.textContent = "探索 SQL · 非正式指标结果";
+      const code = document.createElement("pre");
+      code.textContent = body.sql;
+      details.append(label, code);
+      box.append(details);
+    }
     if (body.debug) renderDebug(box, body.debug, body.catalog_revision);
     else renderExecution(box, body.execution);
     if (body.kind === "clarification") {
-      setPending({ sessionId: body.session_id, version: body.version, question: body.message });
-      say("需要补答，轮次 " + body.rounds_used + "/" + body.max_rounds + "。");
+      setPending({ sessionId: body.pending?.id || body.session_id, version: body.version, question: body.message });
+      say(state.explore ? "请确认探索口径后继续。" : "需要补答，轮次 " + body.rounds_used + "/" + body.max_rounds + "。");
     } else {
       say(body.kind === "answer" ? "已出数。" : "本次提问结束。");
     }
@@ -450,6 +479,7 @@ async function send() {
     el("send").disabled = false;
     el("principal").disabled = false;
     el("new").disabled = false;
+    el("query-mode").disabled = false;
     el("text").focus();
   }
 }
@@ -490,6 +520,7 @@ el("new").onclick = () => {
 };
 el("principal").onchange = async () => {
   updatePrincipal();
+  await queryModes();
   state.threadId = "";
   setPending(null);
   clearStream();
@@ -497,10 +528,18 @@ el("principal").onchange = async () => {
   say("已切换调用方，只能看到本人的会话。");
 };
 
+el("query-mode").onchange = async () => {
+  state.explore = el("query-mode").value === "explore";
+  el("new").click();
+  await loadThreads();
+  say(state.explore ? "探索模式 · 模型生成 SQL，结果需核对。" : "已回到指标问数。");
+};
+
 (async function init() {
   try {
     await loadPrincipals();
     await loadDemo();
+    await queryModes();
     await loadThreads();
   } catch (error) { say(error.message || "初始化失败。", true); }
   el("text").focus();

@@ -71,7 +71,7 @@ _DDL = (
 )
 
 #: 本轮只有路由 A（确定性编译器）。路由 B 属 M8，届时在此登记新值。
-ROUTES = frozenset({"compiler", "agent"})
+ROUTES = frozenset({"compiler", "agent", "explore"})
 STATUSES = frozenset(
     {"answered", "rejected", "clarified", "validation_failed", "compile_failed", "execution_failed"}
 )

@@ -1,0 +1,451 @@
+schema_version: 2
+revision: chinook-explore-v1
+source: fixtures/chinook/catalog_v3.yaml
+note: 第三批明细行事实：明细指标主表是 invoice_line，时间列来自 invoice，发票级指标与明细指标并存，v2 仍可回滚。
+metrics:
+- code: sales_amount
+  name: 销售额
+  formula: SUM({tbl}.total)
+  unit: 数据集货币
+  domain: chinook
+  source_tables:
+  - invoice
+  synonyms:
+  - 销售总额
+  - 销售收入
+- code: order_count
+  name: 订单数
+  formula: COUNT({tbl}.invoice_id)
+  unit: 笔
+  domain: chinook
+  source_tables:
+  - invoice
+  synonyms:
+  - 发票数
+  - 订单量
+- code: average_order_amount
+  name: 平均订单金额
+  formula: SUM({tbl}.total) / NULLIF(COUNT({tbl}.invoice_id), 0)
+  unit: 数据集货币
+  domain: chinook
+  source_tables:
+  - invoice
+  synonyms:
+  - 平均每单金额
+- code: track_sales_amount
+  name: 曲目销售额
+  formula: SUM({tbl}.unit_price * {tbl}.quantity)
+  unit: 数据集货币
+  domain: chinook
+  source_tables:
+  - invoice_line
+  synonyms:
+  - 曲目收入
+  - 明细销售额
+- code: track_count
+  name: 曲目数
+  formula: SUM({tbl}.quantity)
+  unit: 张
+  domain: chinook
+  source_tables:
+  - invoice_line
+  synonyms:
+  - 曲目销量
+- code: invoice_line_order_count
+  name: 明细订单数
+  formula: COUNT(DISTINCT {tbl}.invoice_id)
+  unit: 笔
+  domain: chinook
+  source_tables:
+  - invoice_line
+  synonyms:
+  - 明细订单量
+dimensions:
+- code: country
+  name: 客户国家
+  default_level: default
+  value_kind: coded
+  synonyms:
+  - 国家
+  levels:
+  - key: default
+    group_by: country
+    display: ''
+    table: customer
+- code: city
+  name: 客户城市
+  default_level: default
+  value_kind: coded
+  synonyms:
+  - 城市
+  levels:
+  - key: default
+    group_by: city
+    display: ''
+    table: customer
+- code: customer
+  name: 客户
+  default_level: default
+  value_kind: high_cardinality
+  synonyms:
+  - 顾客
+  levels:
+  - key: default
+    group_by: customer_id
+    display: last_name
+    table: customer
+- code: sales_rep
+  name: 销售代表
+  default_level: default
+  value_kind: high_cardinality
+  synonyms:
+  - 客服代表
+  levels:
+  - key: default
+    group_by: employee_id
+    display: last_name
+    table: employee
+- code: genre
+  name: 流派
+  default_level: default
+  value_kind: high_cardinality
+  synonyms:
+  - 音乐流派
+  levels:
+  - key: default
+    group_by: genre_id
+    display: name
+    table: genre
+- code: artist
+  name: 艺术家
+  default_level: default
+  value_kind: high_cardinality
+  synonyms:
+  - 歌手
+  levels:
+  - key: default
+    group_by: artist_id
+    display: name
+    table: artist
+- code: album
+  name: 专辑
+  default_level: default
+  value_kind: high_cardinality
+  synonyms:
+  - 唱片
+  levels:
+  - key: default
+    group_by: album_id
+    display: title
+    table: album
+relations:
+- left_table: invoice
+  left_column: customer_id
+  right_table: customer
+  right_column: customer_id
+  join_type: INNER
+  cardinality: many_to_one
+- left_table: customer
+  left_column: support_rep_id
+  right_table: employee
+  right_column: employee_id
+  join_type: LEFT
+  cardinality: many_to_one
+- left_table: invoice_line
+  left_column: invoice_id
+  right_table: invoice
+  right_column: invoice_id
+  join_type: INNER
+  cardinality: many_to_one
+- left_table: invoice_line
+  left_column: track_id
+  right_table: track
+  right_column: track_id
+  join_type: INNER
+  cardinality: many_to_one
+- left_table: track
+  left_column: album_id
+  right_table: album
+  right_column: album_id
+  join_type: INNER
+  cardinality: many_to_one
+- left_table: album
+  left_column: artist_id
+  right_table: artist
+  right_column: artist_id
+  join_type: INNER
+  cardinality: many_to_one
+- left_table: track
+  left_column: genre_id
+  right_table: genre
+  right_column: genre_id
+  join_type: INNER
+  cardinality: many_to_one
+reports: []
+code_map:
+- dimension: city
+  values:
+  - display: 柏林
+    stored: Berlin
+  - display: 巴黎
+    stored: Paris
+  - display: 伦敦
+    stored: London
+  - display: 布拉格
+    stored: Prague
+  - display: 圣保罗
+    stored: São Paulo
+  - display: 山景城
+    stored: Mountain View
+- dimension: country
+  values:
+  - display: 美国
+    stored: USA
+  - display: 加拿大
+    stored: Canada
+  - display: 法国
+    stored: France
+  - display: 德国
+    stored: Germany
+  - display: 英国
+    stored: United Kingdom
+  - display: 巴西
+    stored: Brazil
+  - display: 捷克
+    stored: Czech Republic
+  - display: 印度
+    stored: India
+exploration:
+  source_id: chinook-postgresql
+  tables:
+  - schema_name: public
+    table: customer
+    name: 客户档案
+    description: 包括尚未消费的登记客户。
+    grain: 一位登记客户
+  - schema_name: public
+    table: invoice
+    name: 发票
+    description: 记录开票日期、账单地址和发票总额。
+    grain: 一张发票
+  - schema_name: public
+    table: invoice_line
+    name: 发票明细
+    description: 记录购入的曲目、成交单价及数量。
+    grain: 一条发票明细
+  - schema_name: public
+    table: employee
+    name: 员工
+    description: 包含员工职务、上级及客户的销售代表。
+    grain: 一位员工
+  - schema_name: public
+    table: track
+    name: 曲目
+    description: 记录曲目所属专辑、流派、媒体类型和目录定价。
+    grain: 一首曲目
+  - schema_name: public
+    table: album
+    name: 专辑
+    description: 记录专辑名称和归属艺术家。
+    grain: 一张专辑
+  - schema_name: public
+    table: artist
+    name: 艺术家
+    description: 通过专辑关联曲目。
+    grain: 一位艺术家或一个团体
+  - schema_name: public
+    table: genre
+    name: 流派
+    description: 曲目的音乐分类。
+    grain: 一种音乐流派
+  - schema_name: public
+    table: media_type
+    name: 媒体类型
+    description: 描述曲目的文件格式。
+    grain: 一种媒体格式
+  - schema_name: public
+    table: playlist
+    name: 播放列表
+    description: 记录播放列表名称，不包含成员明细。
+    grain: 一个播放列表
+  - schema_name: public
+    table: playlist_track
+    name: 播放列表曲目
+    description: 播放列表和曲目之间的桥接表。
+    grain: 一个播放列表与一首曲目的配对
+  columns:
+  - schema_name: public
+    table: customer
+    column: country
+    name: 客户档案国家
+    description: 客户档案中的国家，不等于发票账单国家。
+  - schema_name: public
+    table: invoice
+    column: billing_country
+    name: 发票账单国家
+    description: 该张发票上的账单国家。
+  - schema_name: public
+    table: invoice
+    column: invoice_date
+    name: 开票日期
+    description: 销售所属日期；发票明细从发票查销售日期。
+  - schema_name: public
+    table: invoice
+    column: total
+    name: 发票总额
+    description: 发票级金额，不可按曲目或艺术家拆分。
+  - schema_name: public
+    table: invoice_line
+    column: unit_price
+    name: 销售单价
+    description: 该条发票明细记录的实际销售单价。
+  - schema_name: public
+    table: invoice_line
+    column: quantity
+    name: 销售数量
+    description: 该条明细实际售出的数量。
+  - schema_name: public
+    table: track
+    column: unit_price
+    name: 曲目目录单价
+    description: 目录定价，不替代发票明细销售单价。
+  - schema_name: public
+    table: customer
+    column: customer_id
+    name: 客户编号
+    description: 区分登记客户；按登记客户统计不需要发票。
+  - schema_name: public
+    table: playlist_track
+    column: track_id
+    name: 列表曲目编号
+    description: 与 playlist_id 一起唯一标识列表的成员。
+  terms:
+  - code: country
+    name: 国家
+    description: 客户档案国家与发票账单国家不同。
+    bindings:
+    - kind: column
+      target:
+        schema_name: public
+        table: customer
+        column: country
+      role: 客户档案国家
+      usage: 按客户国家统计。
+    - kind: column
+      target:
+        schema_name: public
+        table: invoice
+        column: billing_country
+      role: 账单国家
+      usage: 明确要求发票账单国家时使用。
+  - code: sales
+    name: 销售额
+    description: 发票销售额与曲目销售额不能互换。
+    bindings:
+    - kind: metric
+      target: sales_amount
+      role: 发票销售额
+      usage: 发票级汇总，不按艺术家拆。
+    - kind: metric
+      target: track_sales_amount
+      role: 曲目销售额
+      usage: 按销售明细金额汇总，可按艺术家拆分。
+  - code: customer_entity
+    name: 客户
+    description: 登记客户，包括没有购买记录的客户。
+    bindings:
+    - kind: table
+      target:
+        schema_name: public
+        table: customer
+      role: 客户主档
+      usage: 查询登记客户数量或名单。
+  joins:
+  - left:
+      schema_name: public
+      table: invoice
+      column: customer_id
+    right:
+      schema_name: public
+      table: customer
+      column: customer_id
+  - left:
+      schema_name: public
+      table: customer
+      column: support_rep_id
+    right:
+      schema_name: public
+      table: employee
+      column: employee_id
+  - left:
+      schema_name: public
+      table: invoice_line
+      column: invoice_id
+    right:
+      schema_name: public
+      table: invoice
+      column: invoice_id
+  - left:
+      schema_name: public
+      table: invoice_line
+      column: track_id
+    right:
+      schema_name: public
+      table: track
+      column: track_id
+  - left:
+      schema_name: public
+      table: track
+      column: album_id
+    right:
+      schema_name: public
+      table: album
+      column: album_id
+  - left:
+      schema_name: public
+      table: album
+      column: artist_id
+    right:
+      schema_name: public
+      table: artist
+      column: artist_id
+  - left:
+      schema_name: public
+      table: track
+      column: genre_id
+    right:
+      schema_name: public
+      table: genre
+      column: genre_id
+  - left:
+      schema_name: public
+      table: track
+      column: media_type_id
+    right:
+      schema_name: public
+      table: media_type
+      column: media_type_id
+  - left:
+      schema_name: public
+      table: playlist_track
+      column: playlist_id
+    right:
+      schema_name: public
+      table: playlist
+      column: playlist_id
+  - left:
+      schema_name: public
+      table: playlist_track
+      column: track_id
+    right:
+      schema_name: public
+      table: track
+      column: track_id
+  - left:
+      schema_name: public
+      table: employee
+      column: reports_to
+    right:
+      schema_name: public
+      table: employee
+      column: employee_id

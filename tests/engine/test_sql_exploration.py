@@ -1,0 +1,326 @@
+import os
+import sqlite3
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.api.explore import register_exploration
+from app.engine.audit import SqliteAuditStore
+from app.engine.chat import SqliteChatStore
+from app.engine.execution import QueryRows
+from app.engine.explore_sql import ExploreDenied, validate_candidate
+from app.engine.postgres_execution import PostgresExecutor
+from app.engine.principals import chinook_principals
+from app.engine.semantic.catalog_document import from_document, to_document
+from app.engine.semantic.governance import SemanticGovernance
+from app.engine.semantic.physical import (
+    DataSource,
+    PhysicalColumn,
+    PhysicalKey,
+    PhysicalTable,
+    SqlitePhysicalRepository,
+)
+from app.engine.semantic.repository import SqliteSemanticRepository, catalog_content_hash
+from app.llm.protocol import Completion
+
+SOURCE = "chinook-postgresql"
+MANAGER = {"X-Principal": "chinook-manager"}
+
+
+@pytest.fixture
+def semantic():
+    path = Path("fixtures/chinook/catalog_explore.yaml")
+    return from_document(yaml.safe_load(path.read_text(encoding="utf-8"))).catalog
+
+
+@pytest.fixture
+def physical(semantic):
+    catalog = semantic.exploration
+    columns = {t.table: set() for t in catalog.tables}
+    for c in (*catalog.columns, *(c for j in catalog.joins for c in (j.left, j.right))):
+        columns[c.table].add(c.column)
+    columns["artist"].add("name")
+    columns["playlist"].add("name")
+    return tuple(
+        PhysicalTable("public", t, tuple(PhysicalColumn(c) for c in sorted(names)))
+        for t, names in columns.items()
+    )
+
+
+@pytest.fixture
+def keys(semantic):
+    return tuple(
+        PhysicalKey(t, c + "_key", "primary", (c,), "public")
+        for t, c in sorted({(j.right.table, j.right.column) for j in semantic.exploration.joins})
+    )
+
+
+def test_exploration_snapshot_is_versioned(tmp_path, semantic, physical, keys):
+    db = tmp_path / "catalog.sqlite"
+    repo = SqliteSemanticRepository(db)
+    store = SqlitePhysicalRepository(db)
+    store.initialize()
+    store.register_source(DataSource(SOURCE, "Chinook", "postgresql", "postgresql", "public"))
+    store.save_tables(SOURCE, physical, keys=keys)
+    governance = SemanticGovernance(repo, store, source_id=SOURCE)
+    governance.initialize()
+    # Verify the versioned extension without requiring unrelated governed compiler metrics.
+    semantic = replace(semantic, relations=())
+    governance.save_draft("initial", semantic)
+    assert governance.validate_draft("initial").ok
+    governance.publish_draft("initial", "old")
+    note = semantic.exploration.tables[0].model_copy(update={"description": "New description"})
+    updated = replace(
+        semantic,
+        exploration=semantic.exploration.model_copy(
+            update={
+                "tables": (note, *semantic.exploration.tables[1:]),
+            }
+        ),
+    )
+    assert catalog_content_hash(updated) != catalog_content_hash(semantic)
+    governance.save_draft("changed", updated)
+    assert governance.current_catalog().exploration == semantic.exploration
+    governance.publish_draft("changed", "new")
+    assert (
+        repo.load("new").exploration
+        == from_document(to_document(updated, revision="new")).catalog.exploration
+    )
+    governance.rollback("old")
+    assert governance.current_catalog().exploration == semantic.exploration
+    invalid = replace(updated, exploration=updated.exploration.model_copy(update={"source_id": "wrong"}))
+    governance.save_draft("bad", invalid)
+    assert not governance.validate_draft("bad").ok
+    assert governance.current_revision() == "old"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DELETE FROM public.customer",
+        "SELECT COUNT(*) FROM public.customer; SELECT 1",
+        "WITH gone AS (DELETE FROM public.customer RETURNING *) SELECT * FROM gone",
+        "SELECT pg_sleep(3) FROM public.customer",
+        "SELECT * FROM public.customer FOR UPDATE",
+        "SELECT * FROM other_schema.customer",
+        "SELECT c.nonexistent FROM public.customer c",
+        "SELECT * FROM public.customer c JOIN public.track t ON c.customer_id=t.track_id",
+        "SELECT * FROM public.customer c, public.track t",
+    ],
+)
+def test_exploration_blocks_queries(sql, semantic, physical):
+    with pytest.raises(ExploreDenied):
+        validate_candidate(sql, physical, semantic.exploration)
+
+
+def test_sales_cannot_fan_out_invoice(semantic, physical):
+    with pytest.raises(ExploreDenied):
+        validate_candidate(
+            "SELECT SUM(i.total) FROM public.invoice i JOIN public.invoice_line l"
+            " ON i.invoice_id=l.invoice_id",
+            physical,
+            semantic.exploration,
+            metric="sales_amount",
+        )
+
+
+def test_exploration_chat_boundary(tmp_path, semantic, physical, keys):
+    repo = SimpleNamespace(load=lambda revision: semantic)
+    store = SimpleNamespace(load_tables=lambda source: physical, load_keys=lambda source: keys)
+    governance = SimpleNamespace(repository=repo, physical=store, source_id=SOURCE)
+    chat = SqliteChatStore(tmp_path / "app.sqlite")
+    chat.initialize()
+    audit = SqliteAuditStore(tmp_path / "app.sqlite")
+    audit.initialize()
+    calls = []
+
+    class Model:
+        async def complete(self, messages, **kwargs):
+            if "blocked" in messages[-1].content:
+                return Completion('{"kind":"query","message":"read","sql":"DELETE FROM public.customer"}')
+            if "track_sales_amount" in messages[-1].content.partition('"catalog"')[0]:
+                return Completion(
+                    '{"kind":"query","message":"曲目销售额","sql":"SELECT SUM(unit_price*quantity) FROM public.invoice_line"}'
+                )
+            return Completion(
+                '{"kind":"query","message":"count","sql":"SELECT COUNT(*) FROM public.customer"}'
+            )
+
+    class Executor:
+        def execute(self, sql):
+            calls.append(sql)
+            return QueryRows(("count",), ((59,),), False)
+
+    app = FastAPI()
+    client = TestClient(app)
+    assert client.post("/api/explore", json={"question": "disabled"}).status_code == 404
+    app.state.active_query = (None, "v1")
+    register_exploration(app, governance, chat, chinook_principals(), Model(), Executor(), audit)
+    assert (
+        client.post(
+            "/api/explore", json={"question": "count"}, headers={"X-Principal": "chinook-us"}
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post("/api/explore", json={"question": "blocked"}, headers=MANAGER).json()["kind"]
+        == "rejection"
+    )
+    assert not calls
+    result = client.post("/api/explore", json={"question": "count"}, headers=MANAGER).json()
+    assert result["result"]["rows"] == [[59]]
+    assert not chat.threads("chinook-manager")
+    pending = client.post("/api/explore", json={"question": "销售额"}, headers=MANAGER).json()
+    assert pending["kind"] == "clarification"
+    answered = client.post(
+        "/api/explore",
+        json={
+            "question": "曲目销售额",
+            "thread_id": pending["thread_id"],
+            "reply_to": pending["pending"]["id"],
+        },
+        headers=MANAGER,
+    ).json()
+    assert answered["kind"] == "answer"
+    assert "unit_price" in calls[-1]
+    pending = client.post("/api/explore", json={"question": "销售额"}, headers=MANAGER).json()
+    app.state.active_query = (None, "v2")
+    response = client.post(
+        "/api/explore",
+        json={
+            "question": "曲目销售额",
+            "thread_id": pending["thread_id"],
+            "reply_to": pending["pending"]["id"],
+        },
+        headers=MANAGER,
+    )
+    assert response.status_code == 409
+    assert len(calls) == 2
+
+
+COMPLEX = """
+WITH annual AS (
+ SELECT c.country, i.invoice_date AS yr, SUM(l.unit_price*l.quantity) AS amount
+ FROM public.invoice_line l
+ JOIN public.invoice i ON l.invoice_id=i.invoice_id
+ JOIN public.customer c ON i.customer_id=c.customer_id
+ WHERE i.invoice_date BETWEEN 2010 AND 2013
+ GROUP BY c.country, i.invoice_date
+), winners AS (
+ SELECT country, yr, amount, SUM(amount) OVER (PARTITION BY country) AS total,
+ ROW_NUMBER() OVER (PARTITION BY country ORDER BY amount DESC, yr) AS rn
+ FROM annual
+), by_artist AS (
+ SELECT c.country, i.invoice_date AS yr, a.artist_id, SUM(l.unit_price*l.quantity) AS amount
+ FROM public.invoice_line l
+ JOIN public.invoice i ON l.invoice_id=i.invoice_id
+ JOIN public.customer c ON i.customer_id=c.customer_id
+ JOIN public.track t ON l.track_id=t.track_id
+ JOIN public.album b ON t.album_id=b.album_id
+ JOIN public.artist a ON b.artist_id=a.artist_id
+ WHERE i.invoice_date BETWEEN 2010 AND 2013
+ GROUP BY c.country, i.invoice_date, a.artist_id
+), artist_ranks AS (
+ SELECT *, ROW_NUMBER() OVER (PARTITION BY country, yr ORDER BY amount DESC, artist_id) AS artist_rank
+ FROM by_artist
+), top_artists AS (
+ SELECT * FROM artist_ranks WHERE artist_rank<=3
+)
+SELECT y.country, y.yr, y.amount AS annual_amount, w.yr AS peak_year, w.total, r.artist_id, r.amount
+FROM annual y JOIN winners w ON y.country=w.country
+LEFT JOIN top_artists r ON y.country=r.country AND y.yr=r.yr AND w.yr=r.yr
+WHERE w.rn=1 AND w.total>50
+ORDER BY w.total DESC, y.country, y.yr, r.artist_rank
+"""
+
+
+def test_complex_query_on_independent_synthetic_rows(semantic, physical):
+    sql = validate_candidate(COMPLEX, physical, semantic.exploration, metric="track_sales_amount")
+    # Portable subset of PostgreSQL used here with a synthetic year-valued date field.
+    with sqlite3.connect(":memory:") as db:
+        db.executescript("""
+            ATTACH DATABASE ':memory:' AS public;
+            CREATE TABLE public.customer(customer_id, country);
+            CREATE TABLE public.invoice(invoice_id, invoice_date, customer_id);
+            CREATE TABLE public.invoice_line(invoice_id, track_id, unit_price, quantity);
+            CREATE TABLE public.track(track_id, album_id);
+            CREATE TABLE public.album(album_id, artist_id);
+            CREATE TABLE public.artist(artist_id);
+            INSERT INTO public.customer VALUES (1,'A'),(2,'B'),(3,'C');
+            INSERT INTO public.invoice VALUES (1,2010,1),(2,2011,1),(3,2010,2),(4,2011,2),(5,2010,3);
+            INSERT INTO public.track VALUES (1,1),(2,2),(3,3),(4,4);
+            INSERT INTO public.album VALUES (1,1),(2,2),(3,3),(4,4);
+            INSERT INTO public.artist VALUES (1),(2),(3),(4);
+            INSERT INTO public.invoice_line VALUES
+                (1,1,20,1),(1,2,20,1),(1,3,15,1),(1,4,5,1),(2,3,20,1),
+                (3,4,5,1),(4,3,35,2),(5,2,50,1);
+        """)
+        rows = db.execute(sql).fetchall()
+    assert rows == [
+        ("A", 2010, 60, 2010, 80, 1, 20),
+        ("A", 2010, 60, 2010, 80, 2, 20),
+        ("A", 2010, 60, 2010, 80, 3, 15),
+        ("A", 2011, 20, 2010, 80, None, None),
+        ("B", 2010, 5, 2011, 75, None, None),
+        ("B", 2011, 70, 2011, 75, 3, 70),
+    ]
+
+
+def test_playlist_candidate(semantic, physical):
+    sql = """SELECT DISTINCT p.name FROM public.playlist_track l
+    JOIN public.playlist p ON l.playlist_id=p.playlist_id
+    JOIN public.track t ON l.track_id=t.track_id
+    JOIN public.album b ON t.album_id=b.album_id
+    JOIN public.artist a ON b.artist_id=a.artist_id WHERE a.name='Example'"""
+    assert validate_candidate(sql, physical, semantic.exploration)
+
+
+@pytest.mark.db
+def test_exploration_sql_executes_in_real_postgres(semantic, physical):
+    dsn = os.environ.get("WENSHU_CHINOOK_DATABASE_URL", "").strip()
+    if not dsn:
+        pytest.skip("requires local Chinook PostgreSQL")
+    sql = validate_candidate(
+        "SELECT COUNT(*) AS customers FROM public.customer WHERE country = 'USA'",
+        physical,
+        semantic.exploration,
+    )
+    postgres = PostgresExecutor(dsn, isolated_search_path=True)
+    assert postgres.execute(sql).rows == ((13,),)
+    raw = COMPLEX.replace("i.invoice_date", "EXTRACT(YEAR FROM i.invoice_date)")
+    result = postgres.execute(
+        validate_candidate(raw, physical, semantic.exploration, metric="track_sales_amount")
+    )
+    assert result.columns == ("country", "yr", "annual_amount", "peak_year", "total", "artist_id", "amount")
+
+
+def test_qualified_annotations_distinguish_same_named_tables(semantic, physical, keys):
+    catalog = semantic.exploration
+    clone = catalog.tables[0].model_copy(update={"schema_name": "archive"})
+    archive = PhysicalTable("archive", clone.table, (PhysicalColumn("archived_on"),))
+    notes = catalog.model_copy(update={"tables": (*catalog.tables, clone)})
+    assert not list(
+        notes.issues(
+            metrics=semantic.metrics,
+            dimensions=semantic.dimensions,
+            tables=(*physical, archive),
+            keys=keys,
+            source_id=SOURCE,
+        )
+    )
+    wrong_col = catalog.columns[0].model_copy(update={"schema_name": "archive"})
+    invalid = notes.model_copy(update={"columns": (*notes.columns, wrong_col)})
+    assert list(
+        invalid.issues(
+            metrics=semantic.metrics,
+            dimensions=semantic.dimensions,
+            tables=(*physical, archive),
+            keys=keys,
+            source_id=SOURCE,
+        )
+    )

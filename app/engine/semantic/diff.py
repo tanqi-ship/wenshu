@@ -123,6 +123,8 @@ def diff_documents(before: dict, after: dict) -> CatalogDiff:
         if common != [key for key in new if key in old]:
             reordered.append(namespace)
     meta = tuple(field for field in _META_FIELDS if before.get(field) != after.get(field))
+    if before.get("exploration") != after.get("exploration"):
+        meta += ("exploration",)
     # 输出顺序稳定：按命名空间登记序、再按标识排序，避免 set 迭代带来的不确定。
     order = {name: index for index, name in enumerate(_NAMESPACES)}
     changes.sort(key=lambda c: (order[c.namespace], c.key, c.kind))

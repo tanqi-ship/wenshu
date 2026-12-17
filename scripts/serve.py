@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -17,8 +18,11 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from psycopg import ProgrammingError
+from psycopg.conninfo import conninfo_to_dict
 
 from app.api import create_app
+from app.api.explore import register_exploration
 from app.config import Settings
 from app.engine.agent import ReActAgent
 from app.engine.audit import SqliteAuditStore
@@ -227,6 +231,7 @@ def build_chinook_app(
     max_rounds: int = 2,
     principals: PrincipalRegistry | None = None,
     real_llm: LLMClient | None = None,
+    explore_dsn: str | None = None,
 ) -> FastAPI:
     """装配 Chinook 域：只读 PostgreSQL + 独立状态库，不触碰银行 SQLite。"""
     if len({catalog_db, app_db, session_db}) != 3:
@@ -269,10 +274,11 @@ def build_chinook_app(
         dialect=CHINOOK_DOMAIN.dialect,
         policy=CHINOOK_DOMAIN.policy,
     )
+    principals = principals or chinook_principals()
     app = create_app(
         service=service,
         chat=chat,
-        principals=principals or chinook_principals(),
+        principals=principals,
         catalog_revision=catalogs.revision,
         governance=governance,
         control=control,
@@ -280,6 +286,45 @@ def build_chinook_app(
         datasource_scans=DataSourceScanService(control),
     )
 
+    if explore_dsn:
+        if real_llm is None:
+            raise ValueError("SQL 探索实验需要真实模型模式。")
+        try:
+            main_conn = conninfo_to_dict(dsn)
+            explore_conn = conninfo_to_dict(explore_dsn)
+        except ProgrammingError:
+            raise ValueError("探索 DSN 格式无效。") from None
+        local = {"localhost", "127.0.0.1", "::1"}
+        if (
+            main_conn.get("host") not in local
+            or explore_conn.get("host") not in local
+            or any(
+                conn.get("hostaddr") not in (None, "127.0.0.1", "::1") for conn in (main_conn, explore_conn)
+            )
+            or any("service" in conn or "options" in conn for conn in (main_conn, explore_conn))
+            or not main_conn.get("dbname")
+            or explore_conn.get("dbname") != main_conn["dbname"]
+            or explore_conn.get("port", "5432") != main_conn.get("port", "5432")
+            or not explore_conn.get("user")
+            or not main_conn.get("user")
+            or explore_conn["user"] == main_conn["user"]
+        ):
+            raise ValueError("探索 DSN 必须指向同一个本机样例库，并使用另一个受限账号。")
+        explore_executor = PostgresExecutor(explore_dsn, isolated_search_path=True)
+        try:
+            permission = explore_executor.execute(
+                "SELECT NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls) "
+                "AND NOT has_schema_privilege(current_user, 'public', 'CREATE') "
+                "AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = 'public' AND c.relkind IN ('r','p','v','m','f') "
+                "AND has_table_privilege(current_user,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')) "
+                "FROM pg_roles WHERE rolname = current_user"
+            )
+        except ExecutionError as exc:
+            raise ValueError(f"探索只读连接不可用（{exc.code}）。") from None
+        if permission.rows != ((True,),):
+            raise ValueError("探索账号权限过大，要求仅授予样例表读取权限。")
+        register_exploration(app, governance, chat, principals, llm, explore_executor, audit)
     register_pages(app)
 
     @app.get("/api/demo")
@@ -454,7 +499,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--llm-mode", choices=("replay", "real"), default="replay")
+    parser.add_argument("--enable-explore", action="store_true", help="启用本机 Chinook SQL 探索实验")
     args = parser.parse_args(argv)
+    explore_dsn = None
+    if args.enable_explore:
+        if args.domain != "chinook" or args.host != "127.0.0.1" or args.llm_mode != "real":
+            parser.error("SQL 探索只支持 127.0.0.1 上的 Chinook 真实模型模式。")
+        explore_dsn = os.getenv("WENSHU_CHINOOK_EXPLORE_DATABASE_URL")
+        if not explore_dsn:
+            parser.error("需要单独配置 WENSHU_CHINOOK_EXPLORE_DATABASE_URL。")
 
     settings = Settings.from_env()
     real_llm = None
@@ -471,7 +524,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     explicit_paths = any(
         value is not None for value in (args.catalog_db, args.app_db, args.session_db, args.business_db)
     )
-    record = None if explicit_paths else _registered_domain(control_db, args.domain)
+    record = None if (explicit_paths or args.enable_explore) else _registered_domain(control_db, args.domain)
     if record is not None:
         # 注册表命中：装配路径的库路径、source_id、dialect/policy、principal 都来自注册表。
         if not record.enabled:
@@ -516,6 +569,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 session_db=session_db,
                 dsn=dsn,
                 real_llm=real_llm,
+                explore_dsn=explore_dsn,
             )
         except (RuntimeError, LoadingError, ExecutionError, OSError, ValueError) as exc:
             parser.error(str(exc))

@@ -224,3 +224,22 @@ uv run python -m scripts.evaluate
 - 新电脑没装 pre-commit 就提交，或用 `--no-verify` 绕过钩子。
 - 把评测报告 `eval/report.*` 提交进仓库。
 - 把其他项目的调研笔记或对照表写进本项目文档。
+
+
+## Chinook SQL 探索（实验）
+
+仅用于本机样例、`chinook-manager`。准备本机同一 Chinook 库的独立 PostgreSQL 账号，
+只授予 `public` schema 的 `USAGE` 和样例表的 `SELECT`，不要授予写入、建对象或管理员权限。
+把其 DSN 配入本地 `.env` 的 `WENSHU_CHINOOK_EXPLORE_DATABASE_URL`；原 DSN 不变。
+`--enable-explore` 只接受 127.0.0.1 上的 Chinook 真实模式，启动时检查两个 DSN 和探索账号权限。
+
+```powershell
+uv run --env-file .env python -m scripts.scan_chinook --db build/chinook/explore/catalog.sqlite --report build/chinook/explore/scan_report.json
+uv run python -m scripts.bootstrap_chinook --db build/chinook/explore/catalog.sqlite --catalog fixtures/chinook/catalog_explore.yaml --revision chinook-explore-v1
+uv run --env-file .env python -m scripts.serve --domain chinook --port 8011 --llm-mode real --enable-explore --catalog-db build/chinook/explore/catalog.sqlite --app-db build/chinook/explore/app.sqlite --session-db build/chinook/explore/session.sqlite
+```
+
+页面默认仍是指标问数；手动切到 SQL 探索后，分别试「美国有多少登记客户」、
+「列出包含 AC/DC 曲目的播放列表」和「各国年度曲目销售额、峰值年份及该年艺术家前三」。
+日期请选样例库有数据的区间。使用泛称「销售额」可验证口径澄清，切到其他身份可验证入口关闭。
+探索历史不保存结果行和 SQL 原文。表列注解可在语义页编辑，新增注解、术语与关系使用同页 JSON 模式。

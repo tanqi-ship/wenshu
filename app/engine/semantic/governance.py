@@ -450,6 +450,20 @@ class SemanticGovernance:
     def validate_draft(self, draft_id: str) -> ValidationReport:
         """跑一次确定性校验并留下运行记录。失败不抛异常，返回问题清单。"""
         catalog = self.load_draft(draft_id)
+        exploration_issues = (
+            ()
+            if catalog.exploration is None
+            else tuple(
+                ValidationIssue("EXPLORATION_REFERENCE_INVALID", message, "exploration")
+                for message in catalog.exploration.issues(
+                    metrics=catalog.metrics,
+                    dimensions=catalog.dimensions,
+                    tables=self.physical.load_tables(self.source_id),
+                    keys=self.physical.load_keys(self.source_id),
+                    source_id=self.source_id,
+                )
+            )
+        )
         report = ValidationReport(
             content_hash=catalog_content_hash(catalog),
             issues=validate_catalog(
@@ -457,7 +471,8 @@ class SemanticGovernance:
                 self.physical.load_catalog(self.source_id),
                 keys=self.physical.load_keys(self.source_id),
                 evidence=self.physical.load_evidence(self.source_id),
-            ),
+            )
+            + exploration_issues,
         )
         with closing(self._connect()) as db, db:
             db.execute(
@@ -484,6 +499,8 @@ class SemanticGovernance:
         """
         catalog = self.load_draft(draft_id)
         report = self.validate_draft(draft_id)
+        if report.content_hash != catalog_content_hash(catalog):
+            _fail("DRAFT_CHANGED", "草稿在发布期间已变化，请重新校验。")
         if not report.ok:
             _fail(
                 "VALIDATION_FAILED",

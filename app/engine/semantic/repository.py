@@ -45,6 +45,7 @@ from typing import NoReturn
 
 from app.engine.semantic.catalog import SemanticCatalog
 from app.engine.semantic.dimension import DimensionDef, LevelDef
+from app.engine.semantic.exploration import ExplorationCatalog
 from app.engine.semantic.models import MetricDef, RelationDef
 from app.engine.semantic.report import ReportDef
 
@@ -64,6 +65,12 @@ _DDL: tuple[str, ...] = (
         schema_version INTEGER NOT NULL,
         source         TEXT NOT NULL DEFAULT '',
         note           TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS exploration_snapshot (
+        revision TEXT PRIMARY KEY REFERENCES semantic_revision(revision),
+        document TEXT NOT NULL
     )
     """,
     """
@@ -275,6 +282,8 @@ def catalog_content_hash(catalog: SemanticCatalog) -> str:
         ],
         "reports": [report(row) for row in catalog.reports.values()],
     }
+    if catalog.exploration is not None:
+        payload["exploration"] = catalog.exploration.model_dump(mode="json")
     encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     return sha256(encoded.encode("utf-8")).hexdigest()
 
@@ -374,6 +383,11 @@ class SqliteSemanticRepository:
             " VALUES (?, ?, ?, ?, ?)",
             (revision, digest, SCHEMA_VERSION, _text(source, "source"), _text(note, "note")),
         )
+        if catalog.exploration is not None:
+            db.execute(
+                "INSERT INTO exploration_snapshot VALUES (?, ?)",
+                (revision, catalog.exploration.model_dump_json()),
+            )
         for seq, metric in enumerate(catalog.metrics.values()):
             db.execute(
                 "INSERT INTO metric (revision, code, seq, name, formula, unit, domain,"
@@ -607,7 +621,16 @@ class SqliteSemanticRepository:
                 (revision,),
             )
         ]
+        has_snapshot_table = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'exploration_snapshot'"
+        ).fetchone()
+        row = (
+            db.execute("SELECT document FROM exploration_snapshot WHERE revision = ?", (revision,)).fetchone()
+            if has_snapshot_table
+            else None
+        )
         return SemanticCatalog.build(
+            exploration=ExplorationCatalog.model_validate_json(row[0]) if row else None,
             metrics=metrics,
             dimensions=dimensions,
             relations=relations,

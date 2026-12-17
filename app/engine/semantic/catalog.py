@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 
 from app.engine.semantic.dimension import DimensionDef
 from app.engine.semantic.exact_values import ExactValueError, check_value_kind, exact_index, resolve_exact
+from app.engine.semantic.exploration import ExplorationCatalog
 from app.engine.semantic.models import MetricDef, RelationDef
 from app.engine.semantic.report import ReportDef
 
@@ -37,6 +38,7 @@ class SemanticCatalog:
     code_map: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
     #: 同指标的报表来源；不覆盖明细公式与来源。
     reports: Mapping[str, ReportDef] = field(default_factory=dict)
+    exploration: ExplorationCatalog | None = None
 
     # -- 指标 --------------------------------------------------------------
     def metric(self, term: str) -> MetricDef | None:
@@ -118,6 +120,7 @@ class SemanticCatalog:
         relations: Iterable[RelationDef] = (),
         code_map: Mapping[str, Mapping[str, str]] | None = None,
         reports: Iterable[ReportDef] = (),
+        exploration: ExplorationCatalog | None = None,
     ) -> SemanticCatalog:
         """从序列构造，自动按 code 建索引。测试与 fixture 用。"""
         if code_map is not None and not isinstance(code_map, Mapping):
@@ -146,7 +149,8 @@ class SemanticCatalog:
             relations=tuple(relations),
             code_map=dict(code_map or {}),
             reports=report_map,
+            exploration=exploration,
         )
 
     def __bool__(self) -> bool:
-        return bool(self.metrics or self.dimensions)
+        return bool(self.metrics or self.dimensions or self.exploration)

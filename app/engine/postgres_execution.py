@@ -33,6 +33,7 @@ class PostgresExecutor:
     max_rows: int = 100
     timeout_s: float = 2.0
     lock_timeout_s: float = 1.0
+    isolated_search_path: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.dsn, str) or not self.dsn.strip():
@@ -72,12 +73,25 @@ class PostgresExecutor:
                 "SELECT set_config('lock_timeout', %s, true)",
                 (str(max(1, int(self.lock_timeout_s * 1000))),),
             )
+            if self.isolated_search_path:
+                cursor.execute("SET LOCAL search_path TO pg_catalog")
+                # Keep arbitrary exploration results on the server; only pull the preview bound.
+                with connection.cursor(name="wenshu_explore") as bounded:
+                    bounded.execute(sql)
+                    return self._rows(bounded)
             cursor.execute(sql)
-            if cursor.description is None:
-                raise ExecutionError("EXECUTION_DENIED", "业务执行器只接受返回数据的查询。")
-            columns = tuple(column.name for column in cursor.description)
-            rows = cursor.fetchmany(self.max_rows + 1)
-            return QueryRows(columns, tuple(rows[: self.max_rows]), len(rows) > self.max_rows)
+            return self._rows(cursor)
+
+    def _rows(self, cursor: psycopg.Cursor | psycopg.ServerCursor) -> QueryRows:
+        rows = (
+            cursor.fetchmany(self.max_rows + 1)
+            if cursor.description is not None or isinstance(cursor, psycopg.ServerCursor)
+            else []
+        )
+        if cursor.description is None:
+            raise ExecutionError("EXECUTION_DENIED", "业务执行器只接受返回数据的查询。")
+        columns = tuple(column.name for column in cursor.description)
+        return QueryRows(columns, tuple(rows[: self.max_rows]), len(rows) > self.max_rows)
 
     @staticmethod
     def _translate(exc: psycopg.Error) -> ExecutionError:
