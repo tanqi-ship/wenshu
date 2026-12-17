@@ -1,3 +1,4 @@
+import json
 import os
 import sqlite3
 from dataclasses import replace
@@ -119,7 +120,7 @@ def test_exploration_blocks_queries(sql, semantic, physical):
 
 
 def test_sales_cannot_fan_out_invoice(semantic, physical):
-    with pytest.raises(ExploreDenied):
+    with pytest.raises(ExploreDenied) as denied:
         validate_candidate(
             "SELECT SUM(i.total) FROM public.invoice i JOIN public.invoice_line l"
             " ON i.invoice_id=l.invoice_id",
@@ -128,8 +129,11 @@ def test_sales_cannot_fan_out_invoice(semantic, physical):
             metric="sales_amount",
         )
 
+    assert denied.value.reason == "METRIC_JOIN_FANOUT"
+    assert (denied.value.scope_index, denied.value.join_index) == (1, 1)
 
-def test_exploration_chat_boundary(tmp_path, semantic, physical, keys):
+
+def test_exploration_chat_boundary(tmp_path, semantic, physical, keys, caplog):
     repo = SimpleNamespace(load=lambda revision: semantic)
     store = SimpleNamespace(load_tables=lambda source: physical, load_keys=lambda source: keys)
     governance = SimpleNamespace(repository=repo, physical=store, source_id=SOURCE)
@@ -141,6 +145,8 @@ def test_exploration_chat_boundary(tmp_path, semantic, physical, keys):
 
     class Model:
         async def complete(self, messages, **kwargs):
+            if json.loads(messages[-1].content)["question"] == "decline":
+                return Completion('{"kind":"rejection","message":"unsupported"}')
             if "blocked" in messages[-1].content:
                 return Completion('{"kind":"query","message":"read","sql":"DELETE FROM public.customer"}')
             if "track_sales_amount" in messages[-1].content.partition('"catalog"')[0]:
@@ -167,10 +173,22 @@ def test_exploration_chat_boundary(tmp_path, semantic, physical, keys):
         ).status_code
         == 403
     )
-    assert (
-        client.post("/api/explore", json={"question": "blocked"}, headers=MANAGER).json()["kind"]
-        == "rejection"
-    )
+    blocked = client.post("/api/explore", json={"question": "blocked"}, headers=MANAGER).json()
+    assert blocked["kind"] == "rejection"
+    diagnostic = blocked["diagnostic"]
+    assert (diagnostic["stage"], diagnostic["reason"]) == ("validation", "REQUIRES_SINGLE_READ_QUERY")
+    assert f"run #{diagnostic['run_id']}" in caplog.text
+    assert "DELETE FROM" not in caplog.text
+    assert "blocked" not in caplog.text
+    history = client.get(f"/api/explore/threads/{blocked['thread_id']}/messages", headers=MANAGER).json()
+    assert history["messages"][-1]["diagnostic"] == diagnostic
+    saved = chat.messages("explore/chinook-manager", blocked["thread_id"])[-1]
+    events = [json.loads(item["detail"]) for item in audit.runs(saved.session_id)[0].events]
+    assert [item["stage"] for item in events] == ["routing", "model", "model_output", "validation"]
+    assert "DELETE FROM" not in str(events)
+    declined = client.post("/api/explore", json={"question": "decline"}, headers=MANAGER).json()
+    assert declined["diagnostic"]["stage"] == "model_output"
+    assert declined["diagnostic"]["code"] == "MODEL_DECLINED"
     assert not calls
     result = client.post("/api/explore", json={"question": "count"}, headers=MANAGER).json()
     assert result["result"]["rows"] == [[59]]

@@ -186,6 +186,46 @@ function bubble(role, kind, text) {
   return box;
 }
 
+function renderExplorationDiagnostic(box, diagnostic) {
+  if (!diagnostic) return;
+  const stages = { routing: "口径判定", model: "模型请求", model_output: "模型响应", validation: "SQL 校验", execution: "数据库执行" };
+  const reasons = {
+    CORRELATED_SUBQUERY: "当前不支持相关子查询",
+    JOIN_REQUIRES_EXPLICIT_ON: "关联缺少显式 ON 条件",
+    JOIN_ON_NOT_EQUALITY_ONLY: "ON 条件不全是等值连接",
+    JOIN_TYPE_NOT_SUPPORTED: "当前不支持这种连接类型",
+    JOIN_OPERAND_NOT_COLUMN: "连接条件不是列与列的比较",
+    JOIN_SOURCE_NOT_IN_PATH: "关联条件未连接到已加入的对象",
+    METRIC_JOIN_FANOUT: "连接会在汇总前重复展开指标数据",
+    BASE_JOIN_NOT_REGISTERED: "基表之间的关联未登记",
+    PROTECTED_FORMULA_MISMATCH: "候选公式和受保护口径不一致",
+    PUBLISHED_FORMULA_UNSUPPORTED: "已发布公式不在探索校验支持范围内",
+    METRIC_FACT_SCOPE_UNSUPPORTED: "汇总所用事实表或查询范围无法验证",
+    METRIC_AGGREGATE_MISSING: "没有找到要求的指标聚合",
+    SQL_PARSE_OR_RESOLUTION_FAILED: "SQL 解析或表列解析失败",
+    REQUIRES_SINGLE_READ_QUERY: "只能执行一条只读查询",
+    SQL_SYNTAX_NOT_ALLOWED: "包含当前不允许的 SQL 语法",
+    RECURSIVE_CTE_NOT_ALLOWED: "当前不允许递归 CTE",
+    SQL_KEYWORD_NOT_ALLOWED: "包含当前不允许的 SQL 关键字",
+    TABLE_REFERENCE_NOT_SUPPORTED: "当前不支持这种表引用",
+    LIMIT_NOT_INTEGER: "LIMIT 或 OFFSET 不是整数",
+    SQL_TOO_LONG: "候选 SQL 超过长度限制",
+    NO_BASE_TABLE: "候选没有引用业务表",
+    METRIC_UNION_UNSUPPORTED: "当前不能验证经过 UNION 的指标口径",
+    MODEL_TIMEOUT: "模型请求超时",
+    MODEL_UNAVAILABLE: "模型请求失败",
+    INVALID_MODEL_OUTPUT: "模型没有返回约定的结构",
+  };
+  const parts = ["诊断 #" + diagnostic.run_id, stages[diagnostic.stage] || diagnostic.stage, diagnostic.code];
+  if (diagnostic.reason) parts.push(reasons[diagnostic.reason] || diagnostic.reason);
+  if (diagnostic.scope_index) parts.push("查询块 " + diagnostic.scope_index);
+  if (diagnostic.join_index) parts.push("JOIN " + diagnostic.join_index);
+  const note = document.createElement("p");
+  note.className = "note";
+  note.textContent = parts.join(" · ");
+  box.appendChild(note);
+}
+
 function renderExecution(box, execution) {
   if (!execution) return;
   const isAgent = execution.route === "agent";
@@ -401,6 +441,7 @@ async function openThread(threadId) {
   body.messages.forEach((message) => {
     const box = bubble(message.role, message.kind, message.content);
     renderExecution(box, message.execution);
+    if (state.explore) renderExplorationDiagnostic(box, message.diagnostic);
     if (message.role === "assistant" && message.kind === "answer") {
       const note = document.createElement("p");
       note.className = "note";
@@ -448,6 +489,7 @@ async function send() {
     el("revision").textContent = "语义版本 " + body.catalog_revision;
     const box = bubble("assistant", body.kind, body.message);
     if (body.result) renderResult(box, body.result);
+    if (state.explore) renderExplorationDiagnostic(box, body.diagnostic);
     if (state.explore && body.sql) {
       const details = document.createElement("details");
       const label = document.createElement("summary");
