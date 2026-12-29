@@ -343,6 +343,75 @@ def test_rank_filter_in_join_on_is_rejected(semantic, physical):
     assert denied.value.reason == "JOIN_ON_NOT_EQUALITY_ONLY"
 
 
+@pytest.mark.parametrize(
+    ("invalid_on_predicate", "expected_reason"),
+    [
+        ("r.artist_rank<=3", "JOIN_ON_NOT_EQUALITY_ONLY"),
+        ("r.artist_rank+0=3", "JOIN_OPERAND_NOT_COLUMN"),
+    ],
+)
+@pytest.mark.parametrize("retry_with_valid_sql", [True, False])
+def test_join_validation_gets_one_bounded_repair_attempt(
+    invalid_on_predicate, expected_reason, retry_with_valid_sql, tmp_path, semantic, physical, keys
+):
+    repo = SimpleNamespace(load=lambda revision: semantic)
+    store = SimpleNamespace(load_tables=lambda source: physical, load_keys=lambda source: keys)
+    governance = SimpleNamespace(repository=repo, physical=store, source_id=SOURCE)
+    chat = SqliteChatStore(tmp_path / "app.sqlite")
+    chat.initialize()
+    audit = SqliteAuditStore(tmp_path / "app.sqlite")
+    audit.initialize()
+    invalid_sql = COMPLEX.replace(
+        "SELECT * FROM artist_ranks WHERE artist_rank<=3",
+        "SELECT * FROM artist_ranks",
+    ).replace("AND w.yr=r.yr", f"AND w.yr=r.yr AND {invalid_on_predicate}")
+    retry_sql = COMPLEX if retry_with_valid_sql else invalid_sql
+    responses = [invalid_sql, retry_sql]
+    model_turns = []
+    executed = []
+
+    class Model:
+        async def complete(self, messages, **kwargs):
+            model_turns.append(tuple(messages))
+            sql = responses[len(model_turns) - 1]
+            return Completion(json.dumps({"kind": "query", "message": "read", "sql": sql}))
+
+    class Executor:
+        def execute(self, sql):
+            executed.append(sql)
+            return QueryRows(("country",), (("USA",),), False)
+
+    app = FastAPI()
+    app.state.active_query = (None, "v1")
+    register_exploration(app, governance, chat, chinook_principals(), Model(), Executor(), audit)
+    response = (
+        TestClient(app).post("/api/explore", json={"question": "track_sales_amount"}, headers=MANAGER).json()
+    )
+
+    assert len(model_turns) == 2
+    assert model_turns[1][-2].role == "assistant"
+    assert model_turns[1][-1].role == "user"
+    assert expected_reason in model_turns[1][-1].content
+    messages = chat.messages("explore/chinook-manager", response["thread_id"])
+    record = audit.runs(messages[-1].session_id)[0]
+    events = [json.loads(item["detail"]) for item in record.events]
+    validation = [item for item in events if item["stage"] == "validation"]
+    assert [item["status"] for item in validation] == ["retry", "ok" if retry_with_valid_sql else "failed"]
+    assert invalid_sql not in str(events)
+    assert invalid_sql not in str(messages)
+
+    if retry_with_valid_sql:
+        assert response["kind"] == "answer"
+        assert response["result"]["rows"] == [["USA"]]
+        assert len(executed) == 1
+        assert executed[0] != invalid_sql
+    else:
+        assert response["kind"] == "rejection"
+        assert response["diagnostic"]["reason"] == expected_reason
+        assert response["diagnostic"]["attempt"] == 2
+        assert executed == []
+
+
 def test_playlist_candidate(semantic, physical):
     sql = """SELECT DISTINCT p.name FROM public.playlist_track l
     JOIN public.playlist p ON l.playlist_id=p.playlist_id
