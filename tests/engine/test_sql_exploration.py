@@ -331,6 +331,18 @@ def test_complex_query_on_independent_synthetic_rows(semantic, physical):
     )
 
 
+def test_rank_filter_in_join_on_is_rejected(semantic, physical):
+    invalid = COMPLEX.replace(
+        "SELECT * FROM artist_ranks WHERE artist_rank<=3",
+        "SELECT * FROM artist_ranks",
+    ).replace("AND w.yr=r.yr", "AND w.yr=r.yr AND r.artist_rank<=3")
+
+    with pytest.raises(ExploreDenied) as denied:
+        validate_candidate(invalid, physical, semantic.exploration, metric="track_sales_amount")
+
+    assert denied.value.reason == "JOIN_ON_NOT_EQUALITY_ONLY"
+
+
 def test_playlist_candidate(semantic, physical):
     sql = """SELECT DISTINCT p.name FROM public.playlist_track l
     JOIN public.playlist p ON l.playlist_id=p.playlist_id
