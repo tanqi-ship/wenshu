@@ -448,6 +448,17 @@ class SqliteControlRepository:
             _fail("NOT_FOUND", "业务域不存在。")
         return _domain_from_row(row)
 
+    def domains_for_workspace(
+        self, workspace_id: str, subject_id: str, minimum_role: str = "viewer"
+    ) -> tuple[DomainRecord, ...]:
+        self.authorize_workspace(workspace_id, subject_id, minimum_role)
+        self.initialize()
+        with self._connection() as db:
+            rows = db.execute(
+                "SELECT * FROM domain WHERE workspace_id = ? ORDER BY domain_id", (workspace_id,)
+            ).fetchall()
+        return tuple(_domain_from_row(row) for row in rows)
+
     def domains(self) -> tuple[DomainRecord, ...]:
         self.initialize()
         with self._connection() as db:

@@ -436,3 +436,9 @@ L4 不负责从同名 `npl_rate` 自动判别业务口径，正确来源还由�
 
 - Added deterministic member-to-workspace-to-domain authorization. A member can authorize a domain only when the domain belongs to the requested workspace.
 - Cross-workspace access returns the same NOT_FOUND boundary as an unknown domain, reducing resource enumeration.
+
+
+## 2026-12-30 - C-5 workspace-scoped domain listing
+
+- Added workspace-scoped domain listing after deterministic member authorization. Responses expose only domain metadata and omit storage paths, DSNs and Scope.
+- This completes the first resource-authorization slice; trusted identity binding remains the next C step.

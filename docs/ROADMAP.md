@@ -634,3 +634,10 @@ Next: trusted identity binding and resource-level authorization.
 Added deterministic authorization linking workspace members to domain resources, with cross-workspace access denied as NOT_FOUND.
 
 Next: trusted identity binding and query/resource authorization integration.
+
+
+## C-5 - Workspace-scoped resource listing (first slice complete)
+
+Added a workspace member-scoped domain listing endpoint with non-enumerable cross-workspace boundaries and metadata-only responses.
+
+Next: trusted identity binding and applying workspace authorization to all control-plane resources.

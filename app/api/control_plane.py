@@ -70,6 +70,17 @@ def register_control_plane_routes(
         control.save_workspace(WorkspaceRecord(workspace_id, name))
         return {"workspace": {"workspace_id": workspace_id, "name": name, "enabled": True}}
 
+    @app.get("/api/control/workspaces/{workspace_id}/domains")
+    def workspace_domains(workspace_id: str, subject_id: str, x_principal: PrincipalHeader = ""):
+        govern(x_principal)
+        domains = control.domains_for_workspace(workspace_id, subject_id)
+        return {
+            "domains": [
+                {"domain_id": d.domain_id, "name": d.name, "domain_code": d.domain_code, "enabled": d.enabled}
+                for d in domains
+            ]
+        }
+
     @app.get("/api/control/workspaces/{workspace_id}/members")
     def members(workspace_id: str, x_principal: PrincipalHeader = ""):
         govern(x_principal)

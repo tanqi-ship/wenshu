@@ -95,6 +95,28 @@ def test_control_plane_domain_authorization_checks_workspace_ownership(tmp_path)
     assert missing.status_code == 404
 
 
+def test_control_plane_workspace_domains_list_only_member_workspace(tmp_path):
+    client = _app(tmp_path)
+    repo = SqliteControlRepository(tmp_path / "control.sqlite")
+    repo.save_domain(
+        DomainRecord(
+            domain_id="bank-mini",
+            name="?????",
+            domain_code="bank-mini",
+            catalog_db=str(tmp_path / "catalog.sqlite"),
+            app_db=str(tmp_path / "app.sqlite"),
+            session_db=str(tmp_path / "session.sqlite"),
+            source_id="demo-domain",
+            principal_set="demo-bank",
+        )
+    )
+    client.post("/api/control/workspaces/default/members/alice?role=viewer", headers=HEAD)
+    listed = client.get("/api/control/workspaces/default/domains?subject_id=alice", headers=HEAD)
+    assert listed.status_code == 200
+    assert listed.json()["domains"][0]["domain_id"] == "bank-mini"
+    assert "catalog_db" not in listed.text
+
+
 def test_chat_page_links_to_datasource_page_for_governance_users(tmp_path):
     client = _app(tmp_path)
     page = client.get("/")
