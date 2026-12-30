@@ -19,6 +19,7 @@ from app.engine.control import (
     ScanJob,
     SqliteControlRepository,
     StorageLayout,
+    WorkspaceMember,
     WorkspaceRecord,
 )
 
@@ -103,6 +104,16 @@ def test_storage_layout_is_explicit_and_rejects_business_store_collision(repo) -
     with pytest.raises(ControlError) as error:
         repo.save_storage_layout("chinook", StorageLayout("catalog", "app", "session", "catalog"))
     assert error.value.code == "INPUT_INVALID"
+
+
+def test_workspace_member_role_authorization_is_deterministic(repo):
+    repo.save_member(WorkspaceMember("default", "alice", "governor"))
+    assert repo.member("default", "alice").role == "governor"
+    assert repo.authorize_workspace("default", "alice", "viewer").subject_id == "alice"
+    assert repo.authorize_workspace("default", "alice", "governor").role == "governor"
+    with pytest.raises(ControlError) as error:
+        repo.authorize_workspace("default", "alice", "owner")
+    assert error.value.code == "WORKSPACE_FORBIDDEN"
 
 
 def test_workspace_owns_domains_and_unknown_workspace_is_rejected(repo) -> None:

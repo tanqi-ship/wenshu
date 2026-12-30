@@ -341,6 +341,28 @@ class SqliteControlRepository:
                 ),
             )
 
+    def member(self, workspace_id: str, subject_id: str) -> WorkspaceMember:
+        self.initialize()
+        with self._connection() as db:
+            row = db.execute(
+                "SELECT * FROM workspace_member WHERE workspace_id = ? AND subject_id = ?",
+                (workspace_id, subject_id),
+            ).fetchone()
+        if row is None:
+            _fail("NOT_FOUND", "workspace member not found")
+        return WorkspaceMember(
+            row["workspace_id"], row["subject_id"], row["role"], bool(row["enabled"]), row["created_at"]
+        )
+
+    def authorize_workspace(
+        self, workspace_id: str, subject_id: str, minimum_role: str = "viewer"
+    ) -> WorkspaceMember:
+        member = self.member(workspace_id, subject_id)
+        levels = {"viewer": 1, "governor": 2, "owner": 3}
+        if not member.enabled or levels[member.role] < levels[minimum_role]:
+            _fail("WORKSPACE_FORBIDDEN", "workspace membership does not grant the requested role")
+        return member
+
     def members(self, workspace_id: str) -> tuple[WorkspaceMember, ...]:
         self.initialize()
         with self._connection() as db:

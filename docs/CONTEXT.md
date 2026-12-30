@@ -417,3 +417,10 @@ L4 不负责从同名 `npl_rate` 自动判别业务口径，正确来源还由�
 - Added persisted workspace members with `viewer`, `governor` and `owner` roles. Member records are separate from the existing local principal-to-Scope mapping.
 - Added control-plane member list/create endpoints under the existing governance boundary. This is not authentication; it is the first persisted authorization fact for phase C.
 - The next C slice is to bind trusted principal identity to workspace membership without accepting Scope from the client.
+
+
+## 2026-12-30 - C-2 deterministic workspace authorization
+
+- Added repository-level `member()` and `authorize_workspace()` checks for viewer/governor/owner roles and disabled members.
+- This is a deterministic authorization fact only; it does not replace authentication and does not accept client-provided Scope.
+- Next: bind a trusted principal identity to workspace membership at the API boundary.

@@ -613,3 +613,10 @@ Next: C workspace membership and trusted identity authorization.
 Added persisted workspace members and role validation, plus minimal control-plane HTTP list/create endpoints. Existing query Scope behavior is unchanged.
 
 Next: trusted identity to workspace membership binding and resource authorization.
+
+
+## C-2 - Deterministic workspace authorization (first slice complete)
+
+Added reusable repository authorization for workspace members and minimum roles. Disabled members and insufficient roles fail closed with stable control errors.
+
+Next: trusted identity binding at the API boundary.
