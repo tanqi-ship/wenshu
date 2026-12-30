@@ -465,3 +465,9 @@ L4 不负责从同名 `npl_rate` 自动判别业务口径，正确来源还由�
 
 - Datasource create/delete/test now checks the owning domain workspace member when that workspace has persisted members; legacy empty-member demos remain compatible.
 - Mutations require governor role and connection tests require viewer role. DSNs remain server-side and never appear in responses.
+
+
+## 2026-12-30 - C-10 scan resource authorization
+
+- Scan create/apply now require governor authorization for the owning domain workspace when members exist; scan reads require viewer authorization.
+- Legacy empty-member demo workspaces remain compatible.

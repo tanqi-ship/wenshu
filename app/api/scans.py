@@ -11,28 +11,38 @@ from app.engine.datasource.scan import DataSourceScanService
 PrincipalHeader = Annotated[str, Header()]
 
 
+def _authorize_scan(control, source_id: str, principal_id: str, role: str) -> None:
+    connection = control.connection(source_id)
+    domain = control.domain(connection.domain_id)
+    if control.members(domain.workspace_id):
+        control.authorize_domain(domain.workspace_id, principal_id, domain.domain_id, role)
+
+
 def register_scan_routes(app: FastAPI, *, scans: DataSourceScanService) -> None:
     @app.post("/api/scans")
     def create_scan(source_id: str, x_principal: PrincipalHeader = "") -> dict[str, object]:
-        del x_principal
+        _authorize_scan(scans.control, source_id, x_principal, "governor")
         return {"job_id": scans.scan(source_id)}
 
     @app.get("/api/scans")
     def list_scans(source_id: str = "", x_principal: PrincipalHeader = "") -> dict[str, object]:
-        del x_principal
+        if source_id:
+            _authorize_scan(scans.control, source_id, x_principal, "viewer")
         return {"scans": [_job_view(item) for item in scans.control.scan_jobs(source_id)]}
 
     @app.get("/api/scans/{job_id}")
     def read_scan(job_id: int, x_principal: PrincipalHeader = "") -> dict[str, object]:
-        del x_principal
+        job = scans.control.scan_job(job_id)
+        _authorize_scan(scans.control, job.source_id, x_principal, "viewer")
         return {
-            "scan": _job_view(scans.control.scan_job(job_id)),
+            "scan": _job_view(job),
             "diffs": [_diff_view(item) for item in scans.control.scan_diffs(job_id)],
         }
 
     @app.post("/api/scans/{job_id}/apply")
     def apply_scan(job_id: int, x_principal: PrincipalHeader = "") -> dict[str, object]:
-        del x_principal
+        job = scans.control.scan_job(job_id)
+        _authorize_scan(scans.control, job.source_id, x_principal, "governor")
         scans.apply(job_id)
         return {"job_id": job_id, "applied": True}
 

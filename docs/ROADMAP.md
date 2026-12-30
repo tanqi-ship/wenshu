@@ -661,3 +661,8 @@ Added owner enforcement for workspace member writes, with a narrowly scoped firs
 ## C-9 - Datasource resource authorization (first slice complete)
 
 Connected datasource resource operations to workspace membership and minimum roles while preserving the local demo compatibility path.
+
+
+## C-10 - Scan resource authorization (first slice complete)
+
+Connected scan job creation, reading and application to workspace member roles while preserving the local demo compatibility path.
