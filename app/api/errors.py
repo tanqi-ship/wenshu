@@ -56,6 +56,7 @@ _STATUS: dict[str, int] = {
     "MODEL_UNAVAILABLE": 503,
     # 语义治理（M7b）。查询权限与治理权限分开，无权治理是 403 而不是 401。
     "GOVERNANCE_FORBIDDEN": 403,
+    "WORKSPACE_FORBIDDEN": 403,
     "DRAFT_INVALID": 400,
     "DRAFT_NOT_FOUND": 404,
     "DRAFT_CHANGED": 409,

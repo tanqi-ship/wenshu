@@ -62,6 +62,16 @@ def test_control_plane_workspace_members_are_persisted(tmp_path):
     assert listed.json()["members"][0]["role"] == "governor"
 
 
+def test_control_plane_authorize_member_checks_minimum_role(tmp_path):
+    client = _app(tmp_path)
+    client.post("/api/control/workspaces/default/members/alice?role=governor", headers=HEAD)
+    ok = client.get("/api/control/workspaces/default/authorize/alice?role=governor", headers=HEAD)
+    assert ok.status_code == 200
+    assert ok.json()["authorized"] is True
+    denied = client.get("/api/control/workspaces/default/authorize/alice?role=owner", headers=HEAD)
+    assert denied.status_code == 403
+
+
 def test_chat_page_links_to_datasource_page_for_governance_users(tmp_path):
     client = _app(tmp_path)
     page = client.get("/")

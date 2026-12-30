@@ -13,6 +13,7 @@ from app.engine.control.repository import SqliteControlRepository
 from app.engine.principals import PrincipalError, PrincipalRegistry
 
 PrincipalHeader = Annotated[str, Header()]
+SubjectHeader = Annotated[str, Header(alias="X-Subject")]
 
 
 def register_control_plane_routes(
@@ -93,6 +94,19 @@ def register_control_plane_routes(
         control.save_member(WorkspaceMember(workspace_id, subject_id, role))
         return {
             "member": {"workspace_id": workspace_id, "subject_id": subject_id, "role": role, "enabled": True}
+        }
+
+    @app.get("/api/control/workspaces/{workspace_id}/authorize/{subject_id}")
+    def authorize_member(
+        workspace_id: str, subject_id: str, role: str = "viewer", x_principal: PrincipalHeader = ""
+    ):
+        govern(x_principal)
+        member = control.authorize_workspace(workspace_id, subject_id, role)
+        return {
+            "authorized": True,
+            "workspace_id": workspace_id,
+            "subject_id": member.subject_id,
+            "role": member.role,
         }
 
     @app.get("/api/control/layouts/{domain_id}")

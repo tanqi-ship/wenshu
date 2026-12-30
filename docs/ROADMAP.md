@@ -620,3 +620,10 @@ Next: trusted identity to workspace membership binding and resource authorizatio
 Added reusable repository authorization for workspace members and minimum roles. Disabled members and insufficient roles fail closed with stable control errors.
 
 Next: trusted identity binding at the API boundary.
+
+
+## C-3 - Workspace authorization API (first slice complete)
+
+Added a deterministic API entry point for minimum workspace roles, reusing persisted members and stable 403 errors.
+
+Next: trusted identity binding and resource-level authorization.

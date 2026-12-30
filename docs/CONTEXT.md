@@ -424,3 +424,9 @@ L4 不负责从同名 `npl_rate` 自动判别业务口径，正确来源还由�
 - Added repository-level `member()` and `authorize_workspace()` checks for viewer/governor/owner roles and disabled members.
 - This is a deterministic authorization fact only; it does not replace authentication and does not accept client-provided Scope.
 - Next: bind a trusted principal identity to workspace membership at the API boundary.
+
+
+## 2026-12-30 - C-3 API workspace authorization
+
+- Added a control-plane endpoint that checks a workspace member against a minimum role. Insufficient roles now map to stable HTTP 403.
+- This remains an authorization layer only; authentication and query Scope binding are still separate work.
