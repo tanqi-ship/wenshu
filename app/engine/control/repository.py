@@ -38,6 +38,11 @@ CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS schema_migration (
+    version INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    applied_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS workspace (workspace_id TEXT PRIMARY KEY, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS domain (
     domain_id      TEXT PRIMARY KEY,
@@ -204,6 +209,7 @@ class SqliteControlRepository:
             raise ControlError("CONTROL_STORAGE_ERROR", "控制库读写失败。") from exc
 
     def initialize(self) -> None:
+        """Initialize or migrate the control store; each version is recorded once."""
         with self._connection(write=True) as db:
             db.executescript(_DDL)
             row = db.execute("SELECT value FROM meta WHERE key = ?", (_META_KEY,)).fetchone()
@@ -212,6 +218,10 @@ class SqliteControlRepository:
                     "INSERT OR IGNORE INTO workspace VALUES ('default', 'Default workspace', 1, ?)", (_now(),)
                 )
                 db.execute("INSERT INTO meta (key, value) VALUES (?, ?)", (_META_KEY, str(SCHEMA_VERSION)))
+                db.execute(
+                    "INSERT OR IGNORE INTO schema_migration VALUES (?, ?, ?)",
+                    (2, "workspace_ownership", _now()),
+                )
             elif row[0] == "1":
                 db.execute(
                     "INSERT OR IGNORE INTO workspace VALUES ('default', 'Default workspace', 1, ?)", (_now(),)
@@ -219,12 +229,28 @@ class SqliteControlRepository:
                 if "workspace_id" not in {x[1] for x in db.execute("PRAGMA table_info(domain)")}:
                     db.execute("ALTER TABLE domain ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default'")
                 db.execute("UPDATE meta SET value = ? WHERE key = ?", (str(SCHEMA_VERSION), _META_KEY))
+                db.execute(
+                    "INSERT OR IGNORE INTO schema_migration VALUES (?, ?, ?)",
+                    (2, "workspace_ownership", _now()),
+                )
             elif row[0] != str(SCHEMA_VERSION):
                 _fail("SCHEMA_VERSION_UNSUPPORTED", f"control schema version is unsupported: {row[0]}")
             else:
                 db.execute(
                     "INSERT OR IGNORE INTO workspace VALUES ('default', 'Default workspace', 1, ?)", (_now(),)
                 )
+                db.execute(
+                    "INSERT OR IGNORE INTO schema_migration VALUES (?, ?, ?)",
+                    (2, "workspace_ownership", _now()),
+                )
+
+    def migrations(self) -> tuple[tuple[int, str, str], ...]:
+        self.initialize()
+        with self._connection() as db:
+            rows = db.execute(
+                "SELECT version, name, applied_at FROM schema_migration ORDER BY version"
+            ).fetchall()
+        return tuple((int(row[0]), str(row[1]), str(row[2])) for row in rows)
 
     def save_workspace(self, workspace: WorkspaceRecord) -> None:
         self.initialize()

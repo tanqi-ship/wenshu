@@ -73,6 +73,7 @@ def test_initialize_is_idempotent(repo) -> None:
     assert [(item.workspace_id, item.name, item.enabled) for item in repo.workspaces()] == [
         ("default", "Default workspace", True)
     ]
+    assert [(version, name) for version, name, _ in repo.migrations()] == [(2, "workspace_ownership")]
 
 
 def test_workspace_owns_domains_and_unknown_workspace_is_rejected(repo) -> None:
@@ -98,6 +99,13 @@ def test_schema_v1_migrates_existing_domains_into_default_workspace(repo) -> Non
     assert [(item.workspace_id, item.name, item.enabled) for item in repo.workspaces()] == [
         ("default", "Default workspace", True)
     ]
+
+
+def test_migration_history_is_idempotent(repo) -> None:
+    repo.initialize()
+    first = repo.migrations()
+    repo.initialize()
+    assert repo.migrations() == first
 
 
 def test_initialize_rejects_other_schema_version(repo) -> None:

@@ -574,8 +574,14 @@ demo_ask 与 trace_compile 可运行。独立样本 B001=100，代码前缀误�
 模拟中途失败、重复执行、旧版本升级、控制库损坏和回滚，验证服务不会切换到错误资源或静默回退。
 
 
-## B-2 ? ?????????????
+## B-2 - Workspace ownership (first slice complete)
 
-????? `workspace` ??? `DomainRecord.workspace_id`???? schema v1 ???? v2?????? `default` workspace??? workspace ????????????????? C?
+The control store now has a workspace resource and DomainRecord.workspace_id. Control schema v1 migrates to v2; legacy domains are assigned to the default workspace. Unknown workspaces are rejected on domain write. Authentication and membership remain in phase C.
 
-?????????v1?v2 ???????????????????????
+Acceptance: initialization is idempotent, v1-to-v2 migration is covered, default workspace compatibility is covered, and unknown workspace writes fail closed.
+
+## B-3 - Control migration runner (first slice complete)
+
+The control repository now records applied schema migrations in schema_migration. Initialization and the v1-to-v2 workspace upgrade are idempotent; repeated startup does not duplicate migration records.
+
+The next B-3 slice is storage layout configuration for catalog, application and session stores.
