@@ -447,3 +447,9 @@ L4 不负责从同名 `npl_rate` 自动判别业务口径，正确来源还由�
 ## 2026-12-30 - C-6 workspace-scoped data sources
 
 - Added workspace-scoped datasource listing after member authorization. Responses use the existing public datasource view and never return DSNs or business database paths.
+
+
+## 2026-12-30 - C-7 server-derived workspace identity
+
+- Added `/api/control/me/workspaces`, deriving the subject from the trusted local principal registry instead of a client-supplied subject parameter.
+- The endpoint returns only enabled workspaces for that subject; it does not expose Scope or credentials.

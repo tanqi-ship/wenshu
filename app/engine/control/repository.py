@@ -363,6 +363,16 @@ class SqliteControlRepository:
             _fail("WORKSPACE_FORBIDDEN", "workspace membership does not grant the requested role")
         return member
 
+    def workspaces_for_subject(self, subject_id: str) -> tuple[WorkspaceRecord, ...]:
+        self.initialize()
+        with self._connection() as db:
+            rows = db.execute(
+                "SELECT w.* FROM workspace w JOIN workspace_member m ON m.workspace_id = w.workspace_id "
+                "WHERE m.subject_id = ? AND m.enabled = 1 AND w.enabled = 1 ORDER BY w.workspace_id",
+                (subject_id,),
+            ).fetchall()
+        return tuple(_workspace_from_row(row) for row in rows)
+
     def members(self, workspace_id: str) -> tuple[WorkspaceMember, ...]:
         self.initialize()
         with self._connection() as db:

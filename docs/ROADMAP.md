@@ -646,3 +646,8 @@ Next: trusted identity binding and applying workspace authorization to all contr
 ## C-6 - Workspace-scoped datasource listing (first slice complete)
 
 Added member-authorized datasource metadata listing with secret-safe public responses.
+
+
+## C-7 - Server-derived workspace identity (first slice complete)
+
+Added a control-plane endpoint that derives workspace membership from the server-side principal identity, avoiding client-declared subject ownership.

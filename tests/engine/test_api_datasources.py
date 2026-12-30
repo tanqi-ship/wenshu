@@ -147,6 +147,15 @@ def test_control_plane_workspace_datasources_hide_dsn(tmp_path):
     assert "business.sqlite" not in response.text
 
 
+def test_control_plane_me_workspaces_uses_server_principal_identity(tmp_path):
+    client = _app(tmp_path)
+    client.post("/api/control/workspaces/default/members/head-office?role=owner", headers=HEAD)
+    response = client.get("/api/control/me/workspaces", headers=HEAD)
+    assert response.status_code == 200
+    assert response.json()["principal_id"] == "head-office"
+    assert response.json()["workspaces"][0]["workspace_id"] == "default"
+
+
 def test_chat_page_links_to_datasource_page_for_governance_users(tmp_path):
     client = _app(tmp_path)
     page = client.get("/")

@@ -48,6 +48,17 @@ def register_control_plane_routes(
             "migrations": [{"version": v, "name": n, "applied_at": at} for v, n, at in control.migrations()]
         }
 
+    @app.get("/api/control/me/workspaces")
+    def my_workspaces(x_principal: PrincipalHeader = ""):
+        principal = principals.resolve(x_principal)
+        return {
+            "principal_id": principal.principal_id,
+            "workspaces": [
+                {"workspace_id": w.workspace_id, "name": w.name, "enabled": w.enabled}
+                for w in control.workspaces_for_subject(principal.principal_id)
+            ],
+        }
+
     @app.get("/api/control/workspaces")
     def workspaces(x_principal: PrincipalHeader = ""):
         govern(x_principal)
