@@ -17,6 +17,7 @@ from app.engine.clarify.session.errors import SessionError
 from app.engine.compiler.errors import CompileError
 from app.engine.control.errors import ControlError
 from app.engine.execution import ExecutionError
+from app.engine.identity import IdentityError
 from app.engine.principals import PrincipalError
 from app.engine.query import QueryValidationError
 from app.engine.semantic.catalog_document import DocumentError
@@ -30,6 +31,10 @@ _STATUS: dict[str, int] = {
     # 调用方不可信
     "UNKNOWN_PRINCIPAL": 401,
     "PRINCIPAL_INVALID": 500,
+    # 身份适配层（C-13）。识别成功但没有查询身份：拒绝而不是回落默认 Scope。
+    "QUERY_PRINCIPAL_MISSING": 403,
+    # 凭据无法解析（本地适配器仍用 UNKNOWN_PRINCIPAL，保持现有演示兼容）。
+    "IDENTITY_UNRESOLVED": 401,
     # 客户端输入
     "INPUT_INVALID": 400,
     "MESSAGE_INVALID": 400,
@@ -150,6 +155,8 @@ _FIXED_MESSAGES: dict[str, str] = {
     "SESSION_STORAGE_ERROR": "会话存储读写失败。",
     "SCHEMA_VERSION_UNSUPPORTED": "本地库版本不受支持。",
     "PRINCIPAL_INVALID": "调用方配置无效。",
+    "QUERY_PRINCIPAL_MISSING": "当前身份没有查询权限。",
+    "IDENTITY_UNRESOLVED": "未识别的身份。",
     "INTERNAL_ERROR": "服务内部错误。",
     "DATASOURCE_CONNECTION_FAILED": "数据源连接测试失败。",
     "SCAN_FAILED": "数据源扫描失败。",
@@ -187,6 +194,7 @@ def translate(exc: Exception) -> ApiError:
         ChatError,
         SessionError,
         PrincipalError,
+        IdentityError,
         ExecutionError,
         GovernanceError,
         RepositoryError,

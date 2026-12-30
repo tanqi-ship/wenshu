@@ -2,7 +2,7 @@
 
 治理层七个接口早已就绪，这里只做 HTTP 暴露，不新写治理逻辑。三条边界：
 
-- **治理权限与查询权限分开**：每个端点都要求 `principal.can_govern`，分行能查自己的数
+- **治理权限与查询权限分开**：每个端点都要求查询身份的 `can_govern`，分行能查自己的数
   但不能改动影响所有人的口径。无权是 403（已识别但不够权限），不是 401。
 - **发布/回滚后换掉整个查询服务实例**，新会话立刻用新口径；旧会话续轮时由澄清层
   自己比对 digest 给出 `restart_required`，这里不去改会话。
@@ -13,20 +13,19 @@ from __future__ import annotations
 
 from dataclasses import replace
 from threading import Lock
-from typing import Annotated, Any
+from typing import Any
 
-from fastapi import FastAPI, Header, Request
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from app.api.errors import translate
-from app.engine.principals import Principal, PrincipalError, PrincipalRegistry
+from app.engine.identity import IdentityError, IdentityProvider, IdentityRequest
+from app.engine.principals import Principal, PrincipalError
 from app.engine.semantic.catalog_document import from_document, to_document
 from app.engine.semantic.diff import diff_documents
 from app.engine.semantic.governance import GovernanceError, SemanticGovernance
 from app.engine.semantic.repository import catalog_content_hash
-
-PrincipalHeader = Annotated[str, Header()]
 
 #: 需要治理权限的路径前缀。
 _GOVERNED = (
@@ -69,13 +68,13 @@ def _reload(app: FastAPI, governance: SemanticGovernance) -> str:
 
 
 def register_governance_routes(
-    app: FastAPI, *, governance: SemanticGovernance, principals: PrincipalRegistry
+    app: FastAPI, *, governance: SemanticGovernance, identity: IdentityProvider
 ) -> None:
     # 单进程内串行治理写入，避免保存、发布校验与运行时换版相互交错。
     writes = Lock()
 
-    def govern(x_principal: str) -> Principal:
-        principal = principals.resolve(x_principal)
+    def govern(request: Request) -> Principal:
+        principal = identity.resolve(IdentityRequest(request.headers)).query_principal()
         if not principal.can_govern:
             raise PrincipalError("GOVERNANCE_FORBIDDEN", "当前调用方没有语义治理权限。")
         return principal
@@ -91,12 +90,13 @@ def register_governance_routes(
         path = request.url.path
         if any(path == prefix or path.startswith(prefix + "/") for prefix in _GOVERNED):
             try:
-                principal = principals.resolve(request.headers.get("x-principal", ""))
-            except PrincipalError as exc:
-                return JSONResponse(status_code=401, content=translate(exc).body())
+                principal = identity.resolve(IdentityRequest(request.headers)).query_principal()
+            except (PrincipalError, IdentityError) as exc:
+                error = translate(exc)
+                return JSONResponse(status_code=error.status, content=error.body())
             if not principal.can_govern:
-                error = PrincipalError("GOVERNANCE_FORBIDDEN", "当前调用方没有语义治理权限。")
-                return JSONResponse(status_code=403, content=translate(error).body())
+                denied = PrincipalError("GOVERNANCE_FORBIDDEN", "当前调用方没有语义治理权限。")
+                return JSONResponse(status_code=403, content=translate(denied).body())
         return await call_next(request)
 
     def document_of(revision: str) -> dict[str, Any]:
@@ -105,8 +105,8 @@ def register_governance_routes(
         return to_document(catalog, revision=revision, source=str(meta["source"]), note=str(meta["note"]))
 
     @app.get("/api/catalog")
-    def read_catalog(revision: str = "", x_principal: PrincipalHeader = "") -> dict[str, Any]:
-        govern(x_principal)
+    def read_catalog(request: Request, revision: str = "") -> dict[str, Any]:
+        govern(request)
         target = revision or governance.current_revision()
         if not target:
             raise GovernanceError("NO_CURRENT_REVISION", "还没有当前发布版本。")
@@ -119,8 +119,8 @@ def register_governance_routes(
         }
 
     @app.get("/api/revisions")
-    def list_revisions(x_principal: PrincipalHeader = "") -> dict[str, Any]:
-        govern(x_principal)
+    def list_revisions(request: Request) -> dict[str, Any]:
+        govern(request)
         with writes:
             current = governance.current_revision()
             published = {entry["revision"] for entry in governance.publications()}
@@ -141,8 +141,8 @@ def register_governance_routes(
         return {"current": current, "revisions": items}
 
     @app.get("/api/diff")
-    def diff_revisions(before: str, after: str, x_principal: PrincipalHeader = "") -> dict[str, Any]:
-        govern(x_principal)
+    def diff_revisions(request: Request, before: str, after: str) -> dict[str, Any]:
+        govern(request)
         diff = diff_documents(document_of(before), document_of(after))
         return {
             "before": before,
@@ -163,13 +163,13 @@ def register_governance_routes(
         }
 
     @app.get("/api/drafts")
-    def list_drafts(x_principal: PrincipalHeader = "") -> dict[str, Any]:
-        govern(x_principal)
+    def list_drafts(request: Request) -> dict[str, Any]:
+        govern(request)
         return {"drafts": list(governance.drafts())}
 
     @app.post("/api/drafts")
-    def save_draft(payload: DraftRequest, x_principal: PrincipalHeader = "") -> dict[str, Any]:
-        govern(x_principal)
+    def save_draft(payload: DraftRequest, request: Request) -> dict[str, Any]:
+        govern(request)
         draft_id = payload.draft_id.strip()
         if not draft_id:
             raise GovernanceError("DRAFT_INVALID", "草稿标识不能为空。")
@@ -183,20 +183,20 @@ def register_governance_routes(
         return {"draft_id": draft_id, "content_hash": digest}
 
     @app.get("/api/drafts/{draft_id}")
-    def read_draft(draft_id: str, x_principal: PrincipalHeader = "") -> dict[str, Any]:
-        govern(x_principal)
+    def read_draft(draft_id: str, request: Request) -> dict[str, Any]:
+        govern(request)
         return {"draft_id": draft_id, "document": governance.load_draft_document(draft_id)}
 
     @app.post("/api/drafts/{draft_id}/validate")
-    def validate_draft(draft_id: str, x_principal: PrincipalHeader = "") -> dict[str, Any]:
-        govern(x_principal)
+    def validate_draft(draft_id: str, request: Request) -> dict[str, Any]:
+        govern(request)
         with writes:
             report = governance.validate_draft(draft_id)
         return _report_out(report)
 
     @app.post("/api/drafts/{draft_id}/publish")
-    def publish_draft(draft_id: str, payload: PublishRequest, x_principal: PrincipalHeader = "") -> Any:
-        govern(x_principal)
+    def publish_draft(draft_id: str, payload: PublishRequest, request: Request) -> Any:
+        govern(request)
         with writes:
             return publish_and_reload(draft_id, payload)
 
@@ -225,8 +225,8 @@ def register_governance_routes(
         return {"revision": payload.revision, "content_hash": digest, "current": current}
 
     @app.post("/api/rollback")
-    def rollback(payload: RollbackRequest, x_principal: PrincipalHeader = "") -> dict[str, Any]:
-        govern(x_principal)
+    def rollback(payload: RollbackRequest, request: Request) -> dict[str, Any]:
+        govern(request)
         with writes:
             governance.rollback(payload.to_revision, reason=payload.reason)
             current = _reload(app, governance)

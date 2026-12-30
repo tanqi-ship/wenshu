@@ -3,8 +3,8 @@
 `create_app` 是工厂，依赖全部显式注入，没有全局单例：测试可以直接构造一份带临时
 库的应用，不需要环境变量或 lifespan 副作用。
 
-权限边界：调用方只带 `X-Principal` 头，`Scope` 由服务端 `PrincipalRegistry` 查表得到。
-请求体里**没有** Scope 字段，客户端无法自称权限。
+权限边界：调用方只带 `X-Principal` 头，身份由 `IdentityProvider` 解析，`Scope` 由服务端
+查表得到。请求体里**没有** Scope 字段，客户端无法自称权限。
 
 响应边界：结果数据行只在当次响应里返回；写进聊天消息的只有状态与行数，不含列名、
 SQL 原文和权限值（ADR-0029 / ADR-0030）。
@@ -13,10 +13,10 @@ SQL 原文和权限值（ADR-0029 / ADR-0030）。
 from __future__ import annotations
 
 import json
-from typing import Annotated, Any, Literal
+from typing import Any, Literal
 from uuid import uuid4
 
-from fastapi import FastAPI, Header, Request
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -36,7 +36,13 @@ from app.engine.control.repository import SqliteControlRepository
 from app.engine.datasource.connection import DataSourceConnectionService
 from app.engine.datasource.scan import DataSourceScanService
 from app.engine.execution import ExecutionError
-from app.engine.principals import PrincipalError, PrincipalRegistry
+from app.engine.identity import (
+    IdentityError,
+    IdentityProvider,
+    IdentityRequest,
+    LocalIdentityProvider,
+)
+from app.engine.principals import Principal, PrincipalError, PrincipalRegistry
 from app.engine.query import QueryAnswer, QueryRejection, QueryService, QueryValidationError
 from app.engine.semantic.catalog_document import DocumentError
 from app.engine.semantic.diff import DiffError
@@ -49,8 +55,9 @@ from app.llm.protocol import LLMError
 Outcome = SessionResult | QueryAnswer | QueryRejection
 
 
-#: 调用方标识从头里取。请求体里没有 Scope 字段，客户端无法自称权限。
-PrincipalHeader = Annotated[str, Header()]
+def _principal_of(identity: IdentityProvider, request: Request) -> Principal:
+    """本次请求的查询身份。身份材料只有请求头；没有查询身份就拒绝，不回落默认 Scope。"""
+    return identity.resolve(IdentityRequest(request.headers)).query_principal()
 
 
 class AskRequest(BaseModel):
@@ -137,8 +144,11 @@ def create_app(
     control: SqliteControlRepository | None = None,
     datasource_connections: DataSourceConnectionService | None = None,
     datasource_scans: DataSourceScanService | None = None,
+    identity: IdentityProvider | None = None,
 ) -> FastAPI:
     app = FastAPI(title="wenshu", docs_url=None, redoc_url=None)
+    # 身份适配层（C-13）：默认用本地开发适配器，保持现有演示行为不变。
+    provider = identity if identity is not None else LocalIdentityProvider(principals, control=control)
     # 查询侧读 app.state 而不是闭包：发布/回滚后要换掉整个服务实例，
     # 才能让新会话用新口径。换的是实例，不是让编译器去查库（ADR-0020 第 6 条）。
     app.state.active_query = (service, catalog_revision)
@@ -151,6 +161,7 @@ def create_app(
         ChatError,
         SessionError,
         PrincipalError,
+        IdentityError,
         ExecutionError,
         CompileError,
         QueryValidationError,
@@ -181,21 +192,21 @@ def create_app(
         return {"principals": list(principals.public_view())}
 
     @app.post("/api/threads")
-    def create_thread(payload: ThreadRequest, x_principal: PrincipalHeader = "") -> dict[str, Any]:
-        principal = principals.resolve(x_principal)
+    def create_thread(payload: ThreadRequest, request: Request) -> dict[str, Any]:
+        principal = _principal_of(provider, request)
         thread = chat.create_thread(
             principal.owner_key, str(uuid4()), title=payload.title.strip() or "新会话"
         )
         return _thread_out(thread)
 
     @app.get("/api/threads")
-    def list_threads(x_principal: PrincipalHeader = "") -> dict[str, Any]:
-        principal = principals.resolve(x_principal)
+    def list_threads(request: Request) -> dict[str, Any]:
+        principal = _principal_of(provider, request)
         return {"threads": [_thread_out(t) for t in chat.threads(principal.owner_key)]}
 
     @app.get("/api/threads/{thread_id}/messages")
-    def list_messages(thread_id: str, x_principal: PrincipalHeader = "") -> dict[str, Any]:
-        principal = principals.resolve(x_principal)
+    def list_messages(thread_id: str, request: Request) -> dict[str, Any]:
+        principal = _principal_of(provider, request)
         thread = chat.get_thread(principal.owner_key, thread_id)
         messages = chat.messages(principal.owner_key, thread_id)
         service, _ = app.state.active_query
@@ -224,12 +235,12 @@ def create_app(
         }
 
     @app.get("/api/sessions/{session_id}")
-    def show_session(session_id: str, x_principal: PrincipalHeader = "") -> dict[str, Any]:
+    def show_session(session_id: str, request: Request) -> dict[str, Any]:
         """只读会话状态，零模型调用。重开线程后靠它取回 version 才能继续补答。
 
         不返回 Intent：它带着业务过滤值，而页面只需要状态与追问文案。
         """
-        principal = principals.resolve(x_principal)
+        principal = _principal_of(provider, request)
         service, _ = app.state.active_query
         session = service.clarification.show(session_id, owner_key=principal.owner_key)
         clarification = session.clarification
@@ -250,8 +261,8 @@ def create_app(
         }
 
     @app.post("/api/ask", response_model=AskResponse)
-    async def ask(payload: AskRequest, x_principal: PrincipalHeader = "") -> AskResponse:
-        principal = principals.resolve(x_principal)
+    async def ask(payload: AskRequest, request: Request) -> AskResponse:
+        principal = _principal_of(provider, request)
         owner = principal.owner_key
         service, revision = app.state.active_query
         reply_mode = bool(payload.session_id)
@@ -320,13 +331,15 @@ def create_app(
         return response
 
     if governance is not None:
-        register_governance_routes(app, governance=governance, principals=principals)
+        register_governance_routes(app, governance=governance, identity=provider)
     if control is not None and datasource_connections is not None:
-        register_datasource_routes(app, control=control, connections=datasource_connections)
+        register_datasource_routes(
+            app, control=control, connections=datasource_connections, identity=provider
+        )
     if control is not None:
-        register_control_plane_routes(app, control=control, principals=principals)
+        register_control_plane_routes(app, control=control, identity=provider)
     if datasource_scans is not None:
-        register_scan_routes(app, scans=datasource_scans)
+        register_scan_routes(app, scans=datasource_scans, identity=provider)
 
     return app
 

@@ -6,15 +6,15 @@ import logging
 from time import monotonic
 from uuid import uuid4
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from app.api import PrincipalHeader
 from app.engine.audit import QueryRun, scope_digest, sql_digest
 from app.engine.chat import title_from
 from app.engine.execution import ExecutionError
 from app.engine.explore_sql import ExploreDenied, validate_candidate
+from app.engine.identity import IdentityProvider, IdentityRequest
 from app.engine.scope import Scope
 from app.llm.protocol import LLMError, Message
 
@@ -88,11 +88,11 @@ def _metric(text):
     return ""
 
 
-def register_exploration(app: FastAPI, governance, chat, principals, llm, executor, audit):
+def register_exploration(app: FastAPI, governance, chat, identity: IdentityProvider, llm, executor, audit):
     lock = asyncio.Lock()
 
-    def authorized(principal_id):
-        principal = principals.resolve(principal_id)
+    def authorized(request: Request):
+        principal = identity.resolve(IdentityRequest(request.headers)).query_principal()
         return (
             principal
             if (
@@ -111,12 +111,12 @@ def register_exploration(app: FastAPI, governance, chat, principals, llm, execut
         return rev, governance.repository.load(rev)
 
     @app.get("/api/explore/status")
-    def status(x_principal: PrincipalHeader = ""):
-        return {"enabled": bool(authorized(x_principal) and current()[1].exploration)}
+    def status(request: Request):
+        return {"enabled": bool(authorized(request) and current()[1].exploration)}
 
     @app.get("/api/explore/threads")
-    def threads(x_principal: PrincipalHeader = ""):
-        if not (principal := authorized(x_principal)):
+    def threads(request: Request):
+        if not (principal := authorized(request)):
             return _error("OUT_OF_SCOPE", "当前身份不能使用 SQL 探索。", 403)
         return {
             "threads": [
@@ -126,8 +126,8 @@ def register_exploration(app: FastAPI, governance, chat, principals, llm, execut
         }
 
     @app.get("/api/explore/threads/{thread_id}/messages")
-    def messages(thread_id: str, x_principal: PrincipalHeader = ""):
-        if not (principal := authorized(x_principal)):
+    def messages(thread_id: str, request: Request):
+        if not (principal := authorized(request)):
             return _error("OUT_OF_SCOPE", "当前身份不能使用 SQL 探索。", 403)
         owner = "explore/" + principal.owner_key
         saved = chat.messages(owner, thread_id)
@@ -148,8 +148,8 @@ def register_exploration(app: FastAPI, governance, chat, principals, llm, execut
         }
 
     @app.post("/api/explore")
-    async def explore(payload: ExploreRequest, x_principal: PrincipalHeader = ""):
-        if not (principal := authorized(x_principal)):
+    async def explore(payload: ExploreRequest, request: Request):
+        if not (principal := authorized(request)):
             return _error("OUT_OF_SCOPE", "当前身份不能使用 SQL 探索。", 403)
         if not (question := payload.question.strip()) or (payload.reply_to and not payload.thread_id):
             return _error("INPUT_INVALID", "请输入有效问题或补答。", 400)

@@ -483,3 +483,15 @@ L4 不负责从同名 `npl_rate` 自动判别业务口径，正确来源还由�
 
 - Added member enable/disable control without deleting history. Disabled members immediately disappear from principal-derived workspace lists and fail authorization.
 - Existing local governance remains the trusted administrative boundary until real identity binding is implemented.
+
+
+## 2026-12-30 - C-13 trusted identity adapter
+
+- Added `app/engine/identity.py`: `IdentityProvider` turns request headers into `subject_id`, workspace memberships with roles, and the query principal that carries the per-request `Scope`. Only headers are identity material; subject, roles and Scope never come from the client.
+- Added `LocalIdentityProvider`, the local development adapter over the existing fixed `PrincipalRegistry`. Demo behaviour is unchanged: unknown or missing `X-Principal` still fails with 401 `UNKNOWN_PRINCIPAL`, and no available identifiers are listed.
+- An identity without a query principal fails closed with 403 `QUERY_PRINCIPAL_MISSING`; there is no default Scope fallback. `IDENTITY_UNRESOLVED` (401) is the stable code reserved for future token adapters.
+- Every HTTP boundary now resolves identity through the provider: ask/threads/sessions, governance, control plane, datasources, scans and the local exploration endpoints. Datasource and scan authorization uses the server-derived subject instead of the raw header value.
+- The control store gained a read-only `memberships_for_subject` (enabled member in enabled workspace, with role); no schema change and no new migration. Added `GET /api/control/me/identity` returning subject, principal id and enabled memberships, without Scope, DSN or credentials.
+- Known trade-off: the local adapter reads memberships from the control store on every request (no cache), so disabling a member takes effect immediately, but the query path now performs one control-store read per request.
+- JWT/OIDC can be added as another adapter: a test injects a provider that only reads `Authorization` and proves the API layer stops trusting `X-Principal`.
+- Gates: full pytest 2390 passed, 22 skipped; Ruff check and format clean; bank golden 31/31; offline evaluation 72/72. Not verified: real model, Chinook PostgreSQL and browser walk-through were not rerun for this slice.

@@ -383,6 +383,27 @@ class SqliteControlRepository:
             ).fetchall()
         return tuple(_workspace_from_row(row) for row in rows)
 
+    def memberships_for_subject(self, subject_id: str) -> tuple[WorkspaceMember, ...]:
+        """该主体在**启用**工作区里的**启用**成员记录，按 workspace_id 排序。
+
+        与 :meth:`workspaces_for_subject` 同一套过滤口径，但返回成员记录本身（带角色），
+        供身份适配层一次给出 memberships 与 roles。授权仍走
+        :meth:`authorize_workspace`，这里只读、不做角色判断。
+        """
+        self.initialize()
+        with self._connection() as db:
+            rows = db.execute(
+                "SELECT m.* FROM workspace_member m JOIN workspace w ON w.workspace_id = m.workspace_id "
+                "WHERE m.subject_id = ? AND m.enabled = 1 AND w.enabled = 1 ORDER BY m.workspace_id",
+                (subject_id,),
+            ).fetchall()
+        return tuple(
+            WorkspaceMember(
+                row["workspace_id"], row["subject_id"], row["role"], bool(row["enabled"]), row["created_at"]
+            )
+            for row in rows
+        )
+
     def members(self, workspace_id: str) -> tuple[WorkspaceMember, ...]:
         self.initialize()
         with self._connection() as db:

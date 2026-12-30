@@ -2,16 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Annotated
-
-from fastapi import FastAPI, Header
+from fastapi import FastAPI, Request
 from pydantic import BaseModel, Field
 
 from app.engine.control.models import DataSourceConnection
 from app.engine.control.repository import SqliteControlRepository
 from app.engine.datasource.connection import DataSourceConnectionService
-
-PrincipalHeader = Annotated[str, Header()]
+from app.engine.identity import IdentityProvider, IdentityRequest
 
 
 class DataSourceRequest(BaseModel):
@@ -50,29 +47,34 @@ def register_datasource_routes(
     *,
     control: SqliteControlRepository,
     connections: DataSourceConnectionService,
+    identity: IdentityProvider,
 ) -> None:
+    def subject_of(request: Request) -> str:
+        """主体由可信身份解析得到，不接受客户端在头或参数里自称的 subject。"""
+        return identity.resolve(IdentityRequest(request.headers)).subject_id
+
     @app.get("/api/datasources")
-    def list_datasources(x_principal: PrincipalHeader = "") -> dict[str, object]:
-        del x_principal
+    def list_datasources(request: Request) -> dict[str, object]:
+        subject_of(request)
         return {"datasources": [item.public_view() for item in control.connections()]}
 
     @app.post("/api/datasources")
-    def save_datasource(payload: DataSourceRequest, x_principal: PrincipalHeader = "") -> dict[str, object]:
+    def save_datasource(payload: DataSourceRequest, request: Request) -> dict[str, object]:
         item = _connection(payload)
-        _authorize_domain_resource(control, item.domain_id, x_principal, "governor")
+        _authorize_domain_resource(control, item.domain_id, subject_of(request), "governor")
         control.save_connection(item)
         return {"datasource": item.public_view()}
 
     @app.delete("/api/datasources/{source_id}")
-    def delete_datasource(source_id: str, x_principal: PrincipalHeader = "") -> dict[str, object]:
+    def delete_datasource(source_id: str, request: Request) -> dict[str, object]:
         item = control.connection(source_id)
-        _authorize_domain_resource(control, item.domain_id, x_principal, "governor")
+        _authorize_domain_resource(control, item.domain_id, subject_of(request), "governor")
         control.delete_connection(source_id)
         return {"deleted": source_id}
 
     @app.post("/api/datasources/{source_id}/test")
-    def test_datasource(source_id: str, x_principal: PrincipalHeader = "") -> dict[str, object]:
+    def test_datasource(source_id: str, request: Request) -> dict[str, object]:
         item = control.connection(source_id)
-        _authorize_domain_resource(control, item.domain_id, x_principal, "viewer")
+        _authorize_domain_resource(control, item.domain_id, subject_of(request), "viewer")
         probe = connections.probe(item)
         return {"source_id": source_id, "probe": probe.public_view()}

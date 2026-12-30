@@ -2,47 +2,49 @@
 
 from __future__ import annotations
 
-from typing import Annotated
-
-from fastapi import FastAPI, Header
+from fastapi import FastAPI, Request
 
 from app.engine.datasource.scan import DataSourceScanService
+from app.engine.identity import IdentityProvider, IdentityRequest
 
-PrincipalHeader = Annotated[str, Header()]
 
-
-def _authorize_scan(control, source_id: str, principal_id: str, role: str) -> None:
+def _authorize_scan(control, source_id: str, subject_id: str, role: str) -> None:
     connection = control.connection(source_id)
     domain = control.domain(connection.domain_id)
     if control.members(domain.workspace_id):
-        control.authorize_domain(domain.workspace_id, principal_id, domain.domain_id, role)
+        control.authorize_domain(domain.workspace_id, subject_id, domain.domain_id, role)
 
 
-def register_scan_routes(app: FastAPI, *, scans: DataSourceScanService) -> None:
+def register_scan_routes(app: FastAPI, *, scans: DataSourceScanService, identity: IdentityProvider) -> None:
+    def subject_of(request: Request) -> str:
+        """主体由可信身份解析得到，不接受客户端在头或参数里自称的 subject。"""
+        return identity.resolve(IdentityRequest(request.headers)).subject_id
+
     @app.post("/api/scans")
-    def create_scan(source_id: str, x_principal: PrincipalHeader = "") -> dict[str, object]:
-        _authorize_scan(scans.control, source_id, x_principal, "governor")
+    def create_scan(request: Request, source_id: str) -> dict[str, object]:
+        _authorize_scan(scans.control, source_id, subject_of(request), "governor")
         return {"job_id": scans.scan(source_id)}
 
     @app.get("/api/scans")
-    def list_scans(source_id: str = "", x_principal: PrincipalHeader = "") -> dict[str, object]:
+    def list_scans(request: Request, source_id: str = "") -> dict[str, object]:
+        subject = subject_of(request)
         if source_id:
-            _authorize_scan(scans.control, source_id, x_principal, "viewer")
+            _authorize_scan(scans.control, source_id, subject, "viewer")
         return {"scans": [_job_view(item) for item in scans.control.scan_jobs(source_id)]}
 
     @app.get("/api/scans/{job_id}")
-    def read_scan(job_id: int, x_principal: PrincipalHeader = "") -> dict[str, object]:
+    def read_scan(job_id: int, request: Request) -> dict[str, object]:
         job = scans.control.scan_job(job_id)
-        _authorize_scan(scans.control, job.source_id, x_principal, "viewer")
+        _authorize_scan(scans.control, job.source_id, subject_of(request), "viewer")
         return {
             "scan": _job_view(job),
             "diffs": [_diff_view(item) for item in scans.control.scan_diffs(job_id)],
         }
 
     @app.post("/api/scans/{job_id}/apply")
-    def apply_scan(job_id: int, x_principal: PrincipalHeader = "") -> dict[str, object]:
+    def apply_scan(job_id: int, request: Request) -> dict[str, object]:
         job = scans.control.scan_job(job_id)
-        _authorize_scan(scans.control, job.source_id, x_principal, "governor")
+        _authorize_scan(scans.control, job.source_id, subject_of(request), "governor")
         scans.apply(job_id)
         return {"job_id": job_id, "applied": True}
 

@@ -676,3 +676,10 @@ Added principal-derived domain and datasource listing endpoints to reduce client
 ## C-12 - Member disablement (first slice complete)
 
 Added persisted member enable/disable control and immediate access revocation without deleting membership history.
+
+
+## C-13 - Trusted identity adapter (first slice complete)
+
+Extracted the fixed `X-Principal` lookup into an `IdentityProvider` that outputs subject id, workspace memberships with roles and the query principal carrying the per-request Scope. The local development adapter keeps the existing demo behaviour; identities without a query principal fail closed. All HTTP boundaries, including datasources, scans and local exploration, resolve identity through the provider, and the subject used for authorization is server-derived.
+
+Next: a real token-backed adapter (JWT/OIDC) behind the same protocol, and binding query Scope to workspace membership instead of the local principal set.

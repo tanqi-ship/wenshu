@@ -38,6 +38,7 @@ from app.engine.datasource.connection import DataSourceConnectionService
 from app.engine.datasource.scan import DataSourceScanService
 from app.engine.domain import BANK_MINI_DOMAIN, CHINOOK_DOMAIN, get_domain_spec
 from app.engine.execution import ExecutionError, SQLiteExecutor
+from app.engine.identity import LocalIdentityProvider
 from app.engine.postgres_execution import PostgresExecutor
 from app.engine.principals import PrincipalRegistry, chinook_principals, demo_principals
 from app.engine.query import QueryService
@@ -275,6 +276,8 @@ def build_chinook_app(
         policy=CHINOOK_DOMAIN.policy,
     )
     principals = principals or chinook_principals()
+    # 探索端点与问数端点共用同一个身份适配器，避免出现两条身份解析路径。
+    identity = LocalIdentityProvider(principals, control=control)
     app = create_app(
         service=service,
         chat=chat,
@@ -284,6 +287,7 @@ def build_chinook_app(
         control=control,
         datasource_connections=DataSourceConnectionService(),
         datasource_scans=DataSourceScanService(control),
+        identity=identity,
     )
 
     if explore_dsn:
@@ -324,7 +328,7 @@ def build_chinook_app(
             raise ValueError(f"探索只读连接不可用（{exc.code}）。") from None
         if permission.rows != ((True,),):
             raise ValueError("探索账号权限过大，要求仅授予样例表读取权限。")
-        register_exploration(app, governance, chat, principals, llm, explore_executor, audit)
+        register_exploration(app, governance, chat, identity, llm, explore_executor, audit)
     register_pages(app)
 
     @app.get("/api/demo")

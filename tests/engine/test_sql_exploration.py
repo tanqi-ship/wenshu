@@ -15,6 +15,7 @@ from app.engine.audit import SqliteAuditStore
 from app.engine.chat import SqliteChatStore
 from app.engine.execution import QueryRows
 from app.engine.explore_sql import ExploreDenied, validate_candidate
+from app.engine.identity import LocalIdentityProvider
 from app.engine.postgres_execution import PostgresExecutor
 from app.engine.principals import chinook_principals
 from app.engine.semantic.catalog_document import from_document, to_document
@@ -167,7 +168,9 @@ def test_exploration_chat_boundary(tmp_path, semantic, physical, keys, caplog):
     client = TestClient(app)
     assert client.post("/api/explore", json={"question": "disabled"}).status_code == 404
     app.state.active_query = (None, "v1")
-    register_exploration(app, governance, chat, chinook_principals(), Model(), Executor(), audit)
+    register_exploration(
+        app, governance, chat, LocalIdentityProvider(chinook_principals()), Model(), Executor(), audit
+    )
     assert (
         client.post(
             "/api/explore", json={"question": "count"}, headers={"X-Principal": "chinook-us"}
@@ -383,7 +386,9 @@ def test_join_validation_gets_one_bounded_repair_attempt(
 
     app = FastAPI()
     app.state.active_query = (None, "v1")
-    register_exploration(app, governance, chat, chinook_principals(), Model(), Executor(), audit)
+    register_exploration(
+        app, governance, chat, LocalIdentityProvider(chinook_principals()), Model(), Executor(), audit
+    )
     response = (
         TestClient(app).post("/api/explore", json={"question": "track_sales_amount"}, headers=MANAGER).json()
     )
