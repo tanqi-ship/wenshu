@@ -592,3 +592,10 @@ The next B-3 slice is storage layout configuration for catalog, application and 
 Added `StorageLayout` as the explicit control-plane contract for catalog, application, session and business stores. Registered-domain assembly validates and uses this layout; collisions fail closed.
 
 The next slice is to persist layout snapshots and add a control-plane HTTP read contract.
+
+
+## B-3 - Persisted storage layout (third slice complete)
+
+StorageLayout is now persisted in the control store. Registered-domain startup reads the layout snapshot, creates a compatibility snapshot for legacy domains, and rejects collisions before runtime assembly.
+
+The next slice is a minimal control-plane HTTP read/write contract for workspaces, layouts and migrations.

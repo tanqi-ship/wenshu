@@ -31,7 +31,7 @@ from app.engine.control.models import (
     WorkspaceRecord,
 )
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 _META_KEY = "control_schema_version"
 
 _DDL = """
@@ -45,6 +45,15 @@ CREATE TABLE IF NOT EXISTS schema_migration (
     applied_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS workspace (workspace_id TEXT PRIMARY KEY, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS storage_layout (
+    domain_id TEXT PRIMARY KEY REFERENCES domain(domain_id),
+    catalog_store TEXT NOT NULL,
+    application_store TEXT NOT NULL,
+    session_store TEXT NOT NULL,
+    business_store TEXT NOT NULL,
+    layout_version INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS domain (
     domain_id      TEXT PRIMARY KEY,
     workspace_id   TEXT NOT NULL DEFAULT 'default' REFERENCES workspace(workspace_id),
@@ -223,6 +232,9 @@ class SqliteControlRepository:
                     "INSERT OR IGNORE INTO schema_migration VALUES (?, ?, ?)",
                     (2, "workspace_ownership", _now()),
                 )
+                db.execute(
+                    "INSERT OR IGNORE INTO schema_migration VALUES (?, ?, ?)", (3, "storage_layout", _now())
+                )
             elif row[0] == "1":
                 db.execute(
                     "INSERT OR IGNORE INTO workspace VALUES ('default', 'Default workspace', 1, ?)", (_now(),)
@@ -234,6 +246,14 @@ class SqliteControlRepository:
                     "INSERT OR IGNORE INTO schema_migration VALUES (?, ?, ?)",
                     (2, "workspace_ownership", _now()),
                 )
+                db.execute(
+                    "INSERT OR IGNORE INTO schema_migration VALUES (?, ?, ?)", (3, "storage_layout", _now())
+                )
+            elif row[0] == "2":
+                db.execute("UPDATE meta SET value = ? WHERE key = ?", (str(SCHEMA_VERSION), _META_KEY))
+                db.execute(
+                    "INSERT OR IGNORE INTO schema_migration VALUES (?, ?, ?)", (3, "storage_layout", _now())
+                )
             elif row[0] != str(SCHEMA_VERSION):
                 _fail("SCHEMA_VERSION_UNSUPPORTED", f"control schema version is unsupported: {row[0]}")
             else:
@@ -244,6 +264,9 @@ class SqliteControlRepository:
                     "INSERT OR IGNORE INTO schema_migration VALUES (?, ?, ?)",
                     (2, "workspace_ownership", _now()),
                 )
+                db.execute(
+                    "INSERT OR IGNORE INTO schema_migration VALUES (?, ?, ?)", (3, "storage_layout", _now())
+                )
 
     def migrations(self) -> tuple[tuple[int, str, str], ...]:
         self.initialize()
@@ -253,9 +276,41 @@ class SqliteControlRepository:
             ).fetchall()
         return tuple((int(row[0]), str(row[1]), str(row[2])) for row in rows)
 
+    def save_storage_layout(self, domain_id: str, layout: StorageLayout) -> None:
+        self.initialize()
+        with self._connection(write=True) as db:
+            if db.execute("SELECT 1 FROM domain WHERE domain_id = ?", (domain_id,)).fetchone() is None:
+                _fail("NOT_FOUND", "???????")
+            db.execute(
+                "INSERT INTO storage_layout (domain_id, catalog_store, application_store, session_store, business_store, layout_version, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(domain_id) DO UPDATE SET "
+                "catalog_store=excluded.catalog_store, application_store=excluded.application_store, "
+                "session_store=excluded.session_store, business_store=excluded.business_store, "
+                "layout_version=excluded.layout_version, updated_at=excluded.updated_at",
+                (
+                    domain_id,
+                    layout.catalog_store,
+                    layout.application_store,
+                    layout.session_store,
+                    layout.business_store,
+                    1,
+                    _now(),
+                ),
+            )
+
     def storage_layout(self, domain_id: str, business_store: str) -> StorageLayout:
         domain = self.domain(domain_id)
-        return StorageLayout(domain.catalog_db, domain.app_db, domain.session_db, business_store)
+        self.initialize()
+        with self._connection() as db:
+            row = db.execute(
+                "SELECT catalog_store, application_store, session_store, business_store FROM storage_layout WHERE domain_id = ?",
+                (domain_id,),
+            ).fetchone()
+        if row is not None:
+            return StorageLayout(row[0], row[1], row[2], row[3])
+        layout = StorageLayout(domain.catalog_db, domain.app_db, domain.session_db, business_store)
+        self.save_storage_layout(domain_id, layout)
+        return layout
 
     def save_workspace(self, workspace: WorkspaceRecord) -> None:
         self.initialize()

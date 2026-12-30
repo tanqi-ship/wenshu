@@ -18,6 +18,7 @@ from app.engine.control import (
     ScanDiff,
     ScanJob,
     SqliteControlRepository,
+    StorageLayout,
     WorkspaceRecord,
 )
 
@@ -73,15 +74,34 @@ def test_initialize_is_idempotent(repo) -> None:
     assert [(item.workspace_id, item.name, item.enabled) for item in repo.workspaces()] == [
         ("default", "Default workspace", True)
     ]
-    assert [(version, name) for version, name, _ in repo.migrations()] == [(2, "workspace_ownership")]
+    assert [(version, name) for version, name, _ in repo.migrations()] == [
+        (2, "workspace_ownership"),
+        (3, "storage_layout"),
+    ]
+
+
+def test_storage_layout_is_persisted_and_reused(repo) -> None:
+    repo.save_domain(_domain())
+    first = repo.storage_layout("chinook", "build/chinook/business.sqlite")
+    repo.save_storage_layout(
+        "chinook",
+        StorageLayout("catalog-v2", "app-v2", "session-v2", "business-v2"),
+    )
+    assert repo.storage_layout("chinook", "ignored-business.sqlite") == StorageLayout(
+        "catalog-v2", "app-v2", "session-v2", "business-v2"
+    )
+    assert first != repo.storage_layout("chinook", "ignored-business.sqlite")
 
 
 def test_storage_layout_is_explicit_and_rejects_business_store_collision(repo) -> None:
     repo.save_domain(_domain())
     layout = repo.storage_layout("chinook", "build/chinook/business.sqlite")
     assert layout.business_store == "build/chinook/business.sqlite"
+    repo.save_storage_layout(
+        "chinook", StorageLayout("catalog", "app", "session", "build/chinook/catalog.sqlite")
+    )
     with pytest.raises(ControlError) as error:
-        repo.storage_layout("chinook", "build/chinook/catalog.sqlite")
+        repo.save_storage_layout("chinook", StorageLayout("catalog", "app", "session", "catalog"))
     assert error.value.code == "INPUT_INVALID"
 
 

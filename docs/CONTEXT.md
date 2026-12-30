@@ -396,3 +396,10 @@ L4 不负责从同名 `npl_rate` 自动判别业务口径，正确来源还由�
 - Added `StorageLayout` to describe catalog, application, session and business stores as one validated runtime layout. All four locations must be non-empty and distinct.
 - Registered-domain assembly now obtains the layout from the control repository before constructing runtime stores; it no longer reads the three paths independently.
 - Added regression coverage for valid layout and business-store collisions. Existing database files and single-domain behavior remain unchanged.
+
+
+## 2026-12-30 - B-3 persisted storage layout
+
+- The control store now persists one validated StorageLayout per domain, covering catalog, application, session and business stores.
+- Registered-domain startup reads the persisted layout; a missing layout is created once from the legacy DomainRecord paths, then reused on later starts.
+- Layout collisions fail closed. Existing domain startup behavior remains compatible.
