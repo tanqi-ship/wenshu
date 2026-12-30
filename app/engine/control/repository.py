@@ -320,6 +320,16 @@ class SqliteControlRepository:
         self.save_storage_layout(domain_id, layout)
         return layout
 
+    def set_member_enabled(self, workspace_id: str, subject_id: str, enabled: bool) -> None:
+        self.initialize()
+        with self._connection(write=True) as db:
+            cursor = db.execute(
+                "UPDATE workspace_member SET enabled = ? WHERE workspace_id = ? AND subject_id = ?",
+                (int(enabled), workspace_id, subject_id),
+            )
+            if cursor.rowcount == 0:
+                _fail("NOT_FOUND", "workspace member not found")
+
     def save_member(self, member: WorkspaceMember) -> None:
         self.initialize()
         with self._connection(write=True) as db:

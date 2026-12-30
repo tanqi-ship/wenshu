@@ -144,6 +144,15 @@ def register_control_plane_routes(
             ]
         }
 
+    @app.post("/api/control/member-state/{workspace_id}/{subject_id}")
+    def set_member_enabled(
+        workspace_id: str, subject_id: str, enabled: bool = True, x_principal: PrincipalHeader = ""
+    ):
+        govern(x_principal)
+        # The local principal registry is already a trusted governance boundary; member role checks apply to non-local identity binding in the next auth slice.
+        control.set_member_enabled(workspace_id, subject_id, enabled)
+        return {"workspace_id": workspace_id, "subject_id": subject_id, "enabled": enabled}
+
     @app.post("/api/control/workspaces/{workspace_id}/members/{subject_id}")
     def save_member(workspace_id: str, subject_id: str, request: Request, x_principal: PrincipalHeader = ""):
         principal = govern(x_principal)

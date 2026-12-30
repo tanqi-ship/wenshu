@@ -477,3 +477,9 @@ L4 不负责从同名 `npl_rate` 自动判别业务口径，正确来源还由�
 
 - Added `/api/control/me/domains` and `/api/control/me/datasources`, deriving the subject from `X-Principal` and listing only that principal's enabled workspace resources.
 - Subject query parameters remain only on compatibility endpoints; the new paths use server-derived identity.
+
+
+## 2026-12-30 - C-12 member disablement
+
+- Added member enable/disable control without deleting history. Disabled members immediately disappear from principal-derived workspace lists and fail authorization.
+- Existing local governance remains the trusted administrative boundary until real identity binding is implemented.

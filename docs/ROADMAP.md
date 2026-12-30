@@ -671,3 +671,8 @@ Connected scan job creation, reading and application to workspace member roles w
 ## C-11 - Server-derived resource lists (first slice complete)
 
 Added principal-derived domain and datasource listing endpoints to reduce client-declared ownership.
+
+
+## C-12 - Member disablement (first slice complete)
+
+Added persisted member enable/disable control and immediate access revocation without deleting membership history.

@@ -216,6 +216,15 @@ def test_control_plane_me_resource_lists_derive_subject_from_principal(tmp_path)
     )
 
 
+def test_control_plane_disabled_member_loses_workspace_access(tmp_path):
+    client = _app(tmp_path)
+    client.post("/api/control/workspaces/default/members/alice?role=viewer", headers=HEAD)
+    disabled = client.post("/api/control/member-state/default/alice?enabled=false", headers=HEAD)
+    assert disabled.status_code == 200
+    listed = client.get("/api/control/workspaces/default/domains?subject_id=alice", headers=HEAD)
+    assert listed.status_code == 403
+
+
 def test_chat_page_links_to_datasource_page_for_governance_users(tmp_path):
     client = _app(tmp_path)
     page = client.get("/")
