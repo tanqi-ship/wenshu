@@ -44,6 +44,21 @@ def _flag(value: object, what: str) -> bool:
 
 
 @dataclass(frozen=True, slots=True)
+class WorkspaceRecord:
+    """Control-plane resource ownership boundary."""
+
+    workspace_id: str
+    name: str
+    enabled: bool = True
+    created_at: str = ""
+
+    def __post_init__(self) -> None:
+        _text(self.workspace_id, "WorkspaceRecord.workspace_id")
+        _text(self.name, "WorkspaceRecord.name")
+        _flag(self.enabled, "WorkspaceRecord.enabled")
+
+
+@dataclass(frozen=True, slots=True)
 class DomainRecord:
     """一个业务域的装配记录。
 
@@ -62,8 +77,10 @@ class DomainRecord:
     cassettes: tuple[str, ...] = ()
     enabled: bool = True
     created_at: str = ""
+    workspace_id: str = "default"
 
     def __post_init__(self) -> None:
+        _text(self.workspace_id, "DomainRecord.workspace_id")
         for name in (
             "domain_id",
             "name",

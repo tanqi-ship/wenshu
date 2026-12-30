@@ -18,6 +18,7 @@ from app.engine.control import (
     ScanDiff,
     ScanJob,
     SqliteControlRepository,
+    WorkspaceRecord,
 )
 
 SECRET = "postgresql://user:super-secret@localhost:5432/chinook"
@@ -69,6 +70,34 @@ def test_initialize_is_idempotent(repo) -> None:
     repo.initialize()
     repo.initialize()
     assert repo.domains() == ()
+    assert [(item.workspace_id, item.name, item.enabled) for item in repo.workspaces()] == [
+        ("default", "Default workspace", True)
+    ]
+
+
+def test_workspace_owns_domains_and_unknown_workspace_is_rejected(repo) -> None:
+    repo.save_workspace(WorkspaceRecord("acme", "Acme"))
+    repo.save_domain(_domain(workspace_id="acme"))
+    assert repo.domain("chinook").workspace_id == "acme"
+    assert [item.workspace_id for item in repo.workspaces()] == ["acme", "default"]
+    with pytest.raises(ControlError) as error:
+        repo.save_domain(_domain("other", workspace_id="missing"))
+    assert error.value.code == "NOT_FOUND"
+
+
+def test_schema_v1_migrates_existing_domains_into_default_workspace(repo) -> None:
+    repo.initialize()
+    with closing(sqlite3.connect(repo.path)) as db, db:
+        db.execute("UPDATE meta SET value = '1' WHERE key = 'control_schema_version'")
+        db.execute(
+            "INSERT INTO domain (domain_id, name, domain_code, catalog_db, app_db, session_db, source_id, principal_set, cassettes_json, enabled, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("legacy", "Legacy", "chinook", "c", "a", "s", "legacy-source", "chinook", "[]", 1, "now"),
+        )
+    assert repo.domain("legacy").workspace_id == "default"
+    assert [(item.workspace_id, item.name, item.enabled) for item in repo.workspaces()] == [
+        ("default", "Default workspace", True)
+    ]
 
 
 def test_initialize_rejects_other_schema_version(repo) -> None:

@@ -27,9 +27,10 @@ from app.engine.control.models import (
     DomainRecord,
     ScanDiff,
     ScanJob,
+    WorkspaceRecord,
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 _META_KEY = "control_schema_version"
 
 _DDL = """
@@ -37,8 +38,10 @@ CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS workspace (workspace_id TEXT PRIMARY KEY, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS domain (
     domain_id      TEXT PRIMARY KEY,
+    workspace_id   TEXT NOT NULL DEFAULT 'default' REFERENCES workspace(workspace_id),
     name           TEXT NOT NULL,
     domain_code    TEXT NOT NULL,
     catalog_db     TEXT NOT NULL,
@@ -105,6 +108,10 @@ def _json_list(raw: object, what: str) -> list:
     return value
 
 
+def _workspace_from_row(row: sqlite3.Row) -> WorkspaceRecord:
+    return WorkspaceRecord(row["workspace_id"], row["name"], bool(row["enabled"]), row["created_at"])
+
+
 def _domain_from_row(row: sqlite3.Row) -> DomainRecord:
     return DomainRecord(
         domain_id=row["domain_id"],
@@ -118,6 +125,7 @@ def _domain_from_row(row: sqlite3.Row) -> DomainRecord:
         cassettes=tuple(_json_list(row["cassettes_json"], "domain.cassettes_json")),
         enabled=bool(row["enabled"]),
         created_at=row["created_at"],
+        workspace_id=row["workspace_id"],
     )
 
 
@@ -196,36 +204,79 @@ class SqliteControlRepository:
             raise ControlError("CONTROL_STORAGE_ERROR", "控制库读写失败。") from exc
 
     def initialize(self) -> None:
-        """建表并写 schema 版本；重复执行是 no-op，版本不同则拒绝。"""
         with self._connection(write=True) as db:
             db.executescript(_DDL)
             row = db.execute("SELECT value FROM meta WHERE key = ?", (_META_KEY,)).fetchone()
             if row is None:
                 db.execute(
-                    "INSERT INTO meta (key, value) VALUES (?, ?)",
-                    (_META_KEY, str(SCHEMA_VERSION)),
+                    "INSERT OR IGNORE INTO workspace VALUES ('default', 'Default workspace', 1, ?)", (_now(),)
                 )
+                db.execute("INSERT INTO meta (key, value) VALUES (?, ?)", (_META_KEY, str(SCHEMA_VERSION)))
+            elif row[0] == "1":
+                db.execute(
+                    "INSERT OR IGNORE INTO workspace VALUES ('default', 'Default workspace', 1, ?)", (_now(),)
+                )
+                if "workspace_id" not in {x[1] for x in db.execute("PRAGMA table_info(domain)")}:
+                    db.execute("ALTER TABLE domain ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default'")
+                db.execute("UPDATE meta SET value = ? WHERE key = ?", (str(SCHEMA_VERSION), _META_KEY))
             elif row[0] != str(SCHEMA_VERSION):
-                _fail("SCHEMA_VERSION_UNSUPPORTED", f"控制库 schema 版本 {row[0]} 不受支持。")
+                _fail("SCHEMA_VERSION_UNSUPPORTED", f"control schema version is unsupported: {row[0]}")
+            else:
+                db.execute(
+                    "INSERT OR IGNORE INTO workspace VALUES ('default', 'Default workspace', 1, ?)", (_now(),)
+                )
 
-    # -- 域 ----------------------------------------------------------------
+    def save_workspace(self, workspace: WorkspaceRecord) -> None:
+        self.initialize()
+        with self._connection(write=True) as db:
+            db.execute(
+                "INSERT INTO workspace VALUES (?, ?, ?, ?) ON CONFLICT(workspace_id) DO UPDATE SET name=excluded.name, enabled=excluded.enabled",
+                (
+                    workspace.workspace_id,
+                    workspace.name,
+                    int(workspace.enabled),
+                    workspace.created_at or _now(),
+                ),
+            )
+
+    def workspace(self, workspace_id: str) -> WorkspaceRecord:
+        self.initialize()
+        with self._connection() as db:
+            row = db.execute("SELECT * FROM workspace WHERE workspace_id = ?", (workspace_id,)).fetchone()
+        if row is None:
+            _fail("NOT_FOUND", "workspace not found")
+        return _workspace_from_row(row)
+
+    def workspaces(self) -> tuple[WorkspaceRecord, ...]:
+        self.initialize()
+        with self._connection() as db:
+            rows = db.execute("SELECT * FROM workspace ORDER BY workspace_id").fetchall()
+        return tuple(_workspace_from_row(row) for row in rows)
 
     def save_domain(self, domain: DomainRecord) -> None:
         """登记或更新一个域。``created_at`` 只在首次写入时生效。"""
         self.initialize()
         with self._connection(write=True) as db:
+            if (
+                db.execute(
+                    "SELECT 1 FROM workspace WHERE workspace_id = ?", (domain.workspace_id,)
+                ).fetchone()
+                is None
+            ):
+                _fail("NOT_FOUND", "workspace not found")
             db.execute(
-                "INSERT INTO domain (domain_id, name, domain_code, catalog_db, app_db, session_db,"
+                "INSERT INTO domain (domain_id, workspace_id, name, domain_code, catalog_db, app_db, session_db,"
                 " source_id, principal_set, cassettes_json, enabled, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 " ON CONFLICT(domain_id) DO UPDATE SET"
-                " name = excluded.name, domain_code = excluded.domain_code,"
+                " workspace_id = excluded.workspace_id, name = excluded.name, domain_code = excluded.domain_code,"
                 " catalog_db = excluded.catalog_db, app_db = excluded.app_db,"
                 " session_db = excluded.session_db, source_id = excluded.source_id,"
                 " principal_set = excluded.principal_set,"
                 " cassettes_json = excluded.cassettes_json, enabled = excluded.enabled",
                 (
                     domain.domain_id,
+                    domain.workspace_id,
                     domain.name,
                     domain.domain_code,
                     domain.catalog_db,

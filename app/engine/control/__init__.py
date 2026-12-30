@@ -9,6 +9,7 @@ from app.engine.control.models import (
     DomainRecord,
     ScanDiff,
     ScanJob,
+    WorkspaceRecord,
 )
 from app.engine.control.repository import SCHEMA_VERSION, SqliteControlRepository
 
@@ -23,4 +24,5 @@ __all__ = [
     "ScanDiff",
     "ScanJob",
     "SqliteControlRepository",
+    "WorkspaceRecord",
 ]
