@@ -651,3 +651,8 @@ Added member-authorized datasource metadata listing with secret-safe public resp
 ## C-7 - Server-derived workspace identity (first slice complete)
 
 Added a control-plane endpoint that derives workspace membership from the server-side principal identity, avoiding client-declared subject ownership.
+
+
+## C-8 - Member-managed workspace writes (first slice complete)
+
+Added owner enforcement for workspace member writes, with a narrowly scoped first-member bootstrap for the trusted local demo principal.

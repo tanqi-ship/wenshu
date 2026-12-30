@@ -115,7 +115,13 @@ def register_control_plane_routes(
 
     @app.post("/api/control/workspaces/{workspace_id}/members/{subject_id}")
     def save_member(workspace_id: str, subject_id: str, request: Request, x_principal: PrincipalHeader = ""):
-        govern(x_principal)
+        principal = govern(x_principal)
+        try:
+            control.authorize_workspace(workspace_id, principal.principal_id, "owner")
+        except ControlError as exc:
+            if exc.code != "NOT_FOUND" or control.members(workspace_id):
+                raise
+            # First member bootstrap remains restricted to an already trusted local governor.
         from app.engine.control.models import WorkspaceMember
 
         role = request.query_params.get("role", "viewer")

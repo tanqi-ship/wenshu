@@ -453,3 +453,9 @@ L4 不负责从同名 `npl_rate` 自动判别业务口径，正确来源还由�
 
 - Added `/api/control/me/workspaces`, deriving the subject from the trusted local principal registry instead of a client-supplied subject parameter.
 - The endpoint returns only enabled workspaces for that subject; it does not expose Scope or credentials.
+
+
+## 2026-12-30 - C-8 member-managed workspace writes
+
+- Workspace member writes now require an existing owner when the workspace already has members; the first trusted local governor may bootstrap membership.
+- This keeps the demo usable while making subsequent membership changes role-controlled and deterministic.

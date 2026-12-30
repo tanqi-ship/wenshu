@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-from app.engine.control.models import DataSourceConnection, DomainRecord
+from app.engine.control.models import DataSourceConnection, DomainRecord, WorkspaceMember
 from app.engine.control.repository import SqliteControlRepository
 from scripts.serve import build_app
 
@@ -55,6 +55,8 @@ def test_control_plane_routes_expose_migrations_workspaces_and_layout(tmp_path):
 
 def test_control_plane_workspace_members_are_persisted(tmp_path):
     client = _app(tmp_path)
+    repo = SqliteControlRepository(tmp_path / "control.sqlite")
+    repo.save_member(WorkspaceMember("default", "head-office", "owner"))
     saved = client.post("/api/control/workspaces/default/members/alice?role=governor", headers=HEAD)
     assert saved.status_code == 200
     listed = client.get("/api/control/workspaces/default/members", headers=HEAD)
