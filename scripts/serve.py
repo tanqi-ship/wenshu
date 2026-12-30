@@ -381,21 +381,20 @@ def build_registered_app(
         raise ValueError(f"未知 principal_set：{domain.principal_set!r}。")
     if connection.kind not in {"sqlite", "postgresql"}:
         raise ValueError(f"数据源 {connection.source_id} 的 kind 只能是 sqlite 或 postgresql。")
-    catalog_db = Path(domain.catalog_db)
-    app_db = Path(domain.app_db)
-    session_db = Path(domain.session_db)
-    if len({catalog_db, app_db, session_db}) != 3:
-        raise ValueError(f"域 {domain.domain_id} 的目录库、应用库和会话库必须使用不同文件。")
+    if control is None:
+        raise ValueError("Registered assembly requires an explicit control repository.")
+    layout = control.storage_layout(domain.domain_id, connection.dsn)
+    catalog_db = Path(layout.catalog_store)
+    app_db = Path(layout.application_store)
+    session_db = Path(layout.session_store)
+    business_db = Path(layout.business_store)
     governance = SemanticGovernance(
         SqliteSemanticRepository(catalog_db),
         SqlitePhysicalRepository(catalog_db),
         source_id=domain.source_id,
     )
-    if control is None:
-        raise ValueError("Registered assembly requires an explicit control repository.")
     control.initialize()
     # 银行演示域才自动 seed 业务库；其他域的业务数据由使用者自备。
-    business_db = Path(connection.dsn)
     if connection.kind == "sqlite" and spec.code == "bank-mini" and not business_db.is_file():
         seed_business(business_db)
     # 语义必须已发布：注册表路径不回退银行域，也不自动 bootstrap。

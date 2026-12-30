@@ -585,3 +585,10 @@ Acceptance: initialization is idempotent, v1-to-v2 migration is covered, default
 The control repository now records applied schema migrations in schema_migration. Initialization and the v1-to-v2 workspace upgrade are idempotent; repeated startup does not duplicate migration records.
 
 The next B-3 slice is storage layout configuration for catalog, application and session stores.
+
+
+## B-3 - Storage layout contract (second slice complete)
+
+Added `StorageLayout` as the explicit control-plane contract for catalog, application, session and business stores. Registered-domain assembly validates and uses this layout; collisions fail closed.
+
+The next slice is to persist layout snapshots and add a control-plane HTTP read contract.

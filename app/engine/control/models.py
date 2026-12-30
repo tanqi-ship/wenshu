@@ -59,6 +59,30 @@ class WorkspaceRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class StorageLayout:
+    """All stores required to assemble one domain runtime."""
+
+    catalog_store: str
+    application_store: str
+    session_store: str
+    business_store: str
+
+    def __post_init__(self) -> None:
+        for name in ("catalog_store", "application_store", "session_store", "business_store"):
+            _text(getattr(self, name), f"StorageLayout.{name}")
+        if len({self.catalog_store, self.application_store, self.session_store, self.business_store}) != 4:
+            raise ControlError("INPUT_INVALID", "?????????????")
+
+    def public_view(self) -> dict[str, str]:
+        return {
+            "catalog_store": self.catalog_store,
+            "application_store": self.application_store,
+            "session_store": self.session_store,
+            "business_store": self.business_store,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class DomainRecord:
     """一个业务域的装配记录。
 

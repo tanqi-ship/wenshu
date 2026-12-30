@@ -389,3 +389,10 @@ L4 不负责从同名 `npl_rate` 自动判别业务口径，正确来源还由�
 - Added workspace CRUD. Domain writes require an existing workspace; unknown ownership fails closed. Authentication, members and full RBAC remain in phase C.
 - Control storage now records the workspace_ownership migration in schema_migration. Fresh initialization and v1-to-v2 upgrades are idempotent, and repeated startup does not duplicate migration history.
 - The next B-3 slice is explicit storage layout configuration for catalog, application and session stores.
+
+
+## 2026-12-30 - B-3 storage layout contract
+
+- Added `StorageLayout` to describe catalog, application, session and business stores as one validated runtime layout. All four locations must be non-empty and distinct.
+- Registered-domain assembly now obtains the layout from the control repository before constructing runtime stores; it no longer reads the three paths independently.
+- Added regression coverage for valid layout and business-store collisions. Existing database files and single-domain behavior remain unchanged.

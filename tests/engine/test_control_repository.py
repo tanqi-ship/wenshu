@@ -76,6 +76,15 @@ def test_initialize_is_idempotent(repo) -> None:
     assert [(version, name) for version, name, _ in repo.migrations()] == [(2, "workspace_ownership")]
 
 
+def test_storage_layout_is_explicit_and_rejects_business_store_collision(repo) -> None:
+    repo.save_domain(_domain())
+    layout = repo.storage_layout("chinook", "build/chinook/business.sqlite")
+    assert layout.business_store == "build/chinook/business.sqlite"
+    with pytest.raises(ControlError) as error:
+        repo.storage_layout("chinook", "build/chinook/catalog.sqlite")
+    assert error.value.code == "INPUT_INVALID"
+
+
 def test_workspace_owns_domains_and_unknown_workspace_is_rejected(repo) -> None:
     repo.save_workspace(WorkspaceRecord("acme", "Acme"))
     repo.save_domain(_domain(workspace_id="acme"))

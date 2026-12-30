@@ -27,6 +27,7 @@ from app.engine.control.models import (
     DomainRecord,
     ScanDiff,
     ScanJob,
+    StorageLayout,
     WorkspaceRecord,
 )
 
@@ -251,6 +252,10 @@ class SqliteControlRepository:
                 "SELECT version, name, applied_at FROM schema_migration ORDER BY version"
             ).fetchall()
         return tuple((int(row[0]), str(row[1]), str(row[2])) for row in rows)
+
+    def storage_layout(self, domain_id: str, business_store: str) -> StorageLayout:
+        domain = self.domain(domain_id)
+        return StorageLayout(domain.catalog_db, domain.app_db, domain.session_db, business_store)
 
     def save_workspace(self, workspace: WorkspaceRecord) -> None:
         self.initialize()
