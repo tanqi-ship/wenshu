@@ -599,3 +599,10 @@ The next slice is to persist layout snapshots and add a control-plane HTTP read 
 StorageLayout is now persisted in the control store. Registered-domain startup reads the layout snapshot, creates a compatibility snapshot for legacy domains, and rejects collisions before runtime assembly.
 
 The next slice is a minimal control-plane HTTP read/write contract for workspaces, layouts and migrations.
+
+
+## B-4 - Control-plane HTTP contract (first slice complete)
+
+Added minimal HTTP reads/writes for migration history and workspaces, reusing the existing governance permission boundary. Layout reads are available through the same control-plane namespace.
+
+Next: C workspace membership and trusted identity authorization.

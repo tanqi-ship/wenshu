@@ -39,6 +39,20 @@ def _domain(repo: SqliteControlRepository, domain_id: str, source_id: str) -> No
     )
 
 
+def test_control_plane_routes_expose_migrations_workspaces_and_layout(tmp_path):
+    client = _app(tmp_path)
+    migrations = client.get("/api/control/migrations", headers=HEAD)
+    assert migrations.status_code == 200
+    assert migrations.json()["migrations"][-1]["version"] == 3
+    workspaces = client.get("/api/control/workspaces", headers=HEAD)
+    assert workspaces.status_code == 200
+    assert workspaces.json()["workspaces"][0]["workspace_id"] == "default"
+    created = client.post("/api/control/workspaces/acme?name=Acme", headers=HEAD)
+    assert created.status_code == 200
+    forbidden = client.get("/api/control/workspaces", headers=BRANCH)
+    assert forbidden.status_code == 403
+
+
 def test_chat_page_links_to_datasource_page_for_governance_users(tmp_path):
     client = _app(tmp_path)
     page = client.get("/")

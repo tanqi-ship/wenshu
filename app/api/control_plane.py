@@ -1,0 +1,76 @@
+"""Minimal control-plane HTTP contract for workspaces, layouts and migrations."""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import FastAPI, Header, Request
+from fastapi.responses import JSONResponse
+
+from app.api.errors import translate
+from app.engine.control.errors import ControlError
+from app.engine.control.repository import SqliteControlRepository
+from app.engine.principals import PrincipalError, PrincipalRegistry
+
+PrincipalHeader = Annotated[str, Header()]
+
+
+def register_control_plane_routes(
+    app: FastAPI, *, control: SqliteControlRepository, principals: PrincipalRegistry
+) -> None:
+    def govern(value: str):
+        principal = principals.resolve(value)
+        if not principal.can_govern:
+            raise PrincipalError("GOVERNANCE_FORBIDDEN", "???????????????")
+        return principal
+
+    @app.middleware("http")
+    async def control_plane_guard(request: Request, call_next):
+        path = request.url.path
+        if (
+            path == "/api/control/migrations"
+            or path.startswith("/api/control/workspaces")
+            or path.startswith("/api/control/layouts")
+        ):
+            try:
+                govern(request.headers.get("x-principal", ""))
+            except (PrincipalError, ControlError) as exc:
+                status = 401 if isinstance(exc, PrincipalError) and exc.code == "UNKNOWN_PRINCIPAL" else 403
+                error = translate(exc)
+                return JSONResponse(status_code=status, content=error.body())
+        return await call_next(request)
+
+    @app.get("/api/control/migrations")
+    def migrations(x_principal: PrincipalHeader = ""):
+        govern(x_principal)
+        return {
+            "migrations": [{"version": v, "name": n, "applied_at": at} for v, n, at in control.migrations()]
+        }
+
+    @app.get("/api/control/workspaces")
+    def workspaces(x_principal: PrincipalHeader = ""):
+        govern(x_principal)
+        return {
+            "workspaces": [
+                {"workspace_id": w.workspace_id, "name": w.name, "enabled": w.enabled}
+                for w in control.workspaces()
+            ]
+        }
+
+    @app.post("/api/control/workspaces/{workspace_id}")
+    def save_workspace(workspace_id: str, request: Request, x_principal: PrincipalHeader = ""):
+        govern(x_principal)
+        # Keep this first slice deliberately small: name comes from a query parameter, no DSN or Scope input.
+        name = request.query_params.get("name", "").strip()
+        if not name:
+            raise ControlError("INPUT_INVALID", "workspace name is required")
+        from app.engine.control.models import WorkspaceRecord
+
+        control.save_workspace(WorkspaceRecord(workspace_id, name))
+        return {"workspace": {"workspace_id": workspace_id, "name": name, "enabled": True}}
+
+    @app.get("/api/control/layouts/{domain_id}")
+    def layout(domain_id: str, x_principal: PrincipalHeader = ""):
+        govern(x_principal)
+        item = control.storage_layout(domain_id, "")
+        return {"domain_id": domain_id, "layout": item.public_view()}

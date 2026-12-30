@@ -21,6 +21,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from app.api.control_plane import register_control_plane_routes
 from app.api.datasources import register_datasource_routes
 from app.api.errors import ApiError, translate
 from app.api.governance import register_governance_routes
@@ -322,6 +323,8 @@ def create_app(
         register_governance_routes(app, governance=governance, principals=principals)
     if control is not None and datasource_connections is not None:
         register_datasource_routes(app, control=control, connections=datasource_connections)
+    if control is not None:
+        register_control_plane_routes(app, control=control, principals=principals)
     if datasource_scans is not None:
         register_scan_routes(app, scans=datasource_scans)
 

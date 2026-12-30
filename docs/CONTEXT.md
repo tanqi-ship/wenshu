@@ -403,3 +403,10 @@ L4 不负责从同名 `npl_rate` 自动判别业务口径，正确来源还由�
 - The control store now persists one validated StorageLayout per domain, covering catalog, application, session and business stores.
 - Registered-domain startup reads the persisted layout; a missing layout is created once from the legacy DomainRecord paths, then reused on later starts.
 - Layout collisions fail closed. Existing domain startup behavior remains compatible.
+
+
+## 2026-12-30 - B-4 control-plane HTTP
+
+- Added minimal control-plane routes for migration history, workspace listing/creation and persisted domain storage layouts.
+- Control-plane routes use the existing server-side `can_govern` boundary; branch principals receive 403 and no DSN or Scope is returned.
+- The next phase is C: trusted identity, workspace membership and resource authorization beyond the local demo principal registry.
