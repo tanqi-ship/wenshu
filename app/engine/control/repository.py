@@ -28,10 +28,11 @@ from app.engine.control.models import (
     ScanDiff,
     ScanJob,
     StorageLayout,
+    WorkspaceMember,
     WorkspaceRecord,
 )
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 _META_KEY = "control_schema_version"
 
 _DDL = """
@@ -45,6 +46,7 @@ CREATE TABLE IF NOT EXISTS schema_migration (
     applied_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS workspace (workspace_id TEXT PRIMARY KEY, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS workspace_member (workspace_id TEXT NOT NULL REFERENCES workspace(workspace_id), subject_id TEXT NOT NULL, role TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, PRIMARY KEY (workspace_id, subject_id));
 CREATE TABLE IF NOT EXISTS storage_layout (
     domain_id TEXT PRIMARY KEY REFERENCES domain(domain_id),
     catalog_store TEXT NOT NULL,
@@ -254,6 +256,12 @@ class SqliteControlRepository:
                 db.execute(
                     "INSERT OR IGNORE INTO schema_migration VALUES (?, ?, ?)", (3, "storage_layout", _now())
                 )
+            elif row[0] == "3":
+                db.execute("UPDATE meta SET value = ? WHERE key = ?", (str(SCHEMA_VERSION), _META_KEY))
+                db.execute(
+                    "INSERT OR IGNORE INTO schema_migration VALUES (?, ?, ?)",
+                    (4, "workspace_members", _now()),
+                )
             elif row[0] != str(SCHEMA_VERSION):
                 _fail("SCHEMA_VERSION_UNSUPPORTED", f"control schema version is unsupported: {row[0]}")
             else:
@@ -311,6 +319,40 @@ class SqliteControlRepository:
         layout = StorageLayout(domain.catalog_db, domain.app_db, domain.session_db, business_store)
         self.save_storage_layout(domain_id, layout)
         return layout
+
+    def save_member(self, member: WorkspaceMember) -> None:
+        self.initialize()
+        with self._connection(write=True) as db:
+            if (
+                db.execute(
+                    "SELECT 1 FROM workspace WHERE workspace_id = ?", (member.workspace_id,)
+                ).fetchone()
+                is None
+            ):
+                _fail("NOT_FOUND", "workspace not found")
+            db.execute(
+                "INSERT INTO workspace_member VALUES (?, ?, ?, ?, ?) ON CONFLICT(workspace_id, subject_id) DO UPDATE SET role=excluded.role, enabled=excluded.enabled",
+                (
+                    member.workspace_id,
+                    member.subject_id,
+                    member.role,
+                    int(member.enabled),
+                    member.created_at or _now(),
+                ),
+            )
+
+    def members(self, workspace_id: str) -> tuple[WorkspaceMember, ...]:
+        self.initialize()
+        with self._connection() as db:
+            rows = db.execute(
+                "SELECT * FROM workspace_member WHERE workspace_id = ? ORDER BY subject_id", (workspace_id,)
+            ).fetchall()
+        return tuple(
+            WorkspaceMember(
+                row["workspace_id"], row["subject_id"], row["role"], bool(row["enabled"]), row["created_at"]
+            )
+            for row in rows
+        )
 
     def save_workspace(self, workspace: WorkspaceRecord) -> None:
         self.initialize()

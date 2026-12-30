@@ -58,6 +58,25 @@ class WorkspaceRecord:
         _flag(self.enabled, "WorkspaceRecord.enabled")
 
 
+MEMBER_ROLES = frozenset({"viewer", "governor", "owner"})
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceMember:
+    workspace_id: str
+    subject_id: str
+    role: str = "viewer"
+    enabled: bool = True
+    created_at: str = ""
+
+    def __post_init__(self) -> None:
+        _text(self.workspace_id, "WorkspaceMember.workspace_id")
+        _text(self.subject_id, "WorkspaceMember.subject_id")
+        if self.role not in MEMBER_ROLES:
+            raise ControlError("INPUT_INVALID", f"WorkspaceMember.role must be one of {sorted(MEMBER_ROLES)}")
+        _flag(self.enabled, "WorkspaceMember.enabled")
+
+
 @dataclass(frozen=True, slots=True)
 class StorageLayout:
     """All stores required to assemble one domain runtime."""

@@ -606,3 +606,10 @@ The next slice is a minimal control-plane HTTP read/write contract for workspace
 Added minimal HTTP reads/writes for migration history and workspaces, reusing the existing governance permission boundary. Layout reads are available through the same control-plane namespace.
 
 Next: C workspace membership and trusted identity authorization.
+
+
+## C-1 - Workspace members (first slice complete)
+
+Added persisted workspace members and role validation, plus minimal control-plane HTTP list/create endpoints. Existing query Scope behavior is unchanged.
+
+Next: trusted identity to workspace membership binding and resource authorization.

@@ -69,6 +69,32 @@ def register_control_plane_routes(
         control.save_workspace(WorkspaceRecord(workspace_id, name))
         return {"workspace": {"workspace_id": workspace_id, "name": name, "enabled": True}}
 
+    @app.get("/api/control/workspaces/{workspace_id}/members")
+    def members(workspace_id: str, x_principal: PrincipalHeader = ""):
+        govern(x_principal)
+        return {
+            "members": [
+                {
+                    "workspace_id": m.workspace_id,
+                    "subject_id": m.subject_id,
+                    "role": m.role,
+                    "enabled": m.enabled,
+                }
+                for m in control.members(workspace_id)
+            ]
+        }
+
+    @app.post("/api/control/workspaces/{workspace_id}/members/{subject_id}")
+    def save_member(workspace_id: str, subject_id: str, request: Request, x_principal: PrincipalHeader = ""):
+        govern(x_principal)
+        from app.engine.control.models import WorkspaceMember
+
+        role = request.query_params.get("role", "viewer")
+        control.save_member(WorkspaceMember(workspace_id, subject_id, role))
+        return {
+            "member": {"workspace_id": workspace_id, "subject_id": subject_id, "role": role, "enabled": True}
+        }
+
     @app.get("/api/control/layouts/{domain_id}")
     def layout(domain_id: str, x_principal: PrincipalHeader = ""):
         govern(x_principal)

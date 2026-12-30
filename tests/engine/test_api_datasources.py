@@ -53,6 +53,15 @@ def test_control_plane_routes_expose_migrations_workspaces_and_layout(tmp_path):
     assert forbidden.status_code == 403
 
 
+def test_control_plane_workspace_members_are_persisted(tmp_path):
+    client = _app(tmp_path)
+    saved = client.post("/api/control/workspaces/default/members/alice?role=governor", headers=HEAD)
+    assert saved.status_code == 200
+    listed = client.get("/api/control/workspaces/default/members", headers=HEAD)
+    assert listed.json()["members"][0]["subject_id"] == "alice"
+    assert listed.json()["members"][0]["role"] == "governor"
+
+
 def test_chat_page_links_to_datasource_page_for_governance_users(tmp_path):
     client = _app(tmp_path)
     page = client.get("/")
