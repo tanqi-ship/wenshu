@@ -36,6 +36,15 @@ def _connection(payload: DataSourceRequest) -> DataSourceConnection:
     )
 
 
+def _authorize_domain_resource(
+    control: SqliteControlRepository, domain_id: str, principal_id: str, role: str = "governor"
+) -> None:
+    domain = control.domain(domain_id)
+    members = control.members(domain.workspace_id)
+    if members:
+        control.authorize_domain(domain.workspace_id, principal_id, domain_id, role)
+
+
 def register_datasource_routes(
     app: FastAPI,
     *,
@@ -49,19 +58,21 @@ def register_datasource_routes(
 
     @app.post("/api/datasources")
     def save_datasource(payload: DataSourceRequest, x_principal: PrincipalHeader = "") -> dict[str, object]:
-        del x_principal
         item = _connection(payload)
+        _authorize_domain_resource(control, item.domain_id, x_principal, "governor")
         control.save_connection(item)
         return {"datasource": item.public_view()}
 
     @app.delete("/api/datasources/{source_id}")
     def delete_datasource(source_id: str, x_principal: PrincipalHeader = "") -> dict[str, object]:
-        del x_principal
+        item = control.connection(source_id)
+        _authorize_domain_resource(control, item.domain_id, x_principal, "governor")
         control.delete_connection(source_id)
         return {"deleted": source_id}
 
     @app.post("/api/datasources/{source_id}/test")
     def test_datasource(source_id: str, x_principal: PrincipalHeader = "") -> dict[str, object]:
-        del x_principal
-        probe = connections.probe(control.connection(source_id))
+        item = control.connection(source_id)
+        _authorize_domain_resource(control, item.domain_id, x_principal, "viewer")
+        probe = connections.probe(item)
         return {"source_id": source_id, "probe": probe.public_view()}

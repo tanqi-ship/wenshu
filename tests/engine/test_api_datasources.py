@@ -158,6 +158,32 @@ def test_control_plane_me_workspaces_uses_server_principal_identity(tmp_path):
     assert response.json()["workspaces"][0]["workspace_id"] == "default"
 
 
+def test_datasource_mutation_requires_workspace_governor_when_members_exist(tmp_path):
+    client = _app(tmp_path)
+    repo = SqliteControlRepository(tmp_path / "control.sqlite")
+    repo.save_domain(
+        DomainRecord(
+            domain_id="bank-mini",
+            name="?????",
+            domain_code="bank-mini",
+            catalog_db=str(tmp_path / "catalog.sqlite"),
+            app_db=str(tmp_path / "app.sqlite"),
+            session_db=str(tmp_path / "session.sqlite"),
+            source_id="demo-domain",
+            principal_set="demo-bank",
+        )
+    )
+    repo.save_member(WorkspaceMember("default", "head-office", "viewer"))
+    payload = {
+        "source_id": "s1",
+        "domain_id": "bank-mini",
+        "kind": "sqlite",
+        "dsn": str(tmp_path / "b.sqlite"),
+    }
+    denied = client.post("/api/datasources", json=payload, headers=HEAD)
+    assert denied.status_code == 403
+
+
 def test_chat_page_links_to_datasource_page_for_governance_users(tmp_path):
     client = _app(tmp_path)
     page = client.get("/")

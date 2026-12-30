@@ -459,3 +459,9 @@ L4 不负责从同名 `npl_rate` 自动判别业务口径，正确来源还由�
 
 - Workspace member writes now require an existing owner when the workspace already has members; the first trusted local governor may bootstrap membership.
 - This keeps the demo usable while making subsequent membership changes role-controlled and deterministic.
+
+
+## 2026-12-30 - C-9 datasource resource authorization
+
+- Datasource create/delete/test now checks the owning domain workspace member when that workspace has persisted members; legacy empty-member demos remain compatible.
+- Mutations require governor role and connection tests require viewer role. DSNs remain server-side and never appear in responses.

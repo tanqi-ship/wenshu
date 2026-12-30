@@ -656,3 +656,8 @@ Added a control-plane endpoint that derives workspace membership from the server
 ## C-8 - Member-managed workspace writes (first slice complete)
 
 Added owner enforcement for workspace member writes, with a narrowly scoped first-member bootstrap for the trusted local demo principal.
+
+
+## C-9 - Datasource resource authorization (first slice complete)
+
+Connected datasource resource operations to workspace membership and minimum roles while preserving the local demo compatibility path.
