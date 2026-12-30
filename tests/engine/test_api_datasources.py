@@ -117,6 +117,36 @@ def test_control_plane_workspace_domains_list_only_member_workspace(tmp_path):
     assert "catalog_db" not in listed.text
 
 
+def test_control_plane_workspace_datasources_hide_dsn(tmp_path):
+    client = _app(tmp_path)
+    repo = SqliteControlRepository(tmp_path / "control.sqlite")
+    repo.save_domain(
+        DomainRecord(
+            domain_id="bank-mini",
+            name="?????",
+            domain_code="bank-mini",
+            catalog_db=str(tmp_path / "catalog.sqlite"),
+            app_db=str(tmp_path / "app.sqlite"),
+            session_db=str(tmp_path / "session.sqlite"),
+            source_id="demo-domain",
+            principal_set="demo-bank",
+        )
+    )
+    repo.save_connection(
+        DataSourceConnection(
+            source_id="demo-domain",
+            domain_id="bank-mini",
+            kind="sqlite",
+            dsn=str(tmp_path / "business.sqlite"),
+        )
+    )
+    client.post("/api/control/workspaces/default/members/alice?role=viewer", headers=HEAD)
+    response = client.get("/api/control/workspaces/default/datasources?subject_id=alice", headers=HEAD)
+    assert response.status_code == 200
+    assert response.json()["datasources"][0]["dsn_present"] is True
+    assert "business.sqlite" not in response.text
+
+
 def test_chat_page_links_to_datasource_page_for_governance_users(tmp_path):
     client = _app(tmp_path)
     page = client.get("/")

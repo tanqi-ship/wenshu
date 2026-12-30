@@ -70,6 +70,12 @@ def register_control_plane_routes(
         control.save_workspace(WorkspaceRecord(workspace_id, name))
         return {"workspace": {"workspace_id": workspace_id, "name": name, "enabled": True}}
 
+    @app.get("/api/control/workspaces/{workspace_id}/datasources")
+    def workspace_datasources(workspace_id: str, subject_id: str, x_principal: PrincipalHeader = ""):
+        govern(x_principal)
+        items = control.connections_for_workspace(workspace_id, subject_id)
+        return {"datasources": [item.public_view() for item in items]}
+
     @app.get("/api/control/workspaces/{workspace_id}/domains")
     def workspace_domains(workspace_id: str, subject_id: str, x_principal: PrincipalHeader = ""):
         govern(x_principal)

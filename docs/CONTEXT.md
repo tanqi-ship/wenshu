@@ -442,3 +442,8 @@ L4 不负责从同名 `npl_rate` 自动判别业务口径，正确来源还由�
 
 - Added workspace-scoped domain listing after deterministic member authorization. Responses expose only domain metadata and omit storage paths, DSNs and Scope.
 - This completes the first resource-authorization slice; trusted identity binding remains the next C step.
+
+
+## 2026-12-30 - C-6 workspace-scoped data sources
+
+- Added workspace-scoped datasource listing after member authorization. Responses use the existing public datasource view and never return DSNs or business database paths.

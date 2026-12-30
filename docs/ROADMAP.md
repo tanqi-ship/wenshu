@@ -641,3 +641,8 @@ Next: trusted identity binding and query/resource authorization integration.
 Added a workspace member-scoped domain listing endpoint with non-enumerable cross-workspace boundaries and metadata-only responses.
 
 Next: trusted identity binding and applying workspace authorization to all control-plane resources.
+
+
+## C-6 - Workspace-scoped datasource listing (first slice complete)
+
+Added member-authorized datasource metadata listing with secret-safe public responses.

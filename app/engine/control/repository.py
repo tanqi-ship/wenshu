@@ -545,6 +545,18 @@ class SqliteControlRepository:
             _fail("NOT_FOUND", "数据源不存在。")
         return _connection_from_row(row)
 
+    def connections_for_workspace(
+        self, workspace_id: str, subject_id: str
+    ) -> tuple[DataSourceConnection, ...]:
+        self.authorize_workspace(workspace_id, subject_id, "viewer")
+        self.initialize()
+        with self._connection() as db:
+            rows = db.execute(
+                "SELECT c.* FROM datasource_connection c JOIN domain d ON d.domain_id = c.domain_id WHERE d.workspace_id = ? ORDER BY c.source_id",
+                (workspace_id,),
+            ).fetchall()
+        return tuple(_connection_from_row(row) for row in rows)
+
     def connections(self, domain_id: str = "") -> tuple[DataSourceConnection, ...]:
         self.initialize()
         with self._connection() as db:
