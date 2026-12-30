@@ -72,6 +72,29 @@ def test_control_plane_authorize_member_checks_minimum_role(tmp_path):
     assert denied.status_code == 403
 
 
+def test_control_plane_domain_authorization_checks_workspace_ownership(tmp_path):
+    client = _app(tmp_path)
+    repo = SqliteControlRepository(tmp_path / "control.sqlite")
+    repo.save_domain(
+        DomainRecord(
+            domain_id="bank-mini",
+            name="?????",
+            domain_code="bank-mini",
+            catalog_db=str(tmp_path / "catalog.sqlite"),
+            app_db=str(tmp_path / "app.sqlite"),
+            session_db=str(tmp_path / "session.sqlite"),
+            source_id="demo-domain",
+            principal_set="demo-bank",
+        )
+    )
+    client.post("/api/control/workspaces/default/members/alice?role=viewer", headers=HEAD)
+    ok = client.get("/api/control/workspaces/default/domains/bank-mini/authorize/alice", headers=HEAD)
+    assert ok.status_code == 200
+    assert ok.json()["authorized"] is True
+    missing = client.get("/api/control/workspaces/other/domains/bank-mini/authorize/alice", headers=HEAD)
+    assert missing.status_code == 404
+
+
 def test_chat_page_links_to_datasource_page_for_governance_users(tmp_path):
     client = _app(tmp_path)
     page = client.get("/")

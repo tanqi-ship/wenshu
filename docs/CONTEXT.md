@@ -430,3 +430,9 @@ L4 不负责从同名 `npl_rate` 自动判别业务口径，正确来源还由�
 
 - Added a control-plane endpoint that checks a workspace member against a minimum role. Insufficient roles now map to stable HTTP 403.
 - This remains an authorization layer only; authentication and query Scope binding are still separate work.
+
+
+## 2026-12-30 - C-4 domain resource authorization
+
+- Added deterministic member-to-workspace-to-domain authorization. A member can authorize a domain only when the domain belongs to the requested workspace.
+- Cross-workspace access returns the same NOT_FOUND boundary as an unknown domain, reducing resource enumeration.

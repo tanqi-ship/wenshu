@@ -109,6 +109,24 @@ def register_control_plane_routes(
             "role": member.role,
         }
 
+    @app.get("/api/control/workspaces/{workspace_id}/domains/{domain_id}/authorize/{subject_id}")
+    def authorize_domain(
+        workspace_id: str,
+        domain_id: str,
+        subject_id: str,
+        role: str = "viewer",
+        x_principal: PrincipalHeader = "",
+    ):
+        govern(x_principal)
+        domain = control.authorize_domain(workspace_id, subject_id, domain_id, role)
+        return {
+            "authorized": True,
+            "workspace_id": workspace_id,
+            "domain_id": domain.domain_id,
+            "subject_id": subject_id,
+            "role": role,
+        }
+
     @app.get("/api/control/layouts/{domain_id}")
     def layout(domain_id: str, x_principal: PrincipalHeader = ""):
         govern(x_principal)

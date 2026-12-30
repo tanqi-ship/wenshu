@@ -454,6 +454,15 @@ class SqliteControlRepository:
             rows = db.execute("SELECT * FROM domain ORDER BY domain_id").fetchall()
         return tuple(_domain_from_row(row) for row in rows)
 
+    def authorize_domain(
+        self, workspace_id: str, subject_id: str, domain_id: str, minimum_role: str = "viewer"
+    ) -> DomainRecord:
+        self.authorize_workspace(workspace_id, subject_id, minimum_role)
+        domain = self.domain(domain_id)
+        if domain.workspace_id != workspace_id:
+            _fail("NOT_FOUND", "???????")
+        return domain
+
     def delete_domain(self, domain_id: str) -> None:
         """删除域，并连带删除它的数据源连接、扫描任务与差异。
 

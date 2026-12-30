@@ -627,3 +627,10 @@ Next: trusted identity binding at the API boundary.
 Added a deterministic API entry point for minimum workspace roles, reusing persisted members and stable 403 errors.
 
 Next: trusted identity binding and resource-level authorization.
+
+
+## C-4 - Domain resource authorization (first slice complete)
+
+Added deterministic authorization linking workspace members to domain resources, with cross-workspace access denied as NOT_FOUND.
+
+Next: trusted identity binding and query/resource authorization integration.
