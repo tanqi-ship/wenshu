@@ -702,3 +702,21 @@ WHERE/HAVING/JOIN ON/CASE/FILTER 等条件均检查；窗口控制不当标识�
 递归机构输出、相关作用域、LATERAL 表值参数和多源歧义不能确认时 fail-closed；不建设通用血缘平台。
 非精确匹配报 ORG_MATCH_NOT_EXACT，来源不明报 ORG_MATCH_SOURCE_UNRESOLVED。
 独立规则证明匹配形状，不证明编码登记、业务唯一性、默认口径正确或完整权限无遗漏；这些仍需知识及结果测试。
+# 统一控制平面目标架构
+
+控制平面不是把所有数据塞进一个文件，而是统一管理资源身份、归属、装配和生命周期：
+
+```text
+control plane
+  tenant / workspace / member / datasource / catalog binding
+  semantic publication / query run index / audit index / storage layout
+        │
+        ├── catalog store：物理目录、语义草稿、不可变 revision
+        ├── application store：聊天线程、消息、答案摘要、审计明细
+        ├── session store：澄清状态、CAS、上下文
+        └── business store：业务表，只读
+```
+
+控制面记录各资源的稳定 ID、所属工作区、当前发布版本、存储位置和状态；运行时必须从显式注入的控制仓储加载这些事实，不能按工作目录猜路径或静默回退到默认域。不同存储可以保持物理分离，但必须由同一控制面配置装配，并有可重复的初始化、迁移、升级和恢复流程。
+
+B 阶段先完成装配边界，再定义资源模型和迁移器；不在没有 ADR 和失败恢复测试的情况下把现有 catalog/app/session 表合并。

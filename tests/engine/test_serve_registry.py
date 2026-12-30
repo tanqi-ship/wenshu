@@ -74,6 +74,7 @@ def _build(env: SimpleNamespace):
         domain=record,
         connection=connection,
         cassettes=[Path(path) for path in record.cassettes],
+        control=env.control,
     )
 
 
@@ -93,6 +94,18 @@ def test_registry_hit_assembles_from_record(tmp_path) -> None:
     response = client.post("/api/ask", json={"question": "2026年4月末全行贷款余额是多少？"}, headers=HEAD)
     assert response.status_code == 200, response.text
     assert response.json()["result"]["rows"] == [[20210000.0]]
+
+
+def test_registered_app_requires_the_callers_control_repository(tmp_path) -> None:
+    env = _register_bank(tmp_path)
+    record = env.control.domain("bank-mini")
+    connection = env.control.connection(record.source_id)
+    with pytest.raises(ValueError, match="control"):
+        build_registered_app(
+            domain=record,
+            connection=connection,
+            cassettes=[Path(path) for path in record.cassettes],
+        )
 
 
 def test_demo_questions_cover_both_domains_and_unknown_is_empty() -> None:
@@ -167,6 +180,7 @@ def test_registry_fails_when_catalog_not_published(tmp_path) -> None:
             domain=record,
             connection=control.connection("demo-domain"),
             cassettes=DEFAULT_CASSETTES,
+            control=control,
         )
 
 
@@ -178,6 +192,7 @@ def test_registry_fails_when_cassette_missing(tmp_path) -> None:
             domain=record,
             connection=env.control.connection("demo-domain"),
             cassettes=[tmp_path / "missing-cassette.json"],
+            control=env.control,
         )
 
 

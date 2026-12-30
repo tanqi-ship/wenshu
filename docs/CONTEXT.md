@@ -19,6 +19,12 @@
 
 ---
 
+## 2026-12-30 Product target and B-1
+
+- The agreed goal is a complete configurable, multi-domain, permission-controlled semantic query product, not only a showcase prototype. Full scope and the B-H roadmap are in `docs/PRODUCT.md`.
+- Bank and Chinook are validation domains, not the product boundary. The target chain is data-source onboarding -> physical catalog -> semantic modeling/publication -> query -> deterministic compiler/controlled Agent -> independent validation -> read-only execution -> answer/session/audit/evaluation/deployment.
+- B-1 has started: `build_registered_app` no longer creates a fixed `build/control.sqlite` internally. The caller must inject `SqliteControlRepository`; the CLI, datasource routes and scan routes reuse the same instance. This slice does not merge catalog, app, session and business databases.
+
 ## 一、这个项目是什么（以及不是什么）
 
 **wenshu = 一个独立运行的银行语义问数系统：自己建立和治理最小语义层，两条路由（确定性编译器 / ReAct agent）共享它。**

@@ -360,6 +360,7 @@ def build_registered_app(
     domain: DomainRecord,
     connection: DataSourceConnection,
     cassettes: Sequence[Path],
+    control: SqliteControlRepository | None = None,
     max_rounds: int = 2,
     real_llm: LLMClient | None = None,
 ) -> FastAPI:
@@ -390,7 +391,8 @@ def build_registered_app(
         SqlitePhysicalRepository(catalog_db),
         source_id=domain.source_id,
     )
-    control = SqliteControlRepository(Path("build/control.sqlite"))
+    if control is None:
+        raise ValueError("Registered assembly requires an explicit control repository.")
     control.initialize()
     # 银行演示域才自动 seed 业务库；其他域的业务数据由使用者自备。
     business_db = Path(connection.dsn)
@@ -535,6 +537,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 domain=record,
                 connection=connection,
                 cassettes=[Path(path) for path in record.cassettes],
+                control=SqliteControlRepository(control_db),
                 real_llm=real_llm,
             )
         except (RuntimeError, LoadingError, ExecutionError, ControlError, OSError, ValueError) as exc:
