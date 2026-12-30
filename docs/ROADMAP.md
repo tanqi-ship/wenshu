@@ -666,3 +666,8 @@ Connected datasource resource operations to workspace membership and minimum rol
 ## C-10 - Scan resource authorization (first slice complete)
 
 Connected scan job creation, reading and application to workspace member roles while preserving the local demo compatibility path.
+
+
+## C-11 - Server-derived resource lists (first slice complete)
+
+Added principal-derived domain and datasource listing endpoints to reduce client-declared ownership.

@@ -471,3 +471,9 @@ L4 不负责从同名 `npl_rate` 自动判别业务口径，正确来源还由�
 
 - Scan create/apply now require governor authorization for the owning domain workspace when members exist; scan reads require viewer authorization.
 - Legacy empty-member demo workspaces remain compatible.
+
+
+## 2026-12-30 - C-11 server-derived resource lists
+
+- Added `/api/control/me/domains` and `/api/control/me/datasources`, deriving the subject from `X-Principal` and listing only that principal's enabled workspace resources.
+- Subject query parameters remain only on compatibility endpoints; the new paths use server-derived identity.

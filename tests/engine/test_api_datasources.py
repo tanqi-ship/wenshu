@@ -184,6 +184,38 @@ def test_datasource_mutation_requires_workspace_governor_when_members_exist(tmp_
     assert denied.status_code == 403
 
 
+def test_control_plane_me_resource_lists_derive_subject_from_principal(tmp_path):
+    client = _app(tmp_path)
+    repo = SqliteControlRepository(tmp_path / "control.sqlite")
+    repo.save_domain(
+        DomainRecord(
+            domain_id="bank-mini",
+            name="?????",
+            domain_code="bank-mini",
+            catalog_db=str(tmp_path / "catalog.sqlite"),
+            app_db=str(tmp_path / "app.sqlite"),
+            session_db=str(tmp_path / "session.sqlite"),
+            source_id="demo-domain",
+            principal_set="demo-bank",
+        )
+    )
+    repo.save_connection(
+        DataSourceConnection(
+            source_id="demo-domain",
+            domain_id="bank-mini",
+            kind="sqlite",
+            dsn=str(tmp_path / "business.sqlite"),
+        )
+    )
+    repo.save_member(WorkspaceMember("default", "head-office", "owner"))
+    domains = client.get("/api/control/me/domains", headers=HEAD)
+    datasources = client.get("/api/control/me/datasources", headers=HEAD)
+    assert domains.status_code == 200 and domains.json()["domains"][0]["domain_id"] == "bank-mini"
+    assert (
+        datasources.status_code == 200 and datasources.json()["datasources"][0]["source_id"] == "demo-domain"
+    )
+
+
 def test_chat_page_links_to_datasource_page_for_governance_users(tmp_path):
     client = _app(tmp_path)
     page = client.get("/")

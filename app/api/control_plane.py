@@ -81,11 +81,42 @@ def register_control_plane_routes(
         control.save_workspace(WorkspaceRecord(workspace_id, name))
         return {"workspace": {"workspace_id": workspace_id, "name": name, "enabled": True}}
 
+    @app.get("/api/control/me/datasources")
+    def my_datasources(workspace_id: str = "", x_principal: PrincipalHeader = ""):
+        principal = principals.resolve(x_principal)
+        if workspace_id:
+            items = control.connections_for_workspace(workspace_id, principal.principal_id)
+        else:
+            items = tuple(
+                item
+                for workspace in control.workspaces_for_subject(principal.principal_id)
+                for item in control.connections_for_workspace(workspace.workspace_id, principal.principal_id)
+            )
+        return {"datasources": [item.public_view() for item in items]}
+
     @app.get("/api/control/workspaces/{workspace_id}/datasources")
     def workspace_datasources(workspace_id: str, subject_id: str, x_principal: PrincipalHeader = ""):
         govern(x_principal)
         items = control.connections_for_workspace(workspace_id, subject_id)
         return {"datasources": [item.public_view() for item in items]}
+
+    @app.get("/api/control/me/domains")
+    def my_domains(workspace_id: str = "", x_principal: PrincipalHeader = ""):
+        principal = principals.resolve(x_principal)
+        if workspace_id:
+            domains = control.domains_for_workspace(workspace_id, principal.principal_id)
+        else:
+            domains = tuple(
+                d
+                for workspace in control.workspaces_for_subject(principal.principal_id)
+                for d in control.domains_for_workspace(workspace.workspace_id, principal.principal_id)
+            )
+        return {
+            "domains": [
+                {"domain_id": d.domain_id, "name": d.name, "domain_code": d.domain_code, "enabled": d.enabled}
+                for d in domains
+            ]
+        }
 
     @app.get("/api/control/workspaces/{workspace_id}/domains")
     def workspace_domains(workspace_id: str, subject_id: str, x_principal: PrincipalHeader = ""):
