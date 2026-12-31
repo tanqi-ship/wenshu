@@ -544,7 +544,7 @@ demo_ask 与 trace_compile 可运行。独立样本 B001=100，代码前缀误�
 - 归因分析、图表、指标卡、导出
 - 向量检索与重排（ADR-0002 已论证：先量出纯规则能到多少，再决定）
 
-## B · 控制平面统一（B-1、B-3～B-5 已完成；B-2 剩租户归属待部署形态决策）
+## B · 控制平面统一（✅ 已关闭：B-1～B-5 落地，多租户 tenant 模型经用户决策不做）
 
 **目标**：让控制面成为平台装配、资源归属、发布元数据和运行索引的唯一事实入口，同时保留业务数据与高敏感/高频运行数据的适当存储边界。
 
@@ -557,7 +557,7 @@ demo_ask 与 trace_compile 可运行。独立样本 B001=100，代码前缀误�
 
 **验收**：`tests/engine/test_serve_registry.py` 全部通过；注册域启动、数据源注册和扫描使用同一控制库。
 
-### B-2 · 控制面资源模型（部分切片完成：workspace 归属已落地；租户归属需先按 `DECISIONS.md` 未决项确定单体/多实例部署形态；运行与审计索引按 `StorageLayout` 只读访问各域库，不在控制库重复建外键）
+### B-2 · 控制面资源模型（✅ 已关闭：workspace/成员归属已落地；多租户 tenant 模型经用户 2026-12-31 明确决策不做，运行与审计索引按 `StorageLayout` 只读访问各域库）
 
 定义租户、工作区、资源归属、数据源、语义资产、发布版本、查询运行和审计索引之间的稳定 ID 与外键，不先引入登录系统。覆盖初始化、重复执行、升级和失败恢复。
 
@@ -704,6 +704,46 @@ Control-store initialization/migration now runs inside an explicit `BEGIN IMMEDI
 - B-4 audit slice: control schema v5 adds `control_audit_log` written in the same transaction as workspace/member/member-state/layout/datasource repository mutations (optional `audit=` parameter). `NewControlAudit` enforces a non-sensitive whitelist (no DSN/Scope/SQL/token keys); actor is always server-derived `subject_id`. Read via governed `GET /api/control/audit-summaries`. See ADR-0051.
 - `POST /api/control/member-state/...` tightened to strict workspace `owner` membership (no empty-workspace bootstrap on member-state, guarded by middleware before `enabled` bool validation). Local `head-office` must be an owner member of the workspace to toggle member state. See ADR-0050.
 - JWT frontend entry: identity adapters expose `frontend_auth_mode` (`local` / `jwt`) surfaced on `/api/demo`. Chat page shows a masked token input in `jwt` mode (stored only in `sessionStorage` key `wenshu.jwtToken`, verified via `/api/control/me/identity` and `/api/threads` before persisting, clearable) and sends `Authorization: Bearer` via pure `buildAuthHeaders` (never mixes `X-Principal` in jwt mode, never leaks token in local mode). Other pages attach Bearer from `sessionStorage` when present; server `IdentityProvider` still decides which header to trust. Browser redirect login flow and real browser walk-through were not performed (node syntax and pure-function behavior tests only).
+
+## N · 本体图谱与双引擎升级（2026-12-31 定调的新主线，顺序优先于旧 D/E/F 收尾）
+
+**方向定调**：不做多租户 tenant；本体参考 NVIDIA Auto Ontology（Apache-2.0）的 `OntologyGraph` 建模并与 `MetricDef` 共存但发布强制校验一致性（ADR-0053）；模型生成 SQL 正式成为引擎 B，采用独立 AST Scope 安全重写与独立 L4 fail-closed（ADR-0054）；引入 LangGraph/LangChain 编排引擎 B、pgvector 向量存储与云端 Embedding/Reranker 混合检索（ADR-0055）；前端迁移 React 19 + Vite + Tailwind/shadcn/ui（ADR-0056）。
+
+### N-1 · OntologyGraph 数据模型与版本快照存储（待开始）
+
+实现 `Term`、`ColumnAttribute`、`SQLAttribute`、`SemanticFK` 及认证/血缘元数据的 frozen dataclass 模型、严格 `from_mapping`（未知键拒绝）与内容哈希；接入 `catalog.sqlite` 草稿与不可变 `revision` 快照表（组件账本 `catalog.ontology` v1，`run_migrations` 单事务迁移）；与现有 `SemanticCatalog` 在同一 `catalog_revision` 下加载与发布/回滚，旧库无本体时按显式初始化规则处理。
+
+**验收**：模型单元测试、组件迁移升级/重复执行/失败回滚测试、同一 revision 快照本体读回逐字段等价、旧库兼容测试全过。
+
+### N-2 · MetricDef 显式映射与发布一致性门禁（待开始）
+
+定义 `OntologyGraph` 到 `MetricDef` / `DimensionDef` 的显式映射及“纯引擎 B 扩展”显式标签；在发布事务切指针前强制校验映射唯一性、`SQLAttribute.expression` 与 `MetricDef.formula` 经 `sqlglot` 规范化后结构等价、引用物理列与维度层级/关系基数一致、已认证字段不被自动重生成覆盖。不一致返回稳定错误码并整笔拒绝。
+
+**验收**：注入分叉表达式、错误列映射、未映射指标、篡改认证内容等对抗测试均拒绝发布且线上版本不变；银行演示域本体初始草稿 + 现有 MetricDef 映射可通过发布与黄金 31/31 回归。
+
+### N-3 · pgvector 与云端向量/重排混合检索（待开始）
+
+Docker Compose 新增 `pgvector/pgvector:pg17` 服务（宿主端口避开 5432/5433/5434）；接入 pgvector 向量表，向量按 `catalog_revision`、实体类型、模型名与内容哈希隔离且可从 `catalog.sqlite` 快照重建；实现云端 OpenAI 兼容 Embedding 与 `/rerank` Reranker 适配器（测试用确定性 Fake，真实 DSN 走 `db` marker）；实现 `retrieve`：关键词/同义词召回 + 向量召回 → Reranker 精排（已认证精确命中保底）→ SemanticFK BFS Join 路径扩展；落实 ADR-0002 码值精确匹配与不用向量距离判可答原则。
+
+**验收**：Fake 模式离线单测覆盖召回合并/精排/保底/图扩展与可重建性；本机真实 pgvector 容器集成测试通过。
+
+### N-4 · React 前端工程与双角色工作台（待开始）
+
+新建 `web/`（React 19 + TS + Vite + Tailwind/shadcn + React Query + Router），FastAPI 托管 `web/dist` 并配 SPA fallback，Dockerfile 改多阶段构建，CI 加前端构建/Vitest，引入 Playwright 做本地浏览器自动验收。普通用户聊天工作台：AnswerComposer 确定性口径说明与假设卡、ECharts 图表切换、上下文条件标签、追问改写（快模型角色）、SSE 节点进度、CSV 导出与反馈。管理端三区：数据接入（含 DSN 改安全引用）、React Flow 本体图谱工作台（编辑/映射/认证/关系路径高亮/自动草稿辅助）、发布治理与运行（成员角色与行级 Scope 配置页面化替代代码写死 profile、运行与拒答分析看板）。
+
+**验收**：Vitest 与 Playwright 关键流程（登录/提问出数与口径卡/导出、本体节点编辑与认证保存、发布成功与分叉拒绝提示）通过；Docker 镜像多阶段构建并健康检查通过。
+
+### N-5 · 引擎 B 模型 SQL 正式化与双引擎统一问数（待开始）
+
+独立 AST Scope 安全重写器（SQLite/PostgreSQL，基表安全子查询重写，不支持结构 fail-closed）+ 独立 L4 文本重解析校验器 + 权限绕过对抗集；LangGraph 固定拓扑 StateGraph（retrieve / run_sql / submit 工具、预算硬上限、fanout 首拒拦截、0 行值域核对、`assumptions` 披露、SqliteSaver checkpoint）与 L2/统一问数分流接线；审计与运行状态标记来源引擎。
+
+**验收**：全部权限绕过对抗用例零越权通过、Fake ChatModel 离线图测试覆盖重试预算与失败路径、真实模型在 SQLite 与 PostgreSQL 复杂问题上跑通对照验收并如实报告准确率。
+
+---
+
+## 旧字母阶段（D/E/F/H 中尚未完成的部分，按上面 N 主线之后按需拾取）
+
+以下旧字母块保留作背景索引；`PRODUCT.md` 第 5 节描述的是早期阶段划分，最新执行顺序以上方 **N 阶段** 和第 6 节当前切片为准。B-3/B-4/B-5 与 B-2 已完成/关闭状态以上方 B 区小节为准。
 
 ## B-4 closure and G probe starter - Cross-domain query-run status contract and health/readiness endpoints
 

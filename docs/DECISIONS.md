@@ -7,7 +7,7 @@
 
 ## ADR-0001：不使用 LangGraph（也不使用任何 agent 框架）
 
-**状态**：已接受（2026-11-17）
+**状态**：已接受（2026-11-17）；其中“不使用 LangGraph / LangChain”的框架禁令已由 **ADR-0055** 部分修订（引擎 B 限定引入框架，确定性门禁与引擎纯函数不依赖框架类型的内核保留）
 **决策**：编排层用普通的 Python 显式状态机，不引入 LangGraph / LangChain。
 
 ### 背景
@@ -63,7 +63,7 @@ LangGraph 的 checkpointer 会变成第二套状态存储，且序列化到 Post
 
 ## ADR-0002：检索用「混合召回 + 重排」，但不用向量距离判"能不能答"
 
-**状态**：已接受，实现细节待 Step 2 校准
+**状态**：已接受；概念级 embedding 召回、值级精确匹配与 cross-encoder 重排原则保留，原“不需要向量数据库、numpy 暴力余弦”的实现选型由 **ADR-0055** 调整为 **pgvector**
 **决策**：
 
 1. **要** embedding 模型——用于**概念级召回**（哪个指标 / 哪个维度 / 哪张表）
@@ -840,7 +840,7 @@ AI 会话不主动做这三件事，也不自行合并 PR。
 
 ## ADR-0017：双路由——确定性编译为主路径，ReAct agent 为受控第二路径，路由由 L2 门禁决定
 
-**状态**：2026-11-30 确认双路由方向。Agent 直接生成 SQL 的方案仍待决。
+**状态**：2026-11-30 确认双路由方向；其中“路由 B 只能提交 Intent、Agent 直接生成 SQL 待决”已由 **ADR-0054** 修订（引擎 B 允许模型生成 SQL，但必须经独立 AST Scope 重写与独立 L4 fail-closed）
 **决策**：
 
 1. 长期目标是两条路由共享同一份语义层：**路由 A** 现有的确定性编译链路（`Intent → 编译 → 校验 → 执行`）；
@@ -1673,3 +1673,54 @@ BL-015/BL-016 和 EX-019 的抽取早就正确：模型输出 `top_n` 且不填 
   4. **只读控制面可见性**：`GET /api/control/runtime-migrations?domain_id=...` 经 `govern` 门禁与 middleware 先拦，按目标域的 `StorageLayout`（未物化时用 domain 字段且不自动写快照）以 `mode=ro` 只读检查三类库；文件不存在报告 `missing`，未初始化报告 `uninitialized`，GET 绝不建库建表。
 - 后果：所有运行库迁移现在可统一查询、原子执行并具备旧库兼容回填；各数据库文件与原有版本键保持不变。物理目录原 `initialize` 中的 `executescript` 非事务写法一并消除。
 - 翻案条件：若未来某组件 schema 版本升级为破坏性且不可幂等修复的变更，需在对应 `MigrationStep.apply` 内提供带前置结构断言的迁移并补升级/回滚测试；合并数据库文件仍须另开 ADR。
+
+## ADR-0053：引入参考 Auto Ontology 的 OntologyGraph 本体层，与 MetricDef 共存且发布时强一致性校验
+
+- 状态：已接受（2026-12-31，用户明确拍板方案 1A 及防分叉约束）。
+- 背景：现有 `SemanticCatalog`（`MetricDef` / `DimensionDef` / `RelationDef` / `ReportDef`）本质是扁平指标口径目录，缺少业务概念（Term）、概念到物理表列的属性映射、命名 SQL 口径表达式的统一组织以及人工认证机制；难以同时支撑标准指标编译和面向复杂问题的模型推理生成 SQL。用户要求本体参考本机 `D:\projecct\auto-ontology`（NVIDIA Auto Ontology，Apache-2.0）建模，同时不做通用本体平台。
+- 决策：
+  1. **本体图谱 `OntologyGraph` 核心元素**：`Term`（概念名、业务描述、同义词、`name_certified`/`description_certified` 认证标记）、`ColumnAttribute`（属性名、描述、数据类型、绑定物理表与列、认证标记、所属 Term）、`SQLAttribute`（命名 SQL 口径表达式、单位/可加总性等业务元数据、描述、来源类型、认证标记、所属 Term）、`SemanticFK`（源物理列到目标 Term 属性/概念的关联边、是否用于 Join 路径 `use_in_join_paths`、桥接/多对多标记、方向与基数）以及到物理表列的血缘信息。不引入 RDF/OWL/SPARQL 重型栈与图数据库。
+  2. **与 MetricDef 共存（方案 1A）**：不废除 `MetricDef` / `DimensionDef` 和 L3 编译器（引擎 A 保持兼容）；`OntologyGraph` 作为独立语义层数据结构，与 `SemanticCatalog` **绑定在同一个不可变 `catalog_revision` 中**一起写入快照、一起发布、一起回滚。存储落在 `catalog.sqlite`，使用组件迁移账本新增 `catalog.ontology` 组件，不改合并数据库文件边界。
+  3. **禁止静默分叉硬约束**：本体图谱与 `MetricDef` 之间必须维护显式映射（`SQLAttribute ↔ MetricDef`、`ColumnAttribute ↔ DimensionDef` 或显式声明为“仅引擎 B 可用的纯本体扩展”），发布门禁在切指针前做确定性校验：① 映射对象存在且唯一，无未声明的二义多对一映射；② 映射到 `MetricDef` 的 `SQLAttribute` 表达式与 `MetricDef.formula` 经 `sqlglot` 解析规范化后结构等价，引用列落在物理目录及属性映射内；③ 映射的列属性与 `DimensionDef` 的层级/列定义一致；④ `SemanticFK` 两端表列真实存在，基数与方向声明不与 `RelationDef` 或物理证据矛盾。任一校验不过则**整笔拒绝发布**，绝不静默二选一覆盖。
+  4. **认证（Certify）与覆盖保护**：区分机器/规则生成的草稿与人工确认（`certified` 标记及认证元数据）；后续自动生成或导入只更新未认证草稿，不得静默覆盖已人工认证的名称、描述、口径表达式或映射；修改已映射对象必须显式同步映射，否则发布门禁拦截。
+  5. **许可与实现边界**：仅借鉴 Auto Ontology 的概念模型与工具门禁思想，代码自行实现，不复制其源文件；在文档中注明概念参考来源 NVIDIA Auto Ontology（Apache-2.0）。权限 `Scope` 不写入本体业务定义（沿用 ADR-0004 边界）。
+- 后果：引擎 A 与引擎 B 共享同一版本、同一套口径语义，长期不会出现“编译器一套指标口径、模型 Prompt 另一套指标口径”；代价是发布门禁增加了一组确定性一致性检查，本体草稿编辑后必须完成映射或标记纯扩展才能发布。
+- 翻案条件：若未来 `MetricDef` 在功能上完全被本体 `SQLAttribute` 覆盖且迁移成本可控，可另开 ADR 将二者合并为单一模型；放弃发布一致性校验不允许作为翻案选项。
+
+## ADR-0054：双引擎正式架构——引擎 B 模型 SQL 采用 AST Scope 安全重写与独立 L4 fail-closed（修订 ADR-0017 与 ADR-0004 相关边界）
+
+- 状态：已接受（2026-12-31，用户明确确认方案 2A 及重写器/L4 独立、RLS 不作主路径约束）。
+- 背景：`Intent` 结构只覆盖预登记指标/维度/筛选等有限形状，导致确定性编译器（及原 ADR-0017 中“提交 Intent 给 L3”的路由 B）在复杂多步分析（多阶段 CTE、嵌套窗口、非预登记组合口径、复杂留存/漏斗等）上存在表达力天花板。现有 `explore_sql.py` / `/api/explore` 实验虽验证了模型直写 SQL 处理复杂问题的可行性，但硬编码仅限 PostgreSQL、Chinook 固定表和全权限身份 `chinook-manager`（`scope.row_policies` 与 `scope.columns` 必须为空），**没有行级/列级权限保护**，不能开放给普通用户。本条正式修订 ADR-0001/0004/0017 中“默认 SQL 只在 L3 生成、Agent 只能提交 Intent”的限制。
+- 决策：
+  1. **正式双引擎**：引擎 A（L3 确定性编译器）承担标准口径 Intent 可表达问题；引擎 B（本体增强模型 SQL Agent）承担超出 Intent 覆盖的复杂问题或用户主动选择的探索问题。引擎 B 在完成权限收口与对抗验收后向普通用户开放；每次结果显式标注来源引擎并绑定 `catalog_revision`，审计仍遵循最小留存（不存 SQL 原文和 Scope 原文）。
+  2. **AST 安全重写器（方案 2A）**：独立新模块用 `sqlglot` 将模型 SQL 中所有受权限约束的物理基表引用重写为已按当次 `Scope.row_policies` 过滤行、按 `Scope.columns` 限制列投影的安全子查询并保留原别名（使 CTE、子查询、JOIN、UNION 内部引用的均为已过滤数据）；严格核对表/列白名单。对不支持或无法证明权限不可绕过的结构（首批明确排除递归 CTE、无法安全重写的相关子查询/LATERAL 引用、动态表名函数、带写操作/多语句等）一律 **fail-closed 拒绝**。
+  3. **重写器与 L4 严格独立**：重写器模块与 L4 校验模块代码和内部函数完全分离。L4 **只接收重写后的 SQL 文本**，自行重新 `sqlglot.parse` 生成新 AST（不接收重写器的内存 AST 对象），独立验证：单条只读 SELECT、节点白名单、表/列存在与授权、所有受限基表均处于符合当次 `Scope` 的安全包装内、禁止未过滤受限表出现在任何嵌套层级、无 `SELECT *` 越权列泄露、JOIN ON 合法性及 fanout 风险。L5 执行器只执行 L4 返回的那份 SQL 文本。
+  4. **方言范围与 RLS 定位**：首批支持 SQLite 与 PostgreSQL（`sqlglot` 解析方言分别为 `sqlite` 与 `postgres`，业务配置标识沿用 `postgresql`），替代原实验仅限 PostgreSQL 的限制。**PostgreSQL RLS 不作为主路径**，仅保留为未来可选部署增强位，核心权限证明不依赖数据库角色配置。
+  5. **对抗测试硬门禁**：引擎 B 向带行/列权限用户开放前，必须通过覆盖 `UNION` 拼接未过滤表、子查询/CTE 别名遮蔽绕过、自连接漏包裹、OR 优先级逃逸、跨库/schema 限定绕过、大小写与引号差异、未授权列泄露、多语句注入、超时与超大结果截断的权限对抗测试；任何一项未通过即保持引擎 B 仅对无行策略的全权限治理账号开放。
+- 后果：复杂问题的表达能力不再受限于 Intent 固定形状，同时保留 wenshu 区别于纯 LLM Text-to-SQL 产品的行/列级权限安全底线；代价是需要投入一套严谨的双方言 AST 安全重写与独立验证实现及大量对抗测试。
+- 翻案条件：若某类新 SQL 语法暂时无法在 AST 层证明权限安全，只能扩大拒绝清单或新增确定性重写规则并补对抗测试，不允许改为信任模型自觉或仅做正则关键字过滤。PostgreSQL RLS 如需转主路径必须另开 ADR。
+
+## ADR-0055：引入 LangGraph/LangChain 编排引擎 B，落地云端向量/重排混合检索并使用 pgvector（修订 ADR-0001，调整 ADR-0002 存储实现）
+
+- 状态：已接受（2026-12-31，用户明确选择 LangGraph/LangChain、pgvector、云端 API 向量/重排适配器）。
+- 背景：项目定位为**个人学习与作品项目**（用户 2026-12-31 明确不考虑内网约束，技术选型以功能先进性与作品丰富度为目标），ADR-0001 中以“银行三五年长周期团队维护”为由拒绝框架的前提已变化，且引擎 B 需要多步工具循环、失败修正、可观测状态图与断点恢复。ADR-0002 早已批准“概念级 embedding 召回 + cross-encoder 重排”原则但一直未落地（`.env.example` 已预留 `WENSHU_EMBED_*`）；用户选择向量存储用 pgvector，Embedding 与 Reranker 生产只实现云端 API 适配器。
+- 决策：
+  1. **框架引入与版本锁定**：在 `pyproject.toml`/`uv.lock` 中引入 `langgraph`、`langchain-core`、`langchain-openai`、`langchain-postgres`、`langgraph-checkpoint-sqlite` 及 `pgvector`。引擎 B 用 LangGraph `StateGraph` **固定拓扑**编排（检索 → 起草 SQL → 重写+L4 门禁 → 执行/修正 → 生成回答），条件边由确定性节点输出状态决定；设硬预算（最大模型轮次、最大 SQL 尝试次数、单次查询超时），绝不让模型决定跳过校验或无限重试。
+  2. **框架隔离与状态边界**：编译器、AST 重写器、L4 校验器、Scope 等引擎层纯函数**严禁 import LangChain/LangGraph 类型**（保留 ADR-0001“引擎层不认识框架，框架才可能被替换”的内核）。LangGraph 代码集中在独立编排包（如 `app/agent_graph/`）。聊天线程/消息业务事实仍由现有 chat 仓储管理；LangGraph checkpoint 存独立 SQLite 文件，仅用于循环断点恢复与调试回放，不作为业务状态唯一真相源。
+  3. **模型角色与测试替身**：主推理模型通过 `ChatOpenAI` 使用 `WENSHU_LLM_BASE_URL`/`WENSHU_LLM_MODEL`/`WENSHU_LLM_API_KEY`（OpenAI 兼容接口）；增设快模型角色（`NON_REASONING`，对应 `WENSHU_FAST_LLM_*` 环境变量，缺省回退主模型）用于追问改写与图表建议。测试使用 `FakeListChatModel` 或基于现有 cassette 回放机制的测试 ChatModel，保证默认 `pytest` 无 API Key、无网络可确定性通过。L1 现有 `LLMClient` 暂保持原接口不动以守住已有黄金/回放门禁。
+  4. **混合检索管线（落实 ADR-0002 核心原则）**：Embedding 只用于概念级召回（Term、ColumnAttribute、SQLAttribute、物理表），机构号/码值等值级映射仍只能精确等值或登记别名确认；向量距离绝不用于判定“可答/不可答”。在线 `retrieve` 采用**同义词/关键词召回 + 向量 KNN 召回合并去重 → cross-encoder Reranker 精排（候选超阈值时启用，已认证精确命中保底不被相似口径词挤掉）→ 沿 SemanticFK 图 BFS 扩展关联概念与 Join 路径**。
+  5. **pgvector 索引定位与云端适配**：向量库存 **pgvector**（PostgreSQL 扩展，新增 `pgvector/pgvector:pg17` Compose 服务容器；本地开发需先启动该容器）。pgvector 中向量按 `catalog_revision`、实体类型、Embedding 模型名做元数据过滤，**本体权威事实仍在 `catalog.sqlite` 发布快照中，pgvector 只是可丢弃重建的向量索引**（按内容哈希复用未变更向量，避免重复调用 API）。Embedding 与 Reranker 生产仅实现云端 API 适配器（`WENSHU_EMBED_*` 与新增 `WENSHU_RERANK_*`），测试提供确定性 Fake 实现与内存向量桩，真实 pgvector 集成测试使用 `db` marker 在提供测试 DSN 时运行。
+- 后果：引擎 B 获得业界主流的图编排、混合检索和可观测追踪能力，作品技术栈丰富度显著提升；代价是引入 LangChain 生态依赖与 LangGraph 状态序列化约束，并要求本地/部署环境运行一个 pgvector 容器（Docker Compose 默认栈可一并拉起，默认离线测试不依赖它在线）。
+- 翻案条件：若后续发现 pgvector 运维负担过重，可新增其他向量存储适配实现，但必须保持“向量索引非权威事实、可按快照重建”与 ADR-0002 四条原则不变；框架边界隔离被打破须重新评审。
+
+## ADR-0056：前端迁移至 React 19 + TypeScript + Vite + Tailwind/shadcn/ui，Docker 多阶段构建
+
+- 状态：已接受（2026-12-31，用户明确选择使用前端框架与 Tailwind + shadcn/ui 风格，不再维持原生单文件 HTML 路线）。
+- 背景：现有 5 个原生 HTML 单文件页面开发快但交互与视觉表现力有限，难以承载现代聊天工作台（多卡片、图表切换、上下文标签、SSE 进度）与专业本体图谱编辑器（节点连线、详情抽屉、认证状态管理）。本机已具备 Node v22.23.2 与 npm 10.9.8，用户为个人项目不受内网限制。
+- 决策：
+  1. **技术栈**：在仓库根目录新建 `web/`（独立于旧 `frontend/`，渐进迁移），采用 React 19、TypeScript、Vite、Tailwind CSS、shadcn/ui（Radix UI 底座）与 `lucide-react` 图标；数据请求与路由用 `@tanstack/react-query` 与 `react-router-dom`；本体图谱用 `@xyflow/react`（React Flow）配合 `dagre` 自动布局；结果图表用 Apache ECharts（自封装薄 React 组件）。
+  2. **页面结构**：普通用户仅看到聊天工作台（对话流、ECharts 图表与表格切换、确定性口径解释与假设卡、上下文条件标签、可点选澄清/拒答建议、历史会话与 CSV 导出、反馈入口），管理端入口仅对有治理权限角色显示；管理端收敛为三区——数据接入（连接、凭据引用、扫描与物理差异）、本体图谱工作台（图谱编辑、映射、同义词与认证、关系/Join 路径高亮）、发布治理与运行（版本对比/发布/回滚、成员角色与行级权限配置页面化、查询运行/拒答分析与系统状态）。
+  3. **联调、构建与部署**：开发期 Vite dev server 将 `/api` 代理到 FastAPI（`127.0.0.1:8000`）；生产由 `npm run build` 产出 `web/dist` 并由 FastAPI 同源托管（非 `/api` 路径走 SPA fallback）。`Dockerfile` 改为多阶段构建（第一阶段 Node 镜像构建前端，第二阶段 Python 镜像只 COPY `web/dist`），最终运行镜像不含 Node；`docker-compose.yml` 不新增独立前端容器。
+  4. **质量门禁**：前端组件与纯逻辑测试用 Vitest + Testing Library，CI 新增 `npm ci`、类型/构建与 Vitest 检查；引入 Playwright（`web/` devDependency）用于本地真实浏览器端到端与截图验收，逐步替代“只靠 Node 测纯函数、靠人工点页面”的缺口。旧 `frontend/*.html` 在对应页面迁移验收后退役，迁移期保留只读兼容或跳转。
+- 后果：前端交互与视觉表现力达到现代 AI 产品水准，本体图谱与聊天进度展示更直观；代价是仓库引入 Node/npm 工具链和 `package-lock.json`，Docker 构建多一个前端构建阶段。
+- 翻案条件：若后续团队或部署环境严格禁止 Node 构建阶段，可提交预构建静态产物或改用后端拉取预构建包，但不回退为手写大型原生 JS 页面。

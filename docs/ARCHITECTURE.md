@@ -19,8 +19,42 @@
 
 - **语义治理**。从业务库已有表列建立物理目录，配置指标公式、单位与粒度、维度、精确码值及关系。发布前核对连接键、方向、基数与 JOIN 扩行风险。失败的草稿保留在编辑态，回滚通过切回已发布快照完成。`SemanticRepository` 为两条路由提供同一版本的 `SemanticCatalog`。物理表结构的校验目录继续为 L4 提供独立依据。
 - **聊天与会话**。聊天页通过服务层管理会话、补答、结果展示和查询轨迹。在现有澄清状态上保存已确认的业务槽位与语义版本。每次请求从可信调用方取得当次 `Scope`，会话历史和工具输出只作为上下文。SQL 与轨迹的展示按调用方权限控制；**默认响应与留存只给摘要，不给 SQL 原文**（ADR-0031/0032）；本地聊天页可显式请求当次 SQL 与流水线步骤，默认关闭且不落库（ADR-0034）。已落地：`app/api/` 提供 HTTP 边界与单文件聊天页，`app/engine/chat.py` 存线程与消息（与澄清会话分两层），`app/engine/principals.py` 把调用方标识映射成当次 Scope。
-- **Agent 与 Tools**。L2 固定路由，路由 B 在预算内通过白名单工具查语义、尝试候选 Intent 或澄清。可执行的 Intent 进入 L3–L5，工具参数与权限由服务端校验。MCP 复用内部工具边界。Agent 直接写 SQL 需另立 ADR。
+- **Agent 与 Tools**。L2 固定路由，路由 B 在预算内通过白名单工具查语义、尝试候选 Intent 或澄清。可执行的 Intent 进入 L3–L5，工具参数与权限由服务端校验。MCP 复用内部工具边界。Agent 直接写 SQL 已由 ADR-0054 立项为引擎 B（须过独立 AST Scope 重写与独立 L4 fail-closed）。
 - **运行边界**。本地配置和演示数据足以独立运行与回归。`auto-ontology` 用于设计参考和经审查的局部代码复用。语义建模、版本治理和查询闭环由 wenshu 提供（ADR-0019）。
+
+---
+
+## 本体图谱与双引擎目标架构（2026-12-31 定调，ADR-0053～0056）
+
+项目定位为个人作品项目，**不做多租户 tenant 模型**，保留工作区/成员角色作轻量归属与权限载体。在原有语义治理与 `Scope` 权限底座之上，新增参考 NVIDIA Auto Ontology（Apache-2.0）概念模型的本体图谱层，并将模型直写 SQL 从受限实验升级为正式的引擎 B：
+
+```text
+                   不可变 catalog_revision（同一版本快照，共同发布/回滚）
+        ┌──────────────────────────────────┬───────────────────────────┐
+        │ OntologyGraph（新增独立本体层）     │ SemanticCatalog（现有指标层） │
+        │ Term / ColumnAttribute /         │ MetricDef / DimensionDef /   │
+        │ SQLAttribute / SemanticFK / 认证  │ RelationDef / ReportDef      │
+        └───────────────┬──────────────────┴──────────────┬────────────┘
+                        │ 显式映射 + 发布一致性门禁（强制）  │
+                        ▼                                 ▼
+   混合检索：关键词/同义词 + pgvector 向量召回 → 云端 Reranker 精排 → SemanticFK BFS Join 路径
+                        │
+              问题（含追问改写）→ 确定性路由/分流
+             ┌──────────┴───────────┐
+             ▼                      ▼
+   引擎 A：L3 确定性编译         引擎 B：LangGraph StateGraph 工具循环（retrieve/run_sql/submit）
+   Scope 由编译器注入            候选 SQL → 独立 AST Scope 重写器（行子查询/列裁剪）
+             │                      │ → 独立 L4（重解析 SQL 文本，fail-closed）+ fanout/0行核对
+             │                      │ → Scope 与预算门禁；assumptions 口径假设披露
+             └──────────┬───────────┘
+                        ▼
+                L5 只读执行 + 脱敏审计 + 来源引擎标记
+                        ▼
+     React 19 SPA：普通用户聊天工作台（答案结论、ECharts、口径卡、上下文标签）
+                   / 管理端三区（数据接入、本体图谱工作台、发布与权限运行治理）
+```
+
+关键约束：① `OntologyGraph` 与 `MetricDef` 通过显式映射绑定，发布前必须过表达式规范化等价、物理列存在和关系一致性校验，**不一致整笔拒发，不允许静默分叉**；本体草稿的 `certified` 标记保护人工修改不被自动重生成覆盖。② 引擎 B 的 AST 重写器与 L4 校验器代码独立，L4 只接收 SQL 字符串并自行重新解析；遇到递归 CTE 等无法证明权限安全的结构直接拒绝；PG RLS 仅作未来可选增强。③ 引擎层纯函数（编译、重写、L4、Scope）不 import LangChain/LangGraph 类型；pgvector 只是按 `catalog_revision` 隔离、可从 `catalog.sqlite` 快照重建的索引，不是权威事实源。④ 向量检索只用于概念召回，码值/机构编码值级映射仍走精确匹配与登记别名（ADR-0002）。
 
 ---
 
