@@ -12,6 +12,7 @@ from app.engine.control.repository import SqliteControlRepository
 from app.engine.identity import Identity, IdentityError, IdentityProvider, IdentityRequest
 from app.engine.migration import MigrationError
 from app.engine.principals import PrincipalError
+from app.engine.query_run_status import empty_status_counts, summarize_query_runs
 from app.engine.runtime_migrations import inspect_runtime_stores
 
 
@@ -35,6 +36,7 @@ def register_control_plane_routes(
             path == "/api/control/migrations"
             or path == "/api/control/audit-summaries"
             or path == "/api/control/runtime-migrations"
+            or path == "/api/control/query-runs"
             or path.startswith("/api/control/member-state")
             or path.startswith("/api/control/workspaces")
             or path.startswith("/api/control/layouts")
@@ -293,3 +295,30 @@ def register_control_plane_routes(
             )
             raise ControlError(code, str(exc)) from exc
         return {"domain_id": domain_id, "stores": stores}
+
+    @app.get("/api/control/query-runs")
+    def query_runs(request: Request):
+        """跨域查询运行状态只读索引：按 StorageLayout 读各域 app.sqlite，不在问数热路径双写。"""
+        govern(request)
+        domain_id = request.query_params.get("domain_id", "").strip()
+        raw_limit = request.query_params.get("limit", "20")
+        try:
+            limit = int(raw_limit)
+        except ValueError:
+            raise ControlError("INPUT_INVALID", "运行状态 limit 必须是整数。") from None
+        if not 1 <= limit <= 200:
+            raise ControlError("INPUT_INVALID", "运行状态 limit 必须在 1 到 200 之间。")
+
+        targets = (control.domain(domain_id),) if domain_id else control.domains()
+        domains: list[dict] = []
+        total_runs = 0
+        by_status = empty_status_counts()
+        for item in targets:
+            layout = control.stored_storage_layout(item.domain_id)
+            app_store = layout.application_store if layout is not None else item.app_db
+            summary = summarize_query_runs(app_store, limit=limit)
+            total_runs += summary["total_runs"]
+            for status, count in summary["by_status"].items():
+                by_status[status] = by_status.get(status, 0) + count
+            domains.append({"domain_id": item.domain_id, **summary})
+        return {"total_runs": total_runs, "by_status": by_status, "domains": domains}

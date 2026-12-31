@@ -729,4 +729,8 @@ B-5 失败恢复边界：控制库的初始化与版本迁移在单个显式写�
 
 运行库统一迁移账本（ADR-0052）：不合并 `catalog`/`app`/`session` 文件，每个运行库内以 `component_migration(component, version, name, applied_at)` 记录各逻辑组件迁移（catalog：semantic/physical/governance；application：chat/audit；session：store），由 `app/engine/migration.py` 统一在 `BEGIN IMMEDIATE` 单事务内执行并兼容旧库回填；原有 `meta` 版本键继续保留。控制面 `GET /api/control/runtime-migrations?domain_id=...` 按 `StorageLayout` 以只读连接汇总状态，GET 不建库建表、不自动物化 layout 快照。
 
+跨域运行状态只读契约（B-4 收尾）：`GET /api/control/query-runs`（`domain_id` 可选，`limit` 1..200，需 `govern` 且 middleware 先拦）按已保存的 `StorageLayout.application_store` 以 `mode=ro` 只读聚合各域 `app.sqlite` 的 `query_run` 状态、路由、版本计数与最近运行摘要，不创建缺失文件/表，不输出 `owner_key`、`scope_digest` 或 SQL/哈希原文，也不把运行记录双写进控制库，保证问数热路径无额外写放大。
+
+健康与就绪探针（G 阶段起步）：`GET /api/health` 是进程存活探针（不查库，返回 `{"status": "ok"}`，避免短暂锁库触发重启）；`GET /api/ready` 是就绪探针（匿名可读、不泄露路径/版本号/异常文本，只返回各检查项布尔值），以 `mode=ro` 检查控制库 schema v5、目录库组件账本与 `current_revision` 是否等于进程内 `active_query` 版本，以及聊天/审计/会话库组件迁移是否最新；任一检查失败返回 HTTP 503 `not_ready`，探针绝不调用 `initialize()`、不自动迁移也不修改目录指针。Dockerfile `HEALTHCHECK` 与 `docker-compose.yml` 健康检查均以 `/api/ready` 为准。
+
 B 阶段先完成装配边界，再定义资源模型和迁移器；不在没有 ADR 和失败恢复测试的情况下把现有 catalog/app/session 表合并。

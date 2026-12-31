@@ -544,7 +544,7 @@ demo_ask 与 trace_compile 可运行。独立样本 B001=100，代码前缀误�
 - 归因分析、图表、指标卡、导出
 - 向量检索与重排（ADR-0002 已论证：先量出纯规则能到多少，再决定）
 
-## B · 控制平面统一（进行中）
+## B · 控制平面统一（B-1、B-3～B-5 已完成；B-2 剩租户归属待部署形态决策）
 
 **目标**：让控制面成为平台装配、资源归属、发布元数据和运行索引的唯一事实入口，同时保留业务数据与高敏感/高频运行数据的适当存储边界。
 
@@ -557,7 +557,7 @@ demo_ask 与 trace_compile 可运行。独立样本 B001=100，代码前缀误�
 
 **验收**：`tests/engine/test_serve_registry.py` 全部通过；注册域启动、数据源注册和扫描使用同一控制库。
 
-### B-2 · 控制面资源模型（部分切片完成：workspace 归属已落地；租户与发布/运行/审计索引归属未做，见下方切片记录）
+### B-2 · 控制面资源模型（部分切片完成：workspace 归属已落地；租户归属需先按 `DECISIONS.md` 未决项确定单体/多实例部署形态；运行与审计索引按 `StorageLayout` 只读访问各域库，不在控制库重复建外键）
 
 定义租户、工作区、资源归属、数据源、语义资产、发布版本、查询运行和审计索引之间的稳定 ID 与外键，不先引入登录系统。覆盖初始化、重复执行、升级和失败恢复。
 
@@ -567,9 +567,11 @@ demo_ask 与 trace_compile 可运行。独立样本 B001=100，代码前缀误�
 
 **完成说明**：控制库 migration runner 已落地（B-5 改为单事务 DDL）；运行库组件级迁移账本 `component_migration` 与共享 runner 覆盖目录库（语义/物理/治理）、应用库（chat/audit）和会话库，保留原 `meta` 版本键并兼容旧库回填；`GET /api/control/runtime-migrations` 按 `StorageLayout` 只读汇报迁移状态（ADR-0052）。按 ADR-0048 不合并各数据库文件。
 
-### B-4 · 控制面 HTTP 契约（部分切片完成：迁移/工作区/成员/布局端点、控制面审计摘要与运行库迁移状态端点已落地；跨域查询运行状态索引未做）
+### B-4 · 控制面 HTTP 契约（✅ 已完成）
 
 为工作区、资源、运行状态和迁移状态提供最小 API，所有读取和变更都做服务端归属校验并留审计摘要。
+
+**完成说明**：工作区、成员、成员启停、布局、迁移、数据源、控制面审计摘要与运行库迁移状态端点均已落地（写变更同事务留审计摘要，ADR-0051）；跨域查询运行状态由 `GET /api/control/query-runs` 按 `StorageLayout` 以 `mode=ro` 只读聚合各域 `app.sqlite` 的 `query_run`（`domain_id` 可选、`limit` 1..200、`govern` + middleware 先拦，只返回脱敏统计与非敏感最近运行字段），刻意采用只读汇总而非向控制库双写，不给问数热路径加写放大。
 
 ### B-5 · 失败恢复验收（✅ 已完成）
 
@@ -702,3 +704,9 @@ Control-store initialization/migration now runs inside an explicit `BEGIN IMMEDI
 - B-4 audit slice: control schema v5 adds `control_audit_log` written in the same transaction as workspace/member/member-state/layout/datasource repository mutations (optional `audit=` parameter). `NewControlAudit` enforces a non-sensitive whitelist (no DSN/Scope/SQL/token keys); actor is always server-derived `subject_id`. Read via governed `GET /api/control/audit-summaries`. See ADR-0051.
 - `POST /api/control/member-state/...` tightened to strict workspace `owner` membership (no empty-workspace bootstrap on member-state, guarded by middleware before `enabled` bool validation). Local `head-office` must be an owner member of the workspace to toggle member state. See ADR-0050.
 - JWT frontend entry: identity adapters expose `frontend_auth_mode` (`local` / `jwt`) surfaced on `/api/demo`. Chat page shows a masked token input in `jwt` mode (stored only in `sessionStorage` key `wenshu.jwtToken`, verified via `/api/control/me/identity` and `/api/threads` before persisting, clearable) and sends `Authorization: Bearer` via pure `buildAuthHeaders` (never mixes `X-Principal` in jwt mode, never leaks token in local mode). Other pages attach Bearer from `sessionStorage` when present; server `IdentityProvider` still decides which header to trust. Browser redirect login flow and real browser walk-through were not performed (node syntax and pure-function behavior tests only).
+
+## B-4 closure and G probe starter - Cross-domain query-run status contract and health/readiness endpoints
+
+- `GET /api/control/query-runs` (`app/engine/query_run_status.py`) provides the B-4 run-status read contract by aggregating each target domain's `app.sqlite` `query_run` table in `mode=ro` using non-materializing `StorageLayout` (`application_store`), without creating missing DBs/tables and without adding any write path to query execution. Returns `state` (`ok`/`missing`/`uninitialized`/`unavailable`), zero-filled `by_status`, `by_route`, `by_revision` and bounded non-sensitive `recent_runs` (omits `owner_key`, `scope_digest`, SQL and hashes). Governed + middleware-protected.
+- G starter: `GET /api/health` (liveness, no DB checks) and `GET /api/ready` (readiness via read-only component migration `up_to_date` checks, control schema v5 check, catalog `current_revision` == active runtime revision, and chat/audit/session store checks). Failures isolate to `False` per check and return HTTP 503 with boolean-only `checks` (no paths/revisions/exception text, never auto-migrates or heals). Docker Compose healthcheck and Dockerfile `HEALTHCHECK` target `/api/ready`.
+- Fixed leaked read-only SQLite handles in `inspect_component` by wrapping connections with `contextlib.closing` (Windows file locks proved it). Acceptance: `tests/engine/test_runtime_status_and_health.py` (7 cases); full pytest 2455 passed / 22 skipped, Ruff clean, bank golden 31/31, offline evaluation 72/72. Docker image build/compose run not executed locally.

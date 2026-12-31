@@ -25,6 +25,7 @@ from app.api.control_plane import register_control_plane_routes
 from app.api.datasources import register_datasource_routes
 from app.api.errors import ApiError, translate
 from app.api.governance import register_governance_routes
+from app.api.health import register_health_routes
 from app.api.scans import register_scan_routes
 from app.engine.audit import AuditRecord
 from app.engine.chat import ChatError, ChatThread, SqliteChatStore, title_from
@@ -342,6 +343,7 @@ def create_app(
         register_control_plane_routes(app, control=control, identity=provider)
     if datasource_scans is not None:
         register_scan_routes(app, scans=datasource_scans, identity=provider)
+    register_health_routes(app, control=control, chat=chat, governance=governance)
 
     return app
 

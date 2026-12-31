@@ -86,12 +86,14 @@ Docker Compose、数据库迁移、健康检查、任务/超时/取消、限流�
 
 ## 6. 当前切片
 
-当前处于 **B（控制平面统一）与 C（工作区与身份权限）阶段**。B-1 起的注册表显式装配、workspace 归属、migration 记录、StorageLayout、控制面 HTTP 契约已完成首批切片；B-3 统一迁移（运行库组件级迁移账本 + 只读迁移状态端点，ADR-0052）、B-5 失败恢复验收与控制面审计摘要（控制库同事务最小留存审计，ADR-0051）均已完成，成员启停收紧为 owner-only（ADR-0050）；C 阶段已完成成员/角色/资源授权（C-1～C-12）、可信身份适配层 `IdentityProvider`（C-13）、JWT 认证与成员权限绑定（C-14，ADR-0049）以及 `jwt-member` 前端令牌入口。
+当前处于 **B（控制平面统一）、C（工作区与身份权限）收尾并向 D/E/G 扩展的阶段**。B-1、B-3（统一迁移，ADR-0052）、B-4（控制面 HTTP 契约全量收尾：含控制面审计摘要 ADR-0051、运行库迁移状态与跨域查询运行状态只读契约 `GET /api/control/query-runs`）、B-5（失败恢复验收）均已完成，成员启停收紧为 owner-only（ADR-0050）；C 阶段已完成成员/角色/资源授权（C-1～C-12）、可信身份适配层 `IdentityProvider`（C-13）、JWT 认证与成员权限绑定（C-14，ADR-0049）以及 `jwt-member` 前端令牌入口。G 阶段已起步 `/api/health` 存活探针与 `/api/ready` 只读就绪探针，Docker Compose 与 Dockerfile 健康检查已指向 `/api/ready`。
 
 下一切片候选：
 
-- B 剩余：租户/资源归属模型收尾与跨域查询运行状态索引（B-2/B-4 未收尾部分）。
+- B 剩余：仅 B-2 的租户（tenant）归属未做；需先按 `DECISIONS.md` 未决项确定“单体 vs 多实例”部署形态后再定模型，不盲建表。
 - C 剩余（按需）：JWKS/OIDC 外部身份源接入与浏览器登录跳转流程（需先开 ADR）。
+- D 剩余：数据源凭据只存安全引用（控制库 `dsn` 列目前仍明文落盘，需先开 ADR 定引用/解析方案）。
 - E 阶段（AnswerComposer 与会话增强）需新 ADR 后启动。
+- G 阶段后续（按需）：超时/取消、限流、备份恢复演练（不阻塞核心闭环）。
 
 历史记录：B-1 验收目标是 `build_registered_app` 显式接收调用方提供的 `SqliteControlRepository`、不在内部偷偷创建 `build/control.sqlite`，CLI 与数据源/扫描路由共用同一实例，注册表启动、缺控制仓储立即失败等回归均已通过。

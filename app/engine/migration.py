@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -205,7 +206,7 @@ def inspect_component(db_path: str | Path, spec: ComponentSpec) -> dict[str, Any
         }
     uri = path.resolve().as_uri() + "?mode=ro"
     try:
-        with sqlite3.connect(uri, uri=True, timeout=5.0) as db:
+        with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as db:
             recorded: tuple[tuple[int, str, str], ...] = ()
             if _table_exists(db, "component_migration"):
                 recorded = tuple(
