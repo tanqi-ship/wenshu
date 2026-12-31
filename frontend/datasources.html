@@ -53,7 +53,13 @@ function syncLinks() {
 syncLinks();
 $('principal').addEventListener('input', syncLinks);
 const status = (message, bad = false) => { $('status').textContent = message; $('status').className = bad ? 'bad' : ''; };
-const headers = () => ({'Content-Type':'application/json','X-Principal':$('principal').value.trim()});
+const headers = () => {
+  const token = sessionStorage.getItem('wenshu.jwtToken') || '';
+  return Object.assign(
+    {'Content-Type':'application/json','X-Principal':$('principal').value.trim()},
+    token ? {Authorization: 'Bearer ' + token} : {}
+  );
+};
 async function read(response) { const body = await response.json(); if (!response.ok) throw new Error(body.error?.message || '请求失败'); return body; }
 async function load() {
   try { const body = await read(await fetch('/api/datasources', {headers:headers()})); $('items').replaceChildren(...body.datasources.map(render)); status(`已加载 ${body.datasources.length} 个数据源。`); }

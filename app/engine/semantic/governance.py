@@ -31,6 +31,13 @@ from sqlglot import exp
 
 from app.engine.compiler.errors import CompileError
 from app.engine.compiler.metrics import parse_metric_formula
+from app.engine.migration import (
+    ComponentSpec,
+    MigrationError,
+    MigrationStep,
+    run_migrations,
+    table_version_reader,
+)
 from app.engine.semantic.catalog import SemanticCatalog
 from app.engine.semantic.catalog_document import from_document, to_document
 from app.engine.semantic.models import MetricDef, RelationDef
@@ -89,6 +96,12 @@ _DDL = (
         value TEXT NOT NULL
     )
     """,
+)
+GOVERNANCE_MIGRATION_SPEC = ComponentSpec(
+    name="catalog.governance",
+    target_version=1,
+    steps=(MigrationStep(1, "governance_tables", statements=_DDL),),
+    detect_version=table_version_reader("semantic_draft"),
 )
 
 
@@ -397,9 +410,11 @@ class SemanticGovernance:
         # semantic_publication 引用 semantic_revision，那张表由语义仓储建。
         self.repository.initialize()
         self.physical.initialize()
-        with closing(self._connect()) as db, db:
-            for statement in _DDL:
-                db.execute(statement)
+        with closing(self._connect()) as db:
+            try:
+                run_migrations(db, GOVERNANCE_MIGRATION_SPEC)
+            except MigrationError as exc:
+                _fail(exc.code, str(exc))
 
     # -- 草稿 --------------------------------------------------------------
     def save_draft(self, draft_id: str, catalog: SemanticCatalog, *, note: str = "") -> str:

@@ -3,8 +3,8 @@
 `create_app` 是工厂，依赖全部显式注入，没有全局单例：测试可以直接构造一份带临时
 库的应用，不需要环境变量或 lifespan 副作用。
 
-权限边界：调用方只带 `X-Principal` 头，身份由 `IdentityProvider` 解析，`Scope` 由服务端
-查表得到。请求体里**没有** Scope 字段，客户端无法自称权限。
+权限边界：调用方带请求头（本地 `X-Principal` 或 JWT `Authorization: Bearer`），身份由
+`IdentityProvider` 解析，`Scope` 由服务端查表得到。请求体里**没有** Scope 字段，客户端无法自称权限。
 
 响应边界：结果数据行只在当次响应里返回；写进聊天消息的只有状态与行数，不含列名、
 SQL 原文和权限值（ADR-0029 / ADR-0030）。
@@ -152,6 +152,8 @@ def create_app(
     # 查询侧读 app.state 而不是闭包：发布/回滚后要换掉整个服务实例，
     # 才能让新会话用新口径。换的是实例，不是让编译器去查库（ADR-0020 第 6 条）。
     app.state.active_query = (service, catalog_revision)
+    # 供前端页面决定走 X-Principal 选择器还是 JWT 令牌框（权限仍由服务端适配器裁决）。
+    app.state.identity_mode = getattr(provider, "frontend_auth_mode", "local")
 
     async def _handle(request: Request, exc: Exception) -> JSONResponse:
         error: ApiError = translate(exc)

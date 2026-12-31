@@ -52,6 +52,8 @@ _STATUS: dict[str, int] = {
     "CHAT_STORAGE_ERROR": 500,
     "SESSION_STORAGE_ERROR": 500,
     "SCHEMA_VERSION_UNSUPPORTED": 500,
+    "CONTROL_STORAGE_ERROR": 500,
+    "MIGRATION_STORAGE_ERROR": 500,
     # 业务库侧
     "EXECUTION_DB_UNAVAILABLE": 503,
     "EXECUTION_TIMEOUT": 504,
@@ -155,6 +157,8 @@ _FIXED_MESSAGES: dict[str, str] = {
     "CHAT_STORAGE_ERROR": "会话存储读写失败。",
     "SESSION_STORAGE_ERROR": "会话存储读写失败。",
     "SCHEMA_VERSION_UNSUPPORTED": "本地库版本不受支持。",
+    "CONTROL_STORAGE_ERROR": "控制库读写失败。",
+    "MIGRATION_STORAGE_ERROR": "运行库迁移读写失败。",
     "PRINCIPAL_INVALID": "调用方配置无效。",
     "QUERY_PRINCIPAL_MISSING": "当前身份没有查询权限。",
     "IDENTITY_UNRESOLVED": "未识别的身份。",

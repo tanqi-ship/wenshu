@@ -43,6 +43,13 @@ from hashlib import sha256
 from pathlib import Path
 from typing import NoReturn
 
+from app.engine.migration import (
+    ComponentSpec,
+    MigrationError,
+    MigrationStep,
+    run_migrations,
+    table_version_reader,
+)
 from app.engine.semantic.catalog import SemanticCatalog
 from app.engine.semantic.dimension import DimensionDef, LevelDef
 from app.engine.semantic.exploration import ExplorationCatalog
@@ -170,6 +177,12 @@ _DDL: tuple[str, ...] = (
         FOREIGN KEY (revision, metric_code) REFERENCES report(revision, metric_code)
     )
     """,
+)
+SEMANTIC_MIGRATION_SPEC = ComponentSpec(
+    name="catalog.semantic",
+    target_version=SCHEMA_VERSION,
+    steps=(MigrationStep(1, "semantic_tables", statements=_DDL),),
+    detect_version=table_version_reader("semantic_revision"),
 )
 
 
@@ -305,9 +318,11 @@ class SqliteSemanticRepository:
 
     def initialize(self) -> None:
         """建表。幂等：重复执行不报错、不清空已有 revision。"""
-        with closing(self._connect()) as db, db:
-            for statement in _DDL:
-                db.execute(statement)
+        with closing(self._connect()) as db:
+            try:
+                run_migrations(db, SEMANTIC_MIGRATION_SPEC)
+            except MigrationError as exc:
+                _fail(exc.code, str(exc))
 
     # -- 写入 --------------------------------------------------------------
     def publish(

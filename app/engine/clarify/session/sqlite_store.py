@@ -7,6 +7,27 @@ from pathlib import Path
 from app.engine.clarify.session.codec import decode_state, encode_state
 from app.engine.clarify.session.errors import SessionError, fail
 from app.engine.clarify.session.store import check_write_version
+from app.engine.migration import (
+    ComponentSpec,
+    MigrationError,
+    MigrationStep,
+    meta_version_reader,
+    run_migrations,
+)
+
+SESSION_SCHEMA_VERSION = 1
+_SESSION_META_KEY = "session_schema_version"
+_SESSION_DDL = (
+    "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS clarification_sessions (owner_key TEXT NOT NULL, session_id TEXT NOT NULL, version INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(owner_key,session_id))",
+)
+SESSION_MIGRATION_SPEC = ComponentSpec(
+    name="session.store",
+    target_version=SESSION_SCHEMA_VERSION,
+    steps=(MigrationStep(1, "clarification_sessions", statements=_SESSION_DDL),),
+    detect_version=meta_version_reader(_SESSION_META_KEY, fallback_table="clarification_sessions"),
+    meta_key=_SESSION_META_KEY,
+)
 
 
 class SQLiteSessionStore:
@@ -14,10 +35,19 @@ class SQLiteSessionStore:
         if str(path) == ":memory:":
             fail("INPUT_INVALID", "SQLite适配器需要文件路径；内存测试请使用MemorySessionStore。")
         self.path = Path(path)
+        self.initialize()
+
+    def initialize(self) -> None:
         with self._connection() as db:
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS clarification_sessions (owner_key TEXT NOT NULL, session_id TEXT NOT NULL, version INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(owner_key,session_id))"
-            )
+            try:
+                run_migrations(db, SESSION_MIGRATION_SPEC)
+            except MigrationError as exc:
+                fail(
+                    "SCHEMA_VERSION_UNSUPPORTED"
+                    if exc.code == "SCHEMA_VERSION_UNSUPPORTED"
+                    else "SESSION_STORAGE_ERROR",
+                    str(exc),
+                )
 
     @contextmanager
     def _connection(self):

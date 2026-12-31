@@ -222,6 +222,7 @@ def build_app(
             questions.append({"question": AGENT_QUESTION, "note": "选择总行，回放路由 B 与改写拦截"})
         return {
             "mode": "real" if real_llm is not None else "replay",
+            "identity_mode": getattr(app.state, "identity_mode", "local"),
             "catalog_revision": revision,
             "questions": questions,
         }
@@ -345,6 +346,7 @@ def build_chinook_app(
         revision = app.state.active_query[1]
         return {
             "mode": "real" if real_llm is not None else "replay",
+            "identity_mode": getattr(app.state, "identity_mode", "local"),
             "domain": "chinook",
             "catalog_revision": revision,
             "questions": [
@@ -466,6 +468,7 @@ def build_registered_app(
         revision = app.state.active_query[1]
         return {
             "mode": "real" if real_llm is not None else "replay",
+            "identity_mode": getattr(app.state, "identity_mode", "local"),
             "domain": domain.domain_id,
             "catalog_revision": revision,
             # 聊天页要求 questions 是数组，缺了会整页报错（注册表路径曾漏掉）。

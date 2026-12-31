@@ -136,6 +136,8 @@ PyYAML 不进入 `app/`，因此运行时依赖未变。
 **权限**：默认调用方只带 `X-Principal` 头，身份由 `IdentityProvider`（`app/engine/identity.py`）解析，输出 `subject_id`、工作区成员与角色、查询用 principal（含当次 Scope）；请求体没有 Scope 字段。当前默认实现是本地开发适配器 `LocalIdentityProvider`，内部查服务端固定的 `PrincipalRegistry`，不是认证，也不列可用标识。所有 HTTP 边界（含治理、控制面、数据源、扫描与本地 SQL 探索）都经 `IdentityProvider` 解析身份，不再直查注册表。
 
 可选成员绑定模式（C-14，ADR-0049）：`JwtIdentityProvider`（`app/engine/identity_jwt.py`）只做 JWT 离线验签（本地密钥，`principal` 恒为空，不读 token 角色声明），由 `MemberBoundIdentityProvider` + `MemberScopeBinder` 按绑定工作区的实时成员关系推导治理权限（角色映射）与查询 Scope（服务端逐主体 Scope profile，角色不直接决定行范围）。`scripts.serve --identity-mode jwt-member` 显式启用；密钥缺失或无效直接启动失败，JWT 模式下不接受 `X-Principal`。MCP（`scripts/serve_mcp.py`）为本地 stdio 入口，经 `LocalIdentityProvider` 绑定启动参数指定的 principal。
+
+前端身份入口：`IdentityProvider` 实现通过 `frontend_auth_mode`（`local`/`jwt`）经 `/api/demo` 暴露给页面。`local` 模式聊天页使用 `X-Principal` 下拉框；`jwt` 模式聊天页隐藏下拉框并显示密码型令牌输入框，先经 `/api/control/me/identity` 与 `/api/threads` 验证后写入 `sessionStorage`（固定键 `wenshu.jwtToken`，不进 URL/localStorage/日志，可一键清除）。`buildAuthHeaders` 保证 jwt 模式只带 `Authorization: Bearer`、local 模式只带 `X-Principal`（即使会话里残留旧 token 也不混入）；其他同源页面（`semantics`/`datasources`/`scans`/`governance`）在 `sessionStorage` 有 token 时附带 Bearer 头，最终信任哪个头仍由服务端 `IdentityProvider` 裁决。
 principal 是服务端固定的本地演示映射。`scripts.serve` 默认监听 127.0.0.1 并使用回放，通过 `--llm-mode real` 可由模型工厂注入真实客户端。该客户端供 L1 初始理解、澄清补答和受控 Agent 共用。
 
 聊天响应可从查询审计读取路由、语义版本与工具步骤；显式 debug 的成功回答另带当次 SQL 与流水线步骤（ADR-0034）。历史消息只显示路由与工具步骤，通过 `run_id` 关联对应运行。
@@ -722,5 +724,9 @@ control plane
 控制面记录各资源的稳定 ID、所属工作区、当前发布版本、存储位置和状态；运行时必须从显式注入的控制仓储加载这些事实，不能按工作目录猜路径或静默回退到默认域。不同存储可以保持物理分离，但必须由同一控制面配置装配，并有可重复的初始化、迁移、升级和恢复流程。
 
 B-5 失败恢复边界：控制库的初始化与版本迁移在单个显式写事务内完成（建表 DDL、版本号与迁移记录同生共死），并在执行任何 DDL 前拒绝未知 schema 版本与非控制库的 SQLite 文件。注册装配只在健康控制库确实未登记目标域（`NOT_FOUND`）时兼容旧的硬编码演示路径；控制库损坏、版本不受支持或行内容损坏一律启动失败，不回退默认库。扫描成功任务与差异同事务落库，扫描差异计算与应用都写 `StorageLayout` 指定的目录库；跨目录库与控制库的 `apply` 按“物理快照原子替换 → 控制库标记 applied_at”顺序执行，后者失败可安全重试。
+
+控制面审计与成员启停权限（ADR-0050/0051）：`member-state` 要求目标工作区实时 `owner` 成员角色（非 owner 403、非成员/跨工作区拒绝，middleware 先拦参数校验），与 `save_member` 的 owner 边界对齐（C-8 首次成员引导仅限 `save_member` 且仍受 `govern`/`can_govern` 门禁限制）。控制面 HTTP 变更（工作区保存、成员保存、成员启停、数据源保存/删除）在控制库 `control_audit_log` 中留摘要，资源写入与审计行共用同一事务；摘要只含服务端 `actor_subject_id`、动作、资源/工作区标识与白名单内的非敏感字段，不写 DSN、Scope 或 SQL。
+
+运行库统一迁移账本（ADR-0052）：不合并 `catalog`/`app`/`session` 文件，每个运行库内以 `component_migration(component, version, name, applied_at)` 记录各逻辑组件迁移（catalog：semantic/physical/governance；application：chat/audit；session：store），由 `app/engine/migration.py` 统一在 `BEGIN IMMEDIATE` 单事务内执行并兼容旧库回填；原有 `meta` 版本键继续保留。控制面 `GET /api/control/runtime-migrations?domain_id=...` 按 `StorageLayout` 以只读连接汇总状态，GET 不建库建表、不自动物化 layout 快照。
 
 B 阶段先完成装配边界，再定义资源模型和迁移器；不在没有 ADR 和失败恢复测试的情况下把现有 catalog/app/session 表合并。

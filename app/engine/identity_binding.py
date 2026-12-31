@@ -122,6 +122,10 @@ class MemberBoundIdentityProvider:
         self._inner = inner
         self._binder = binder
 
+    @property
+    def frontend_auth_mode(self) -> str:
+        return str(getattr(self._inner, "frontend_auth_mode", "local"))
+
     def resolve(self, request: IdentityRequest) -> Identity:
         base = self._inner.resolve(request)
         try:

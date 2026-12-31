@@ -46,6 +46,9 @@ class JwtIdentityProvider:
     不配则不强制。``exp`` 与 ``sub`` 永远必填。
     """
 
+    #: 告诉页面应走 Bearer Token 输入而不是 X-Principal 下拉框。
+    frontend_auth_mode = "jwt"
+
     def __init__(
         self,
         *,

@@ -23,8 +23,10 @@ from pathlib import Path
 from app.engine.control.errors import ControlError
 from app.engine.control.models import (
     SCAN_STATUSES,
+    ControlAuditSummary,
     DataSourceConnection,
     DomainRecord,
+    NewControlAudit,
     ScanDiff,
     ScanJob,
     StorageLayout,
@@ -32,7 +34,7 @@ from app.engine.control.models import (
     WorkspaceRecord,
 )
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 _META_KEY = "control_schema_version"
 
 _DDL = """
@@ -104,6 +106,17 @@ CREATE TABLE IF NOT EXISTS scan_diff (
     detail      TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (job_id, seq)
 );
+CREATE TABLE IF NOT EXISTS control_audit_log (
+    seq             INTEGER PRIMARY KEY AUTOINCREMENT,
+    occurred_at     TEXT NOT NULL,
+    actor_subject_id TEXT NOT NULL,
+    action          TEXT NOT NULL,
+    workspace_id    TEXT NOT NULL DEFAULT '',
+    target_type     TEXT NOT NULL,
+    target_id       TEXT NOT NULL,
+    detail_json     TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS ix_control_audit_workspace ON control_audit_log (workspace_id, seq DESC);
 """
 # 逐条 execute 而不是 executescript：后者会先隐式 COMMIT，破坏迁移的原子性。
 _DDL_STATEMENTS = tuple(statement.strip() for statement in _DDL.split(";") if statement.strip())
@@ -111,6 +124,7 @@ _MIGRATION_NAMES = (
     (2, "workspace_ownership"),
     (3, "storage_layout"),
     (4, "workspace_members"),
+    (5, "control_audit_summary"),
 )
 
 
@@ -172,6 +186,25 @@ def _connection_from_row(row: sqlite3.Row) -> DataSourceConnection:
         allowed_tables=tuple(pairs),
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+    )
+
+
+def _audit_from_row(row: sqlite3.Row) -> ControlAuditSummary:
+    try:
+        detail = json.loads(row["detail_json"])
+    except ValueError as exc:
+        raise ControlError("CONTROL_STORAGE_ERROR", "审计 detail_json 不是合法 JSON。") from exc
+    if not isinstance(detail, dict):
+        raise ControlError("CONTROL_STORAGE_ERROR", "审计 detail_json 必须是对象。")
+    return ControlAuditSummary(
+        seq=int(row["seq"]),
+        occurred_at=str(row["occurred_at"]),
+        actor_subject_id=str(row["actor_subject_id"]),
+        action=str(row["action"]),
+        workspace_id=str(row["workspace_id"]),
+        target_type=str(row["target_type"]),
+        target_id=str(row["target_id"]),
+        detail=detail,
     )
 
 
@@ -251,7 +284,7 @@ class SqliteControlRepository:
                 if row is None:
                     _fail("CONTROL_STORAGE_ERROR", "控制库缺少 schema 版本记录。")
                 version = str(row[0])
-                if version not in {"1", "2", "3", str(SCHEMA_VERSION)}:
+                if version not in {str(item) for item in range(1, SCHEMA_VERSION + 1)}:
                     _fail("SCHEMA_VERSION_UNSUPPORTED", f"control schema version is unsupported: {version}")
 
             for statement in _DDL_STATEMENTS:
@@ -280,7 +313,55 @@ class SqliteControlRepository:
             ).fetchall()
         return tuple((int(row[0]), str(row[1]), str(row[2])) for row in rows)
 
-    def save_storage_layout(self, domain_id: str, layout: StorageLayout) -> None:
+    def stored_storage_layout(self, domain_id: str) -> StorageLayout | None:
+        """只读读取已落库的 layout 快照；没有则返回 None，不自动物化写入。"""
+        self.initialize()
+        with self._connection() as db:
+            row = db.execute(
+                "SELECT catalog_store, application_store, session_store, business_store FROM storage_layout WHERE domain_id = ?",
+                (domain_id,),
+            ).fetchone()
+        return StorageLayout(row[0], row[1], row[2], row[3]) if row is not None else None
+
+    @staticmethod
+    def _insert_audit(db: sqlite3.Connection, audit: NewControlAudit | None) -> None:
+        """在调用方当前写事务里追加一条审计摘要。"""
+        if audit is None:
+            return
+        db.execute(
+            "INSERT INTO control_audit_log (occurred_at, actor_subject_id, action, workspace_id,"
+            " target_type, target_id, detail_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                _now(),
+                audit.actor_subject_id,
+                audit.action,
+                audit.workspace_id,
+                audit.target_type,
+                audit.target_id,
+                json.dumps(dict(sorted(audit.detail.items())), ensure_ascii=False, sort_keys=True),
+            ),
+        )
+
+    def audit_summaries(self, workspace_id: str = "", limit: int = 50) -> tuple[ControlAuditSummary, ...]:
+        """按 seq 倒序读控制面审计摘要（最新在前）。"""
+        if type(limit) is not int or limit < 1 or limit > 200:
+            _fail("INPUT_INVALID", "审计摘要 limit 必须在 1..200 之间。")
+        self.initialize()
+        with self._connection() as db:
+            if workspace_id:
+                rows = db.execute(
+                    "SELECT * FROM control_audit_log WHERE workspace_id = ? ORDER BY seq DESC LIMIT ?",
+                    (workspace_id, limit),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    "SELECT * FROM control_audit_log ORDER BY seq DESC LIMIT ?", (limit,)
+                ).fetchall()
+        return tuple(_audit_from_row(row) for row in rows)
+
+    def save_storage_layout(
+        self, domain_id: str, layout: StorageLayout, *, audit: NewControlAudit | None = None
+    ) -> None:
         self.initialize()
         with self._connection(write=True) as db:
             if db.execute("SELECT 1 FROM domain WHERE domain_id = ?", (domain_id,)).fetchone() is None:
@@ -301,6 +382,7 @@ class SqliteControlRepository:
                     _now(),
                 ),
             )
+            self._insert_audit(db, audit)
 
     def storage_layout(self, domain_id: str, business_store: str) -> StorageLayout:
         domain = self.domain(domain_id)
@@ -316,7 +398,9 @@ class SqliteControlRepository:
         self.save_storage_layout(domain_id, layout)
         return layout
 
-    def set_member_enabled(self, workspace_id: str, subject_id: str, enabled: bool) -> None:
+    def set_member_enabled(
+        self, workspace_id: str, subject_id: str, enabled: bool, *, audit: NewControlAudit | None = None
+    ) -> None:
         self.initialize()
         with self._connection(write=True) as db:
             cursor = db.execute(
@@ -325,8 +409,9 @@ class SqliteControlRepository:
             )
             if cursor.rowcount == 0:
                 _fail("NOT_FOUND", "workspace member not found")
+            self._insert_audit(db, audit)
 
-    def save_member(self, member: WorkspaceMember) -> None:
+    def save_member(self, member: WorkspaceMember, *, audit: NewControlAudit | None = None) -> None:
         self.initialize()
         with self._connection(write=True) as db:
             if (
@@ -346,6 +431,7 @@ class SqliteControlRepository:
                     member.created_at or _now(),
                 ),
             )
+            self._insert_audit(db, audit)
 
     def member(self, workspace_id: str, subject_id: str) -> WorkspaceMember:
         self.initialize()
@@ -413,7 +499,7 @@ class SqliteControlRepository:
             for row in rows
         )
 
-    def save_workspace(self, workspace: WorkspaceRecord) -> None:
+    def save_workspace(self, workspace: WorkspaceRecord, *, audit: NewControlAudit | None = None) -> None:
         self.initialize()
         with self._connection(write=True) as db:
             db.execute(
@@ -425,6 +511,7 @@ class SqliteControlRepository:
                     workspace.created_at or _now(),
                 ),
             )
+            self._insert_audit(db, audit)
 
     def workspace(self, workspace_id: str) -> WorkspaceRecord:
         self.initialize()
@@ -539,7 +626,9 @@ class SqliteControlRepository:
 
     # -- 数据源连接 --------------------------------------------------------
 
-    def save_connection(self, connection: DataSourceConnection) -> None:
+    def save_connection(
+        self, connection: DataSourceConnection, *, audit: NewControlAudit | None = None
+    ) -> None:
         """登记或更新连接配置。``created_at`` 只在首次写入时生效。"""
         self.initialize()
         with self._connection(write=True) as db:
@@ -570,6 +659,7 @@ class SqliteControlRepository:
                     connection.updated_at or _now(),
                 ),
             )
+            self._insert_audit(db, audit)
 
     def connection(self, source_id: str) -> DataSourceConnection:
         """读回含 DSN 的完整记录。只给执行器与扫描用，不给界面。"""
@@ -606,7 +696,7 @@ class SqliteControlRepository:
                 rows = db.execute("SELECT * FROM datasource_connection ORDER BY source_id").fetchall()
         return tuple(_connection_from_row(row) for row in rows)
 
-    def delete_connection(self, source_id: str) -> None:
+    def delete_connection(self, source_id: str, *, audit: NewControlAudit | None = None) -> None:
         """删除连接，并连带删除它的扫描任务与差异。
 
         仍有域引用该 ``source_id`` 时拒绝。物理目录里是否还有它的表清单由数据源服务层
@@ -623,6 +713,7 @@ class SqliteControlRepository:
                 _fail("SOURCE_REFERENCED", f"数据源 {source_id} 仍被业务域引用。")
             self._purge_source(db, source_id)
             db.execute("DELETE FROM datasource_connection WHERE source_id = ?", (source_id,))
+            self._insert_audit(db, audit)
 
     @staticmethod
     def _purge_source(db: sqlite3.Connection, source_id: str) -> None:

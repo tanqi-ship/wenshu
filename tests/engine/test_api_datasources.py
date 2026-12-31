@@ -43,7 +43,7 @@ def test_control_plane_routes_expose_migrations_workspaces_and_layout(tmp_path):
     client = _app(tmp_path)
     migrations = client.get("/api/control/migrations", headers=HEAD)
     assert migrations.status_code == 200
-    assert migrations.json()["migrations"][-1]["version"] == 4
+    assert migrations.json()["migrations"][-1]["version"] == 5
     workspaces = client.get("/api/control/workspaces", headers=HEAD)
     assert workspaces.status_code == 200
     assert workspaces.json()["workspaces"][0]["workspace_id"] == "default"
@@ -218,7 +218,11 @@ def test_control_plane_me_resource_lists_derive_subject_from_principal(tmp_path)
 
 def test_control_plane_disabled_member_loses_workspace_access(tmp_path):
     client = _app(tmp_path)
-    client.post("/api/control/workspaces/default/members/alice?role=viewer", headers=HEAD)
+    # member-state 收紧为 owner-only：先经 C-8 引导写入 owner，再由 owner 添加/启停成员。
+    owner = client.post("/api/control/workspaces/default/members/head-office?role=owner", headers=HEAD)
+    assert owner.status_code == 200
+    added = client.post("/api/control/workspaces/default/members/alice?role=viewer", headers=HEAD)
+    assert added.status_code == 200
     disabled = client.post("/api/control/member-state/default/alice?enabled=false", headers=HEAD)
     assert disabled.status_code == 200
     listed = client.get("/api/control/workspaces/default/domains?subject_id=alice", headers=HEAD)

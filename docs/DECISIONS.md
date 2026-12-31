@@ -1638,3 +1638,38 @@ BL-015/BL-016 和 EX-019 的抽取早就正确：模型输出 `top_n` 且不填 
   7. **治理权限边界未改**。角色推导出 `can_govern` 后仍走原有 middleware 先拦机制（未授权者发非法 body 得到 403 而非 400）；`member` 写/启停仍按原有 owner/治理规则。JWT 适配器配置的 `jwks_url` 显式报"未实现"，不发起任何网络请求。
 - 后果：JWT 问数能力开箱需要服务端为每个 subject 配置 Scope profile 并在控制库登记成员；只适合本地/受信环境或自建认证前置部署。生产级 OIDC（JWKS 轮换、密钥托管、PKCE 登录流程）不在本批。
 - 翻案条件：需要 JWKS 自动拉取与轮换、多种密钥类型混配、或多 issuer 联合认证时，另开 ADR 并补密钥来源与防混淆测试；若要把角色直接映射为完整 Scope（去掉逐主体 profile），需先证明目标领域所有成员角色共享同一行/表可见范围。若未来允许成员在无工作区上下文时查询，需先定义工作区路由规则，不能默认放宽为任一工作区成员。
+
+## ADR-0050：成员启停端点收紧为工作区 owner-only
+
+- 状态：已接受（2026-12-31，经用户明确确认的权限策略变更）。
+- 背景：C-12 引入的 `POST /api/control/member-state/{workspace_id}/{subject_id}` 沿用 `can_govern` 门禁；在 C-14 成员绑定模式下，这让 `governor` 角色也能停用/启用成员，而成员写入（C-8 `save_member`）已要求 `owner`。启停成员会直接改变谁能进入工作区，属于成员资格管理，应与写成员同一权限级别。本条修订 ADR-0049 第 7 点中“启停沿用原治理规则”的表述。
+- 决策：
+  1. `member-state` 先经 `govern`（要求具备查询/治理 principal），再实时执行 `control.authorize_workspace(workspace_id, subject_id, "owner")`，**不设空工作区引导例外**（空工作区里本就没有成员可启停）。非 owner 成员返回 403 `WORKSPACE_FORBIDDEN`；非成员或跨工作区主体拒绝，不泄露目标成员信息。
+  2. 本地开发身份同样按成员表判定：`LocalIdentityProvider` 下 `head-office` 若只是成员表里的 `governor` 或不在成员表中，也不能启停；首次 owner 成员仍可通过 `save_member` 的 C-8 引导写入（空工作区、经 `govern` 门禁的调用方，`save_member` 本身的 C-8 规则保持不变），之后所有启停都由 owner 执行。
+  3. 权限检查加入 `control_plane_guard` middleware，先于 FastAPI 对 `enabled: bool` 等参数的解析报错执行：非授权调用方即使传非法参数也拿到 403 而不是 400。
+- 后果：原先依赖 `can_govern` 直接启停成员的旧调用方与测试需先为操作者准备目标工作区的 `owner` 成员记录；换来的是写成员与启停成员同一 owner 边界、跨工作区不可借治理角色越权启停。
+- 翻案条件：若未来引入独立于工作区成员角色的平台级超级管理员，需要另开 ADR 定义该角色的可信来源、审计和防滥用边界。
+
+## ADR-0051：控制面审计摘要存控制库并与变更同事务提交
+
+- 状态：已接受（2026-12-31，B-4 审计摘要切片）。
+- 背景：查询运行审计存于各域 `app.sqlite`（`query_run`/`audit_event`），但控制面变更（工作区、成员、布局、数据源连接）跨域共享 `control.sqlite`，没有留痕就无法回答“谁在何时改动了成员角色、启停或数据源配置”。审计若另开文件写，会出现资源改了而审计丢失（或反之）的两库不一致。
+- 决策：
+  1. 控制库新增 `control_audit_log` 表，schema 版本升到 v5（迁移名 `control_audit_summary`）。记录 `occurred_at`、服务端解析出的 `actor_subject_id`、`action`、`workspace_id`、`target_type`、`target_id` 和最小 `detail_json`。
+  2. **原子写入**：仓储写方法接收可选 `audit: NewControlAudit` 参数，资源变更与审计插入复用同一个 `_connection(write=True)` 事务；成员/连接不存在、权限拒绝或审计插入失败时整笔回滚，不留半截状态或假审计。
+  3. **最小留存白名单**：`action` 限定在已登记的六种动作内；`actor_subject_id` 一律取 `IdentityProvider` 解析出的 `subject_id`（不接受请求参数自称的 subject）；`detail` 只收少量布尔/整数/短字符串，键名拒绝含 `dsn`/`sql`/`scope`/`token`/`secret`/`password`/`credential` 的字段，绝不写 DSN、Scope 值或 SQL。
+  4. **读取契约**：`GET /api/control/audit-summaries`（支持 `workspace_id` 过滤与 1..200 `limit`）走 `govern` 门禁并加入 middleware 先拦，返回按 `seq` 倒序的摘要。
+- 后果：控制面变更现在可追溯操作者与目标；审计表随控制库增长，后续若量大需另行定义留存周期与归档（不在本批自动清理历史）。
+- 翻案条件：若需记录失败尝试审计、防篡改哈希链或外发 SIEM，另开 ADR 评估写入放大与脱敏规则。
+
+## ADR-0052：运行库迁移统一用组件级账本，不合并数据库文件
+
+- 状态：已接受（2026-12-31，B-3 统一迁移收尾）。
+- 背景：`catalog.sqlite` 由语义仓储、物理目录和治理层三个组件共用，只有物理目录写了 `meta.schema_version`，语义与治理靠 `CREATE TABLE IF NOT EXISTS`；`app.sqlite` 由聊天与审计共用各自 `meta` 键；会话库在构造器里裸建表且没有版本号。直接合并各库或套一张全局版本号表，既违反 ADR-0048 的分库边界，也会因共享 `meta` 而互相误判版本。
+- 决策：
+  1. 新增共享迁移模块 `app/engine/migration.py` 与统一 runner：每个运行库一张 `component_migration(component, version, name, applied_at)` 表，以 `component` 隔离共用同一文件的多个逻辑组件。迁移在显式 `BEGIN IMMEDIATE` 单事务里逐条执行（不用 `executescript`），步骤连续覆盖 `1..target_version`，未知或更高版本在任何 DDL 前拒绝。
+  2. 组件清单：目录库 `catalog.semantic`(v1)、`catalog.physical`(v1→v2 沿用 `_migrate_v1_to_v2` 守卫重建)、`catalog.governance`(v1)；应用库 `app.chat`(v1)、`app.audit`(v1)；会话库 `session.store`(v1，构造器改调 `initialize()` 走 runner)。
+  3. **旧库平滑兼容**：保留各组件原有 `meta` 版本键（`chat_schema_version`、`audit_schema_version`、物理 `schema_version`）不增不改键名；对已有旧库按 meta 或核心表识别已应用版本，只执行更高版本步骤，再幂等回填账本行。物理 v1→v2 旧表数据原地保留。
+  4. **只读控制面可见性**：`GET /api/control/runtime-migrations?domain_id=...` 经 `govern` 门禁与 middleware 先拦，按目标域的 `StorageLayout`（未物化时用 domain 字段且不自动写快照）以 `mode=ro` 只读检查三类库；文件不存在报告 `missing`，未初始化报告 `uninitialized`，GET 绝不建库建表。
+- 后果：所有运行库迁移现在可统一查询、原子执行并具备旧库兼容回填；各数据库文件与原有版本键保持不变。物理目录原 `initialize` 中的 `executescript` 非事务写法一并消除。
+- 翻案条件：若未来某组件 schema 版本升级为破坏性且不可幂等修复的变更，需在对应 `MigrationStep.apply` 内提供带前置结构断言的迁移并补升级/回滚测试；合并数据库文件仍须另开 ADR。

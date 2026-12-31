@@ -79,6 +79,7 @@ def test_initialize_is_idempotent(repo) -> None:
         (2, "workspace_ownership"),
         (3, "storage_layout"),
         (4, "workspace_members"),
+        (5, "control_audit_summary"),
     ]
 
 

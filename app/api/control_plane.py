@@ -7,9 +7,12 @@ from fastapi.responses import JSONResponse
 
 from app.api.errors import translate
 from app.engine.control.errors import ControlError
+from app.engine.control.models import NewControlAudit
 from app.engine.control.repository import SqliteControlRepository
 from app.engine.identity import Identity, IdentityError, IdentityProvider, IdentityRequest
+from app.engine.migration import MigrationError
 from app.engine.principals import PrincipalError
+from app.engine.runtime_migrations import inspect_runtime_stores
 
 
 def register_control_plane_routes(
@@ -30,6 +33,9 @@ def register_control_plane_routes(
         path = request.url.path
         if (
             path == "/api/control/migrations"
+            or path == "/api/control/audit-summaries"
+            or path == "/api/control/runtime-migrations"
+            or path.startswith("/api/control/member-state")
             or path.startswith("/api/control/workspaces")
             or path.startswith("/api/control/layouts")
         ):
@@ -85,14 +91,24 @@ def register_control_plane_routes(
 
     @app.post("/api/control/workspaces/{workspace_id}")
     def save_workspace(workspace_id: str, request: Request):
-        govern(request)
+        identity_of = govern(request)
         # Keep this first slice deliberately small: name comes from a query parameter, no DSN or Scope input.
         name = request.query_params.get("name", "").strip()
         if not name:
             raise ControlError("INPUT_INVALID", "workspace name is required")
         from app.engine.control.models import WorkspaceRecord
 
-        control.save_workspace(WorkspaceRecord(workspace_id, name))
+        control.save_workspace(
+            WorkspaceRecord(workspace_id, name),
+            audit=NewControlAudit(
+                action="workspace.save",
+                actor_subject_id=identity_of.subject_id,
+                workspace_id=workspace_id,
+                target_type="workspace",
+                target_id=workspace_id,
+                detail={"enabled": True},
+            ),
+        )
         return {"workspace": {"workspace_id": workspace_id, "name": name, "enabled": True}}
 
     @app.get("/api/control/me/datasources")
@@ -160,9 +176,22 @@ def register_control_plane_routes(
 
     @app.post("/api/control/member-state/{workspace_id}/{subject_id}")
     def set_member_enabled(request: Request, workspace_id: str, subject_id: str, enabled: bool = True):
-        govern(request)
-        # The local principal registry is already a trusted governance boundary; member role checks apply to non-local identity binding in the next auth slice.
-        control.set_member_enabled(workspace_id, subject_id, enabled)
+        # 权限策略（ADR-0050）：启停成员与写成员一样要求目标工作区 owner，实时查成员表。
+        identity_of = govern(request)
+        control.authorize_workspace(workspace_id, identity_of.subject_id, "owner")
+        control.set_member_enabled(
+            workspace_id,
+            subject_id,
+            enabled,
+            audit=NewControlAudit(
+                action="member_state.set",
+                actor_subject_id=identity_of.subject_id,
+                workspace_id=workspace_id,
+                target_type="workspace_member",
+                target_id=subject_id,
+                detail={"enabled": enabled},
+            ),
+        )
         return {"workspace_id": workspace_id, "subject_id": subject_id, "enabled": enabled}
 
     @app.post("/api/control/workspaces/{workspace_id}/members/{subject_id}")
@@ -177,7 +206,17 @@ def register_control_plane_routes(
         from app.engine.control.models import WorkspaceMember
 
         role = request.query_params.get("role", "viewer")
-        control.save_member(WorkspaceMember(workspace_id, subject_id, role))
+        control.save_member(
+            WorkspaceMember(workspace_id, subject_id, role),
+            audit=NewControlAudit(
+                action="member.save",
+                actor_subject_id=identity_of.subject_id,
+                workspace_id=workspace_id,
+                target_type="workspace_member",
+                target_id=subject_id,
+                detail={"role": role, "enabled": True},
+            ),
+        )
         return {
             "member": {"workspace_id": workspace_id, "subject_id": subject_id, "role": role, "enabled": True}
         }
@@ -212,3 +251,45 @@ def register_control_plane_routes(
         govern(request)
         item = control.storage_layout(domain_id, "")
         return {"domain_id": domain_id, "layout": item.public_view()}
+
+    @app.get("/api/control/audit-summaries")
+    def audit_summaries(request: Request):
+        govern(request)
+        workspace_id = request.query_params.get("workspace_id", "")
+        raw_limit = request.query_params.get("limit", "50")
+        try:
+            limit = int(raw_limit)
+        except ValueError:
+            raise ControlError("INPUT_INVALID", "审计摘要 limit 必须是整数。") from None
+        return {
+            "audit_summaries": [
+                item.public_view() for item in control.audit_summaries(workspace_id=workspace_id, limit=limit)
+            ]
+        }
+
+    @app.get("/api/control/runtime-migrations")
+    def runtime_migrations(request: Request):
+        """按目标域的 StorageLayout 只读查看目录/应用/会话库迁移状态（不触发建表）。"""
+        govern(request)
+        domain_id = request.query_params.get("domain_id", "").strip()
+        if not domain_id:
+            raise ControlError("INPUT_INVALID", "domain_id 不能为空。")
+        item = control.domain(domain_id)
+        layout = control.stored_storage_layout(domain_id)
+        catalog_store = layout.catalog_store if layout is not None else item.catalog_db
+        app_store = layout.application_store if layout is not None else item.app_db
+        session_store = layout.session_store if layout is not None else item.session_db
+        try:
+            stores = inspect_runtime_stores(
+                catalog_store=catalog_store,
+                application_store=app_store,
+                session_store=session_store,
+            )
+        except MigrationError as exc:
+            code = (
+                "SCHEMA_VERSION_UNSUPPORTED"
+                if exc.code == "SCHEMA_VERSION_UNSUPPORTED"
+                else "CONTROL_STORAGE_ERROR"
+            )
+            raise ControlError(code, str(exc)) from exc
+        return {"domain_id": domain_id, "stores": stores}

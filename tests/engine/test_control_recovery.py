@@ -168,6 +168,7 @@ def test_fresh_init_records_every_migration_and_is_idempotent(tmp_path) -> None:
         (2, "workspace_ownership"),
         (3, "storage_layout"),
         (4, "workspace_members"),
+        (5, "control_audit_summary"),
     ]
     repo.initialize()
     assert repo.migrations() == first
@@ -185,12 +186,12 @@ def test_real_v1_upgrade_preserves_legacy_rows_and_is_idempotent(tmp_path) -> No
     meta = sqlite3.connect(path)
     try:
         assert (
-            meta.execute("SELECT value FROM meta WHERE key = 'control_schema_version'").fetchone()[0] == "4"
+            meta.execute("SELECT value FROM meta WHERE key = 'control_schema_version'").fetchone()[0] == "5"
         )
     finally:
         meta.close()
     history = repo.migrations()
-    assert [item[0] for item in history] == [2, 3, 4]
+    assert [item[0] for item in history] == [2, 3, 4, 5]
     repo.initialize()
     assert repo.migrations() == history
 
@@ -216,7 +217,7 @@ def test_v1_upgrade_mid_failure_rolls_back_ddl_and_can_be_retried(tmp_path, monk
     state["fail"] = False
     repo.initialize()
     assert repo.domain("legacy-bank").workspace_id == "default"
-    assert [item[0] for item in repo.migrations()] == [2, 3, 4]
+    assert [item[0] for item in repo.migrations()] == [2, 3, 4, 5]
 
 
 def test_unsupported_schema_version_rejected_before_any_ddl(tmp_path) -> None:

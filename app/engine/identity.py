@@ -96,6 +96,8 @@ class LocalIdentityProvider:
     显式化，并在给了控制库时把工作区成员与角色一起带出来。
     """
 
+    frontend_auth_mode = "local"
+
     def __init__(
         self, principals: PrincipalRegistry, *, control: SqliteControlRepository | None = None
     ) -> None:

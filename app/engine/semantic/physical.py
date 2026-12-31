@@ -25,6 +25,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn
 
+from app.engine.migration import (
+    ComponentSpec,
+    MigrationError,
+    MigrationStep,
+    meta_version_reader,
+    run_migrations,
+    split_statements,
+)
 from app.engine.validation.catalog import Catalog
 
 #: 物理目录的表结构版本。与语义资产的 ``SCHEMA_VERSION`` 独立演进。
@@ -88,6 +96,20 @@ CREATE TABLE IF NOT EXISTS relation_evidence (
                  right_schema, right_table, right_column)
 );
 """
+PHYSICAL_MIGRATION_SPEC = ComponentSpec(
+    name="catalog.physical",
+    target_version=SCHEMA_VERSION,
+    steps=(
+        MigrationStep(1, "physical_catalog_tables", statements=split_statements(_DDL)),
+        MigrationStep(
+            2,
+            "relation_evidence_schema",
+            apply=lambda db: SqlitePhysicalRepository._migrate_v1_to_v2(db),
+        ),
+    ),
+    detect_version=meta_version_reader("schema_version"),
+    meta_key="schema_version",
+)
 
 _KINDS = frozenset({"sqlite", "postgresql", "fixture"})
 _DIALECTS = frozenset({"sqlite", "postgresql"})
@@ -274,26 +296,11 @@ class SqlitePhysicalRepository:
 
     def initialize(self) -> None:
         """建表，可重复执行。旧版结构就地升级，未知版本拒绝。"""
-        with closing(self._connect()) as db, db:
-            db.executescript(_DDL)
-            row = db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
-            if row is None:
-                db.execute(
-                    "INSERT INTO meta (key, value) VALUES ('schema_version', ?)",
-                    (str(SCHEMA_VERSION),),
-                )
-            elif row[0] != str(SCHEMA_VERSION):
-                if row[0] == "1" and SCHEMA_VERSION == 2:
-                    self._migrate_v1_to_v2(db)
-                    db.execute(
-                        "UPDATE meta SET value = ? WHERE key = 'schema_version'",
-                        (str(SCHEMA_VERSION),),
-                    )
-                else:
-                    _fail(
-                        "SCHEMA_VERSION_UNSUPPORTED",
-                        f"物理目录结构版本是 {row[0]}，当前代码只支持 {SCHEMA_VERSION}。",
-                    )
+        with closing(self._connect()) as db:
+            try:
+                run_migrations(db, PHYSICAL_MIGRATION_SPEC)
+            except MigrationError as exc:
+                _fail(exc.code, str(exc))
 
     @staticmethod
     def _migrate_v1_to_v2(db: sqlite3.Connection) -> None:

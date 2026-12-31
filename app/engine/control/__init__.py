@@ -3,10 +3,13 @@
 from app.engine.control.errors import ControlError
 from app.engine.control.models import (
     CONNECTION_KINDS,
+    CONTROL_AUDIT_ACTIONS,
     SCAN_DIFF_KINDS,
     SCAN_STATUSES,
+    ControlAuditSummary,
     DataSourceConnection,
     DomainRecord,
+    NewControlAudit,
     ScanDiff,
     ScanJob,
     StorageLayout,
@@ -17,12 +20,15 @@ from app.engine.control.repository import SCHEMA_VERSION, SqliteControlRepositor
 
 __all__ = [
     "CONNECTION_KINDS",
+    "CONTROL_AUDIT_ACTIONS",
     "SCAN_DIFF_KINDS",
     "SCAN_STATUSES",
     "SCHEMA_VERSION",
+    "ControlAuditSummary",
     "ControlError",
     "DataSourceConnection",
     "DomainRecord",
+    "NewControlAudit",
     "ScanDiff",
     "ScanJob",
     "SqliteControlRepository",

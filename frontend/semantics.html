@@ -134,6 +134,8 @@ const state = { doc: null, mode: "form", current: "", drafts: [], savedId: "", c
 const post = (payload) => ({ method: "POST", body: JSON.stringify(payload) });
 const draftPath = (id) => "/api/drafts/" + encodeURIComponent(id);
 const HEADERS = { "X-Principal": principal, "Content-Type": "application/json" };
+const savedJwt = sessionStorage.getItem("wenshu.jwtToken") || "";
+if (savedJwt) HEADERS["Authorization"] = "Bearer " + savedJwt;
 
 const JOINS = ["INNER", "LEFT", "RIGHT"];
 const CARDINALITIES = ["unknown", "one_to_one", "many_to_one", "one_to_many", "many_to_many"];

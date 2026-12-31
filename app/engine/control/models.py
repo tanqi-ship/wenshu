@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from app.engine.control.errors import ControlError
@@ -241,3 +242,77 @@ class ScanDiff:
             raise ControlError("INPUT_INVALID", "ScanDiff.seq 必须是正整数。")
         if self.kind not in SCAN_DIFF_KINDS:
             raise ControlError("INPUT_INVALID", f"ScanDiff.kind 只能是 {sorted(SCAN_DIFF_KINDS)}。")
+
+
+CONTROL_AUDIT_ACTIONS = frozenset(
+    {
+        "workspace.save",
+        "member.save",
+        "member_state.set",
+        "layout.save",
+        "datasource.save",
+        "datasource.delete",
+    }
+)
+_AUDIT_FORBIDDEN_KEY_PARTS = ("dsn", "sql", "scope", "token", "secret", "password", "credential")
+
+
+@dataclass(frozen=True, slots=True)
+class NewControlAudit:
+    """待写入的控制面审计摘要。只收最小非敏感字段，拒绝 DSN/权限/SQL/凭据类键。"""
+
+    action: str
+    actor_subject_id: str
+    target_type: str
+    target_id: str
+    workspace_id: str = ""
+    detail: Mapping[str, object] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.action not in CONTROL_AUDIT_ACTIONS:
+            raise ControlError("INPUT_INVALID", f"未登记的审计动作：{self.action!r}。")
+        for name in ("actor_subject_id", "target_type", "target_id"):
+            _text(getattr(self, name), f"NewControlAudit.{name}")
+        if not isinstance(self.workspace_id, str):
+            raise ControlError("INPUT_INVALID", "NewControlAudit.workspace_id 必须是字符串。")
+        if not isinstance(self.detail, Mapping) or len(self.detail) > 8:
+            raise ControlError("INPUT_INVALID", "审计 detail 必须是最多 8 个字段的映射。")
+        copied: dict[str, object] = {}
+        for key, value in self.detail.items():
+            if not isinstance(key, str) or not key.isidentifier():
+                raise ControlError("INPUT_INVALID", "审计 detail 的键必须是合法标识符。")
+            lowered = key.lower()
+            if any(part in lowered for part in _AUDIT_FORBIDDEN_KEY_PARTS):
+                raise ControlError("INPUT_INVALID", "审计 detail 不能包含敏感字段键。")
+            if type(value) not in (str, bool, int) or (isinstance(value, str) and len(value) > 200):
+                raise ControlError(
+                    "INPUT_INVALID", "审计 detail 的值只能是布尔、整数或不超过 200 字的字符串。"
+                )
+            copied[key] = value
+        object.__setattr__(self, "detail", copied)
+
+
+@dataclass(frozen=True, slots=True)
+class ControlAuditSummary:
+    """已落库的控制面审计摘要，不包含 DSN、Scope 原文或 SQL。"""
+
+    seq: int
+    occurred_at: str
+    actor_subject_id: str
+    action: str
+    workspace_id: str
+    target_type: str
+    target_id: str
+    detail: dict[str, object]
+
+    def public_view(self) -> dict[str, object]:
+        return {
+            "seq": self.seq,
+            "occurred_at": self.occurred_at,
+            "actor_subject_id": self.actor_subject_id,
+            "action": self.action,
+            "workspace_id": self.workspace_id,
+            "target_type": self.target_type,
+            "target_id": self.target_id,
+            "detail": dict(self.detail),
+        }

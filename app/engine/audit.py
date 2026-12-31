@@ -26,6 +26,14 @@ from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 
+from app.engine.migration import (
+    ComponentSpec,
+    MigrationError,
+    MigrationStep,
+    meta_version_reader,
+    run_migrations,
+)
+
 if TYPE_CHECKING:
     from app.engine.scope import Scope
 
@@ -68,6 +76,13 @@ _DDL = (
     """
     CREATE INDEX IF NOT EXISTS query_run_session ON query_run (session_id)
     """,
+)
+AUDIT_MIGRATION_SPEC = ComponentSpec(
+    name="app.audit",
+    target_version=SCHEMA_VERSION,
+    steps=(MigrationStep(1, "audit_tables", statements=_DDL),),
+    detect_version=meta_version_reader(_META_KEY),
+    meta_key=_META_KEY,
 )
 
 #: 本轮只有路由 A（确定性编译器）。路由 B 属 M8，届时在此登记新值。
@@ -153,20 +168,11 @@ class SqliteAuditStore:
         return connection
 
     def initialize(self) -> None:
-        with closing(self._connect()) as db, db:
-            for statement in _DDL:
-                db.execute(statement)
-            row = db.execute("SELECT value FROM meta WHERE key = ?", (_META_KEY,)).fetchone()
-            if row is None:
-                db.execute(
-                    "INSERT INTO meta (key, value) VALUES (?, ?)",
-                    (_META_KEY, str(SCHEMA_VERSION)),
-                )
-            elif row[0] != str(SCHEMA_VERSION):
-                _fail(
-                    "SCHEMA_VERSION_UNSUPPORTED",
-                    f"审计库结构版本是 {row[0]}，当前代码只支持 {SCHEMA_VERSION}。",
-                )
+        with closing(self._connect()) as db:
+            try:
+                run_migrations(db, AUDIT_MIGRATION_SPEC)
+            except MigrationError as exc:
+                _fail(exc.code, str(exc))
 
     def record(self, run: QueryRun, *, events: tuple[tuple[str, str], ...] = ()) -> int:
         """写入一次运行，返回 ``run_id``。校验失败也要留痕，否则审计只看得到成功。"""

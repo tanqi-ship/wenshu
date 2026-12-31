@@ -19,6 +19,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from app.engine.migration import (
+    ComponentSpec,
+    MigrationError,
+    MigrationStep,
+    meta_version_reader,
+    run_migrations,
+    split_statements,
+)
+
 SCHEMA_VERSION = 1
 # 共用 app.sqlite 时 meta 表也共用，所以版本 key 必须带模块前缀；
 # 否则审计与聊天会互相误判对方的 schema 版本。
@@ -55,6 +64,13 @@ CREATE TABLE IF NOT EXISTS chat_message (
     UNIQUE (thread_id, seq)
 );
 """
+CHAT_MIGRATION_SPEC = ComponentSpec(
+    name="app.chat",
+    target_version=SCHEMA_VERSION,
+    steps=(MigrationStep(1, "chat_tables", statements=split_statements(_DDL)),),
+    detect_version=meta_version_reader(_META_KEY),
+    meta_key=_META_KEY,
+)
 
 
 class ChatError(Exception):
@@ -134,16 +150,13 @@ class SqliteChatStore:
 
     def initialize(self) -> None:
         """建表并写 schema 版本；重复执行是 no-op，版本不同则拒绝。"""
-        with self._connection(write=True) as db:
-            db.executescript(_DDL)
-            row = db.execute("SELECT value FROM meta WHERE key = ?", (_META_KEY,)).fetchone()
-            if row is None:
-                db.execute(
-                    "INSERT INTO meta (key, value) VALUES (?, ?)",
-                    (_META_KEY, str(SCHEMA_VERSION)),
-                )
-            elif row[0] != str(SCHEMA_VERSION):
-                _fail("SCHEMA_VERSION_UNSUPPORTED", f"聊天库 schema 版本 {row[0]} 不受支持。")
+        with self._connection() as db:
+            try:
+                run_migrations(db, CHAT_MIGRATION_SPEC)
+            except MigrationError as exc:
+                if exc.code == "SCHEMA_VERSION_UNSUPPORTED":
+                    _fail(exc.code, f"聊天库 schema 版本不受支持：{exc}")
+                raise ChatError("CHAT_STORAGE_ERROR", "聊天库读写失败。") from exc
 
     def create_thread(self, owner_key: str, thread_id: str, *, title: str = "") -> ChatThread:
         if not owner_key.strip() or not thread_id.strip():
