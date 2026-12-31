@@ -397,6 +397,13 @@ def build_registered_app(
         raise ValueError(f"数据源 {connection.source_id} 的 kind 只能是 sqlite 或 postgresql。")
     if control is None:
         raise ValueError("Registered assembly requires an explicit control repository.")
+    if connection.domain_id != domain.domain_id or connection.source_id != domain.source_id:
+        raise ValueError("数据源连接与业务域登记的 domain_id 或 source_id 不一致。")
+    if real_llm is None:
+        missing = [str(path) for path in cassettes if not Path(path).is_file()]
+        if missing:
+            raise RuntimeError("回放 cassette 不存在：" + "、".join(missing))
+    control.initialize()
     layout = control.storage_layout(domain.domain_id, connection.dsn)
     catalog_db = Path(layout.catalog_store)
     app_db = Path(layout.application_store)
@@ -407,12 +414,11 @@ def build_registered_app(
         SqlitePhysicalRepository(catalog_db),
         source_id=domain.source_id,
     )
-    control.initialize()
+    # 语义必须已发布：注册表路径不回退银行域，也不自动 bootstrap。
+    catalogs = load_runtime_catalogs(catalog_db, source_id=domain.source_id)
     # 银行演示域才自动 seed 业务库；其他域的业务数据由使用者自备。
     if connection.kind == "sqlite" and spec.code == "bank-mini" and not business_db.is_file():
         seed_business(business_db)
-    # 语义必须已发布：注册表路径不回退银行域，也不自动 bootstrap。
-    catalogs = load_runtime_catalogs(catalog_db, source_id=domain.source_id)
     if connection.kind == "sqlite":
         executor = SQLiteExecutor(business_db)
     else:
@@ -421,10 +427,6 @@ def build_registered_app(
             executor.execute("SELECT 1 AS ok")
         except ExecutionError as exc:
             raise RuntimeError(f"数据源 {connection.source_id} 不可用（{exc.code}）。") from exc
-    if real_llm is None:
-        missing = [str(path) for path in cassettes if not Path(path).is_file()]
-        if missing:
-            raise RuntimeError("回放 cassette 不存在：" + "、".join(missing))
     chat = SqliteChatStore(app_db)
     chat.initialize()
     audit = SqliteAuditStore(app_db)
@@ -491,13 +493,18 @@ def _demo_questions(domain_code: str) -> list[dict[str, str]]:
 
 
 def _registered_domain(control_db: Path, domain_id: str) -> DomainRecord | None:
-    """控制库存在且登记了这个域时返回记录，否则返回 None（走旧硬编码路径）。"""
+    """控制库存在且登记了这个域时返回记录；健康控制库未登记时返回 None。
+
+    控制库损坏、版本不受支持或记录内容损坏时抛 ``ControlError``，绝不静默回退默认库。
+    """
     if not control_db.is_file():
         return None
     try:
         return SqliteControlRepository(control_db).domain(domain_id)
-    except ControlError:
-        return None
+    except ControlError as exc:
+        if exc.code == "NOT_FOUND":
+            return None
+        raise
 
 
 def _member_bound_identity(
@@ -599,7 +606,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     explicit_paths = any(
         value is not None for value in (args.catalog_db, args.app_db, args.session_db, args.business_db)
     )
-    record = None if (explicit_paths or args.enable_explore) else _registered_domain(control_db, args.domain)
+    try:
+        record = (
+            None if (explicit_paths or args.enable_explore) else _registered_domain(control_db, args.domain)
+        )
+    except ControlError as exc:
+        parser.error(f"控制库不可用（{exc.code}），拒绝回退到默认硬编码库。")
     identity = _member_bound_identity(parser, args, control_db, record)
     if record is not None:
         # 注册表命中：装配路径的库路径、source_id、dialect/policy、principal 都来自注册表。
@@ -624,15 +636,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         app_db = args.app_db or Path("build/app.sqlite")
         session_db = args.session_db or Path("build/session.sqlite")
         business_db = args.business_db or Path("build/business.sqlite")
-        app = build_app(
-            catalog_db=catalog_db,
-            app_db=app_db,
-            session_db=session_db,
-            business_db=business_db,
-            control_db=control_db,
-            real_llm=real_llm,
-            identity=identity,
-        )
+        try:
+            app = build_app(
+                catalog_db=catalog_db,
+                app_db=app_db,
+                session_db=session_db,
+                business_db=business_db,
+                control_db=control_db,
+                real_llm=real_llm,
+                identity=identity,
+            )
+        except (RuntimeError, LoadingError, ExecutionError, ControlError, OSError, ValueError) as exc:
+            parser.error(str(exc))
     else:
         if args.business_db is not None:
             parser.error("Chinook 域不使用 --business-db；业务数据只在 PostgreSQL。")
@@ -653,7 +668,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 explore_dsn=explore_dsn,
                 identity=identity,
             )
-        except (RuntimeError, LoadingError, ExecutionError, OSError, ValueError) as exc:
+        except (
+            RuntimeError,
+            LoadingError,
+            ExecutionError,
+            ControlError,
+            OSError,
+            ValueError,
+        ) as exc:
             parser.error(str(exc))
 
     print(

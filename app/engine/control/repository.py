@@ -105,6 +105,13 @@ CREATE TABLE IF NOT EXISTS scan_diff (
     PRIMARY KEY (job_id, seq)
 );
 """
+# 逐条 execute 而不是 executescript：后者会先隐式 COMMIT，破坏迁移的原子性。
+_DDL_STATEMENTS = tuple(statement.strip() for statement in _DDL.split(";") if statement.strip())
+_MIGRATION_NAMES = (
+    (2, "workspace_ownership"),
+    (3, "storage_layout"),
+    (4, "workspace_members"),
+)
 
 
 def _fail(code: str, message: str) -> None:
@@ -221,59 +228,48 @@ class SqliteControlRepository:
             raise ControlError("CONTROL_STORAGE_ERROR", "控制库读写失败。") from exc
 
     def initialize(self) -> None:
-        """Initialize or migrate the control store; each version is recorded once."""
+        """建库或迁移控制库；DDL、版本号与迁移记录在同一事务内提交或回滚。
+
+        不认识的 schema 版本或非控制库的 SQLite 文件在执行任何 DDL 前拒绝，
+        避免污染更高版本或误传的业务/目录库。
+        """
         with self._connection(write=True) as db:
-            db.executescript(_DDL)
-            row = db.execute("SELECT value FROM meta WHERE key = ?", (_META_KEY,)).fetchone()
-            if row is None:
-                db.execute(
-                    "INSERT OR IGNORE INTO workspace VALUES ('default', 'Default workspace', 1, ?)", (_now(),)
-                )
-                db.execute("INSERT INTO meta (key, value) VALUES (?, ?)", (_META_KEY, str(SCHEMA_VERSION)))
-                db.execute(
-                    "INSERT OR IGNORE INTO schema_migration VALUES (?, ?, ?)",
-                    (2, "workspace_ownership", _now()),
-                )
-                db.execute(
-                    "INSERT OR IGNORE INTO schema_migration VALUES (?, ?, ?)", (3, "storage_layout", _now())
-                )
-            elif row[0] == "1":
-                db.execute(
-                    "INSERT OR IGNORE INTO workspace VALUES ('default', 'Default workspace', 1, ?)", (_now(),)
-                )
-                if "workspace_id" not in {x[1] for x in db.execute("PRAGMA table_info(domain)")}:
-                    db.execute("ALTER TABLE domain ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default'")
-                db.execute("UPDATE meta SET value = ? WHERE key = ?", (str(SCHEMA_VERSION), _META_KEY))
-                db.execute(
-                    "INSERT OR IGNORE INTO schema_migration VALUES (?, ?, ?)",
-                    (2, "workspace_ownership", _now()),
-                )
-                db.execute(
-                    "INSERT OR IGNORE INTO schema_migration VALUES (?, ?, ?)", (3, "storage_layout", _now())
-                )
-            elif row[0] == "2":
-                db.execute("UPDATE meta SET value = ? WHERE key = ?", (str(SCHEMA_VERSION), _META_KEY))
-                db.execute(
-                    "INSERT OR IGNORE INTO schema_migration VALUES (?, ?, ?)", (3, "storage_layout", _now())
-                )
-            elif row[0] == "3":
-                db.execute("UPDATE meta SET value = ? WHERE key = ?", (str(SCHEMA_VERSION), _META_KEY))
-                db.execute(
-                    "INSERT OR IGNORE INTO schema_migration VALUES (?, ?, ?)",
-                    (4, "workspace_members", _now()),
-                )
-            elif row[0] != str(SCHEMA_VERSION):
-                _fail("SCHEMA_VERSION_UNSUPPORTED", f"control schema version is unsupported: {row[0]}")
+            # Python sqlite3 默认只在 DML 前隐式开事务，显式 BEGIN 才能让 DDL 也进事务。
+            db.execute("BEGIN IMMEDIATE")
+            existing_tables = [
+                row[0]
+                for row in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+                ).fetchall()
+            ]
+            version: str | None = None
+            if "meta" not in existing_tables:
+                if existing_tables:
+                    _fail("CONTROL_STORAGE_ERROR", "指定文件不是控制库（非空数据库且缺少 meta 表）。")
             else:
+                row = db.execute("SELECT value FROM meta WHERE key = ?", (_META_KEY,)).fetchone()
+                if row is None:
+                    _fail("CONTROL_STORAGE_ERROR", "控制库缺少 schema 版本记录。")
+                version = str(row[0])
+                if version not in {"1", "2", "3", str(SCHEMA_VERSION)}:
+                    _fail("SCHEMA_VERSION_UNSUPPORTED", f"control schema version is unsupported: {version}")
+
+            for statement in _DDL_STATEMENTS:
+                db.execute(statement)
+            db.execute(
+                "INSERT OR IGNORE INTO workspace VALUES ('default', 'Default workspace', 1, ?)", (_now(),)
+            )
+            if version in {"1", "2"} and "workspace_id" not in {
+                item[1] for item in db.execute("PRAGMA table_info(domain)")
+            }:
+                db.execute("ALTER TABLE domain ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default'")
+            if version != str(SCHEMA_VERSION):
                 db.execute(
-                    "INSERT OR IGNORE INTO workspace VALUES ('default', 'Default workspace', 1, ?)", (_now(),)
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (_META_KEY, str(SCHEMA_VERSION))
                 )
+            for mig_version, name in _MIGRATION_NAMES:
                 db.execute(
-                    "INSERT OR IGNORE INTO schema_migration VALUES (?, ?, ?)",
-                    (2, "workspace_ownership", _now()),
-                )
-                db.execute(
-                    "INSERT OR IGNORE INTO schema_migration VALUES (?, ?, ?)", (3, "storage_layout", _now())
+                    "INSERT OR IGNORE INTO schema_migration VALUES (?, ?, ?)", (mig_version, name, _now())
                 )
 
     def migrations(self) -> tuple[tuple[int, str, str], ...]:
@@ -699,6 +695,56 @@ class SqliteControlRepository:
             else:
                 rows = db.execute("SELECT * FROM scan_job ORDER BY job_id DESC").fetchall()
         return tuple(_job_from_row(row) for row in rows)
+
+    def create_scan_with_diffs(
+        self,
+        *,
+        source_id: str,
+        started_at: str,
+        finished_at: str,
+        fingerprint: str,
+        structure_json: str,
+        diffs: Sequence[ScanDiff],
+    ) -> int:
+        """同一事务写入成功扫描任务与全部差异，失败时不留下可应用的孤儿成功任务。
+
+        ``diffs`` 的 ``job_id`` 字段忽略，统一绑定新建任务的实际 id。
+        """
+        if not source_id.strip() or not started_at.strip():
+            _fail("INPUT_INVALID", "source_id 与 started_at 不能为空。")
+        seqs = [item.seq for item in diffs]
+        if len(seqs) != len(set(seqs)):
+            _fail("INPUT_INVALID", "同一次扫描的差异序号不能重复。")
+        self.initialize()
+        with self._connection(write=True) as db:
+            if (
+                db.execute("SELECT 1 FROM datasource_connection WHERE source_id = ?", (source_id,)).fetchone()
+                is None
+            ):
+                _fail("NOT_FOUND", "数据源不存在。")
+            cursor = db.execute(
+                "INSERT INTO scan_job (source_id, status, started_at, finished_at, fingerprint, structure_json)"
+                " VALUES (?, 'succeeded', ?, ?, ?, ?)",
+                (source_id, started_at, finished_at, fingerprint, structure_json),
+            )
+            job_id = int(cursor.lastrowid)
+            db.executemany(
+                "INSERT INTO scan_diff (job_id, seq, kind, schema_name, table_name, column_name, detail)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (
+                        job_id,
+                        item.seq,
+                        item.kind,
+                        item.schema_name,
+                        item.table_name,
+                        item.column_name,
+                        item.detail,
+                    )
+                    for item in diffs
+                ],
+            )
+        return job_id
 
     def save_scan_diffs(self, job_id: int, diffs: Sequence[ScanDiff]) -> None:
         """整份替换一个任务的差异。任一条不合法则一条都不写。"""

@@ -569,9 +569,11 @@ demo_ask 与 trace_compile 可运行。独立样本 B001=100，代码前缀误�
 
 为工作区、资源、运行状态和迁移状态提供最小 API，所有读取和变更都做服务端归属校验并留审计摘要。
 
-### B-5 · 失败恢复验收（待开始）
+### B-5 · 失败恢复验收（✅ 已完成）
 
 模拟中途失败、重复执行、旧版本升级、控制库损坏和回滚，验证服务不会切换到错误资源或静默回退。
+
+**验收**：`tests/engine/test_control_recovery.py` 覆盖真实 v1 结构升级中途失败后 DDL/版本记录整体回滚并可重试、重复初始化幂等、非控制库与未知 schema 版本在 DDL 前拒绝、控制库字节损坏或行内容损坏时拒绝回退默认银行库、扫描任务与差异单事务写入且 apply 写入 layout 指定目录库并可在标记失败后重试、语义发布/回滚中途失败不切指针且恢复重试成功。修复了 fresh/v1/v2 初始化漏记 migration 4、`_registered_domain` 吞掉存储错误静默回退、扫描孤儿成功任务等问题。
 
 
 ## B-2 - Workspace ownership (first slice complete)
@@ -687,3 +689,7 @@ Next: a real token-backed adapter (JWT/OIDC) behind the same protocol, and bindi
 ## C-14 - JWT identity and member-bound Scope (first slice complete)
 
 Added `JwtIdentityProvider` (offline JWT verification only; never grants Scope, never trusts token roles, `jwks_url` explicitly unsupported) and `MemberBoundIdentityProvider` / `MemberScopeBinder`, which bind query Scope and governance permission to live workspace membership plus server-side role and scope-profile mappings. `scripts.serve` supports opt-in `--identity-mode jwt-member` (default remains `local`). See ADR-0049.
+
+## B-5 - Failure recovery acceptance (complete)
+
+Control-store initialization/migration now runs inside an explicit `BEGIN IMMEDIATE` transaction (no `executescript` implicit commit), checks schema version and non-empty non-control files before any DDL, and consistently records migrations 2/3/4 idempotently. `scripts.serve` falls back to built-in hardcoded paths only when a healthy control store has no matching domain (`NOT_FOUND`); storage errors, unsupported versions or corrupt rows fail startup cleanly without seeding default files. Scan job + diffs are committed atomically via `create_scan_with_diffs`, and scan diff/apply use the persisted `StorageLayout.catalog_store`. Cross-database scan apply remains two ordered transactions (atomic physical snapshot write, then `applied_at` marker), recoverable by idempotent retry. Acceptance in `tests/engine/test_control_recovery.py`.

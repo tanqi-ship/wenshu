@@ -39,17 +39,29 @@ class DataSourceScanService:
         try:
             snapshot = self._scan_connection(connection)
             raw = json.dumps(snapshot, ensure_ascii=False, sort_keys=True)
-            job_id = self.control.create_scan_job(
+            diffs = self._diffs(connection, snapshot)
+            return self.control.create_scan_with_diffs(
                 source_id=source_id,
-                status="succeeded",
                 started_at=started,
                 finished_at=datetime.now(UTC).isoformat(timespec="seconds"),
                 fingerprint=fingerprint(snapshot),
                 structure_json=raw,
+                diffs=diffs,
             )
-            self.control.save_scan_diffs(job_id, self._diffs(job_id, connection, snapshot))
+        except ControlError as exc:
+            # 控制库本身读写失败时直接报错，不再向同一库重试写失败任务。
+            if exc.code == "CONTROL_STORAGE_ERROR":
+                raise
+            job_id = self.control.create_scan_job(
+                source_id=source_id,
+                status="failed",
+                started_at=started,
+                finished_at=datetime.now(UTC).isoformat(timespec="seconds"),
+                error_code=exc.code,
+                error_message=self._safe_error(exc.code),
+            )
             return job_id
-        except (ControlError, PhysicalCatalogError) as exc:
+        except PhysicalCatalogError as exc:
             job_id = self.control.create_scan_job(
                 source_id=source_id,
                 status="failed",
@@ -78,9 +90,10 @@ class DataSourceScanService:
             _fail("SCAN_JOB_APPLIED", "该扫描任务已经应用过。")
         connection = self.control.connection(job.source_id)
         domain = self.control.domain(connection.domain_id)
+        layout = self.control.storage_layout(domain.domain_id, connection.dsn)
         snapshot = json.loads(job.structure_json)
         tables, keys, evidence = snapshot_to_catalog(snapshot)
-        physical = SqlitePhysicalRepository(domain.catalog_db)
+        physical = SqlitePhysicalRepository(layout.catalog_store)
         physical.register_source(
             DataSource(
                 source_id=connection.source_id,
@@ -111,11 +124,10 @@ class DataSourceScanService:
             return snapshot_from_postgres(scan_postgres(connection.dsn, schemas=schemas, tables=tables))
         _fail("DATASOURCE_KIND_UNSUPPORTED", "只支持 sqlite 与 postgresql。")
 
-    def _diffs(
-        self, job_id: int, connection: DataSourceConnection, snapshot: dict[str, object]
-    ) -> tuple[ScanDiff, ...]:
+    def _diffs(self, connection: DataSourceConnection, snapshot: dict[str, object]) -> tuple[ScanDiff, ...]:
         domain = self.control.domain(connection.domain_id)
-        physical = SqlitePhysicalRepository(domain.catalog_db)
+        layout = self.control.storage_layout(domain.domain_id, connection.dsn)
+        physical = SqlitePhysicalRepository(layout.catalog_store)
         try:
             current = snapshot_from_catalog(
                 physical.load_tables(connection.source_id),
@@ -124,7 +136,8 @@ class DataSourceScanService:
             )
         except PhysicalCatalogError:
             current = {"tables": [], "evidence": []}
-        return tuple(_diff_snapshot(job_id, current, snapshot))
+        # 占位 job_id 仅用于过 ScanDiff 模型校验，落库时由仓储绑定真实 job_id。
+        return tuple(_diff_snapshot(1, current, snapshot))
 
     @staticmethod
     def _safe_error(code: str) -> str:

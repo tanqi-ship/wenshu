@@ -43,7 +43,7 @@ def test_control_plane_routes_expose_migrations_workspaces_and_layout(tmp_path):
     client = _app(tmp_path)
     migrations = client.get("/api/control/migrations", headers=HEAD)
     assert migrations.status_code == 200
-    assert migrations.json()["migrations"][-1]["version"] == 3
+    assert migrations.json()["migrations"][-1]["version"] == 4
     workspaces = client.get("/api/control/workspaces", headers=HEAD)
     assert workspaces.status_code == 200
     assert workspaces.json()["workspaces"][0]["workspace_id"] == "default"

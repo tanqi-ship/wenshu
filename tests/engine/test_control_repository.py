@@ -78,6 +78,7 @@ def test_initialize_is_idempotent(repo) -> None:
     assert [(version, name) for version, name, _ in repo.migrations()] == [
         (2, "workspace_ownership"),
         (3, "storage_layout"),
+        (4, "workspace_members"),
     ]
 
 
