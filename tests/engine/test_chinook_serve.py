@@ -36,16 +36,16 @@ pytestmark = [
 
 
 @pytest.fixture
-def chinook(tmp_path):
-    yield from _build(tmp_path, CATALOG_FILE)
+def chinook(tmp_path, pg_platform_url):
+    yield from _build(tmp_path, CATALOG_FILE, pg_platform_url=pg_platform_url)
 
 
 @pytest.fixture
-def chinook_v2(tmp_path):
-    yield from _build(tmp_path, CATALOG_V2_FILE, "chinook-v2")
+def chinook_v2(tmp_path, pg_platform_url):
+    yield from _build(tmp_path, CATALOG_V2_FILE, "chinook-v2", pg_platform_url=pg_platform_url)
 
 
-def _build(tmp_path, catalog_file: Path, revision: str = "chinook-v1"):
+def _build(tmp_path, catalog_file: Path, revision: str = "chinook-v1", *, pg_platform_url: str):
     database = tmp_path / "catalog.sqlite"
     make_physical(database)
     assert bootstrap(database, catalog_file, revision) == 0
@@ -56,6 +56,7 @@ def _build(tmp_path, catalog_file: Path, revision: str = "chinook-v1"):
         app_db=app_db,
         session_db=session_db,
         dsn=DSN,
+        control_url=pg_platform_url,
     )
     with TestClient(app) as client:
         yield SimpleNamespace(
@@ -64,6 +65,7 @@ def _build(tmp_path, catalog_file: Path, revision: str = "chinook-v1"):
             catalog_db=database,
             app_db=app_db,
             session_db=session_db,
+            control_url=pg_platform_url,
         )
 
 
@@ -189,6 +191,7 @@ def test_governance_publish_rollback_and_restart(chinook) -> None:
         app_db=chinook.app_db,
         session_db=chinook.session_db,
         dsn=DSN,
+        control_url=chinook.control_url,
     )
     with TestClient(restarted) as client:
         history = client.get("/api/threads", headers={"X-Principal": "chinook-manager"}).json()["threads"]

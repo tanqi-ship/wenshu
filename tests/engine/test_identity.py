@@ -13,7 +13,6 @@ from app.api import create_app
 from app.api.errors import translate
 from app.engine.chat import SqliteChatStore
 from app.engine.control.models import WorkspaceMember, WorkspaceRecord
-from app.engine.control.repository import SqliteControlRepository
 from app.engine.datasource.connection import DataSourceConnectionService
 from app.engine.datasource.scan import DataSourceScanService
 from app.engine.identity import (
@@ -57,8 +56,8 @@ def test_header_lookup_is_case_insensitive_and_missing_header_is_rejected() -> N
         assert "head-office" not in str(error.value)
 
 
-def test_memberships_carry_roles_and_drop_disabled_records(tmp_path) -> None:
-    control = SqliteControlRepository(tmp_path / "control.sqlite")
+def test_memberships_carry_roles_and_drop_disabled_records(tmp_path, control_repo) -> None:
+    control = control_repo
     control.save_workspace(WorkspaceRecord("acme", "Acme"))
     control.save_workspace(WorkspaceRecord("closed", "Closed", enabled=False))
     control.save_workspace(WorkspaceRecord("retired", "Retired"))
@@ -96,10 +95,10 @@ def test_identity_errors_map_to_stable_status() -> None:
 # --- HTTP 边界 --------------------------------------------------------------
 
 
-def _app(tmp_path, identity=None):
+def _app(tmp_path, control_repo, identity=None):
     chat = SqliteChatStore(tmp_path / "app.sqlite")
     chat.initialize()
-    control = SqliteControlRepository(tmp_path / "control.sqlite")
+    control = control_repo
     control.initialize()
     return create_app(
         # 这些端点不碰查询服务：身份解析发生在任何服务调用之前。
@@ -114,8 +113,8 @@ def _app(tmp_path, identity=None):
     )
 
 
-def test_me_identity_is_server_derived_and_never_exposes_scope(tmp_path) -> None:
-    client = TestClient(_app(tmp_path))
+def test_me_identity_is_server_derived_and_never_exposes_scope(tmp_path, control_repo) -> None:
+    client = TestClient(_app(tmp_path, control_repo))
     client.post("/api/control/workspaces/default/members/head-office?role=owner", headers=HEAD)
 
     response = client.get("/api/control/me/identity", headers=HEAD)
@@ -133,8 +132,8 @@ def test_me_identity_is_server_derived_and_never_exposes_scope(tmp_path) -> None
     assert sneaky.json()["subject_id"] == "head-office"
 
 
-def test_unknown_identity_is_rejected_on_every_boundary(tmp_path) -> None:
-    client = TestClient(_app(tmp_path))
+def test_unknown_identity_is_rejected_on_every_boundary(tmp_path, control_repo) -> None:
+    client = TestClient(_app(tmp_path, control_repo))
     for path in ("/api/threads", "/api/control/me/identity", "/api/datasources", "/api/scans"):
         response = client.get(path, headers=INTRUDER)
         assert response.status_code == 401, path
@@ -143,7 +142,7 @@ def test_unknown_identity_is_rejected_on_every_boundary(tmp_path) -> None:
     assert ask.status_code == 401
 
 
-def test_replacing_the_adapter_removes_the_fixed_header(tmp_path) -> None:
+def test_replacing_the_adapter_removes_the_fixed_header(tmp_path, control_repo) -> None:
     """未来的 JWT/OIDC 适配器形状：只看 Authorization，API 层不用改。"""
 
     class TokenProvider:
@@ -156,7 +155,7 @@ def test_replacing_the_adapter_removes_the_fixed_header(tmp_path) -> None:
                 principal=Principal("alice", "alice", "Alice", Scope.of([TABLE])),
             )
 
-    client = TestClient(_app(tmp_path, identity=TokenProvider()))
+    client = TestClient(_app(tmp_path, control_repo, identity=TokenProvider()))
     assert client.get("/api/threads").status_code == 401
     # 固定演示头不再被信任。
     assert client.get("/api/threads", headers=HEAD).status_code == 401
@@ -168,12 +167,12 @@ def test_replacing_the_adapter_removes_the_fixed_header(tmp_path) -> None:
     assert view.json()["memberships"] == [{"workspace_id": "default", "role": "owner"}]
 
 
-def test_query_endpoints_reject_identity_without_query_principal(tmp_path) -> None:
+def test_query_endpoints_reject_identity_without_query_principal(tmp_path, control_repo) -> None:
     class ServiceAccountProvider:
         def resolve(self, request: IdentityRequest) -> Identity:
             return Identity(subject_id="service-account")
 
-    client = TestClient(_app(tmp_path, identity=ServiceAccountProvider()))
+    client = TestClient(_app(tmp_path, control_repo, identity=ServiceAccountProvider()))
     response = client.get("/api/threads")
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "QUERY_PRINCIPAL_MISSING"

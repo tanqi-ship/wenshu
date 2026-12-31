@@ -7,14 +7,14 @@ from fastapi.testclient import TestClient
 
 from app.engine.control.errors import ControlError
 from app.engine.control.models import DataSourceConnection, DomainRecord
-from app.engine.control.repository import SqliteControlRepository
+from app.engine.control.repository import ControlRepository
 from app.engine.datasource.scan import DataSourceScanService
 from app.engine.semantic.physical import SqlitePhysicalRepository
 from scripts.serve import build_app
 
 
-def _setup(tmp_path, *, dsn: str) -> tuple[SqliteControlRepository, str]:
-    control = SqliteControlRepository(tmp_path / "control.sqlite")
+def _setup(tmp_path, control_url: str, *, dsn: str) -> tuple[ControlRepository, str]:
+    control = ControlRepository(control_url)
     control.initialize()
     source_id = "source-1"
     control.save_domain(
@@ -41,11 +41,11 @@ def _setup(tmp_path, *, dsn: str) -> tuple[SqliteControlRepository, str]:
     return control, source_id
 
 
-def test_scan_records_diff_without_changing_physical_catalog(tmp_path) -> None:
+def test_scan_records_diff_without_changing_physical_catalog(tmp_path, pg_platform_url) -> None:
     business = tmp_path / "business.sqlite"
     with sqlite3.connect(business) as database:
         database.execute("CREATE TABLE sample (id INTEGER PRIMARY KEY, name TEXT)")
-    control, source_id = _setup(tmp_path, dsn=str(business))
+    control, source_id = _setup(tmp_path, pg_platform_url, dsn=str(business))
     service = DataSourceScanService(control)
 
     job_id = service.scan(source_id)
@@ -62,9 +62,9 @@ def test_scan_records_diff_without_changing_physical_catalog(tmp_path) -> None:
         service.apply(job_id)
 
 
-def test_scan_failure_is_stable_and_does_not_echo_dsn(tmp_path) -> None:
+def test_scan_failure_is_stable_and_does_not_echo_dsn(tmp_path, pg_platform_url) -> None:
     dsn = str(tmp_path / "missing.sqlite")
-    control, source_id = _setup(tmp_path, dsn=dsn)
+    control, source_id = _setup(tmp_path, pg_platform_url, dsn=dsn)
     job_id = DataSourceScanService(control).scan(source_id)
     job = control.scan_job(job_id)
     assert job.status == "failed"
@@ -72,18 +72,18 @@ def test_scan_failure_is_stable_and_does_not_echo_dsn(tmp_path) -> None:
     assert dsn not in job.error_message
 
 
-def test_scan_api_is_governed_and_returns_diffs(tmp_path) -> None:
+def test_scan_api_is_governed_and_returns_diffs(tmp_path, pg_platform_url) -> None:
     business = tmp_path / "business.sqlite"
     with sqlite3.connect(business) as database:
         database.execute("CREATE TABLE sample (id INTEGER PRIMARY KEY)")
-    _control, source_id = _setup(tmp_path, dsn=str(business))
+    _control, source_id = _setup(tmp_path, pg_platform_url, dsn=str(business))
     client = TestClient(
         build_app(
             catalog_db=tmp_path / "app-catalog.sqlite",
             app_db=tmp_path / "app.sqlite",
             session_db=tmp_path / "session.sqlite",
             business_db=tmp_path / "demo-business.sqlite",
-            control_db=tmp_path / "control.sqlite",
+            control_url=pg_platform_url,
         )
     )
     response = client.post(f"/api/scans?source_id={source_id}", headers={"X-Principal": "head-office"})

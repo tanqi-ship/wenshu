@@ -8,7 +8,7 @@ from typing import NoReturn
 
 from app.engine.control.errors import ControlError
 from app.engine.control.models import DataSourceConnection, ScanDiff
-from app.engine.control.repository import SqliteControlRepository
+from app.engine.control.repository import ControlRepository
 from app.engine.datasource.structure import (
     fingerprint,
     snapshot_from_catalog,
@@ -30,7 +30,7 @@ def _fail(code: str, message: str) -> NoReturn:
 
 
 class DataSourceScanService:
-    def __init__(self, control: SqliteControlRepository) -> None:
+    def __init__(self, control: ControlRepository) -> None:
         self.control = control
 
     def scan(self, source_id: str) -> int:

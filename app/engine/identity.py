@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from app.engine.control.models import WorkspaceMember
-from app.engine.control.repository import SqliteControlRepository
+from app.engine.control.repository import ControlRepository
 from app.engine.principals import Principal, PrincipalRegistry
 
 #: 本地开发身份适配器读取的头。保持现有演示与页面行为不变。
@@ -98,9 +98,7 @@ class LocalIdentityProvider:
 
     frontend_auth_mode = "local"
 
-    def __init__(
-        self, principals: PrincipalRegistry, *, control: SqliteControlRepository | None = None
-    ) -> None:
+    def __init__(self, principals: PrincipalRegistry, *, control: ControlRepository | None = None) -> None:
         self._principals = principals
         self._control = control
 

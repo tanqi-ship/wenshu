@@ -8,11 +8,13 @@ from contextlib import closing
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from app.engine.audit import QueryRun, SqliteAuditStore
 from app.engine.control.models import DomainRecord, StorageLayout
-from app.engine.control.repository import SqliteControlRepository
+from app.engine.control.repository import ControlRepository
 from app.engine.query_run_status import summarize_query_runs
+from app.platform_db.engine import expected_alembic_heads, make_platform_engine
 from scripts.serve import build_app
 
 HEAD = {"X-Principal": "head-office"}
@@ -140,17 +142,19 @@ def test_summarize_aggregates_status_route_revision_and_redacts_fields(tmp_path)
 # --- 控制面 HTTP 跨域运行状态契约 ------------------------------------------
 
 
-def test_control_query_runs_http_cross_domain_layout_redaction_and_readonly(tmp_path) -> None:
+def test_control_query_runs_http_cross_domain_layout_redaction_and_readonly(
+    tmp_path, pg_platform_url
+) -> None:
     app_db = tmp_path / "app.sqlite"
     paths = {
         "catalog_db": tmp_path / "catalog.sqlite",
         "app_db": app_db,
         "session_db": tmp_path / "session.sqlite",
         "business_db": tmp_path / "business.sqlite",
-        "control_db": tmp_path / "control.sqlite",
+        "control_url": pg_platform_url,
     }
     client = TestClient(build_app(**paths))
-    control = SqliteControlRepository(paths["control_db"])
+    control = ControlRepository(paths["control_url"])
 
     # 域 A：显式保存 StorageLayout，application_store 指向与 domain.app_db 不同的文件。
     domain_a = _domain("dom-run-a", tmp_path, "a")
@@ -194,13 +198,13 @@ def test_control_query_runs_http_cross_domain_layout_redaction_and_readonly(tmp_
     assert only_b.status_code == 200 and [d["domain_id"] for d in only_b.json()["domains"]] == ["dom-run-b"]
 
 
-def test_control_query_runs_permissions_and_parameter_validation(tmp_path) -> None:
+def test_control_query_runs_permissions_and_parameter_validation(tmp_path, pg_platform_url) -> None:
     paths = {
         "catalog_db": tmp_path / "catalog.sqlite",
         "app_db": tmp_path / "app.sqlite",
         "session_db": tmp_path / "session.sqlite",
         "business_db": tmp_path / "business.sqlite",
-        "control_db": tmp_path / "control.sqlite",
+        "control_url": pg_platform_url,
     }
     client = TestClient(build_app(**paths))
     # middleware 先拦：非治理角色或未带身份发非法参数也得 403/401，而不是 400。
@@ -215,13 +219,13 @@ def test_control_query_runs_permissions_and_parameter_validation(tmp_path) -> No
 # --- 健康与就绪探针 ---------------------------------------------------------
 
 
-def test_health_liveness_and_readiness_happy_path_without_auth_and_no_leak(tmp_path) -> None:
+def test_health_liveness_and_readiness_happy_path_without_auth_and_no_leak(tmp_path, pg_platform_url) -> None:
     paths = {
         "catalog_db": tmp_path / "catalog.sqlite",
         "app_db": tmp_path / "app.sqlite",
         "session_db": tmp_path / "session.sqlite",
         "business_db": tmp_path / "business.sqlite",
-        "control_db": tmp_path / "control.sqlite",
+        "control_url": pg_platform_url,
     }
     app = build_app(**paths)
     client = TestClient(app)
@@ -246,28 +250,41 @@ def test_health_liveness_and_readiness_happy_path_without_auth_and_no_leak(tmp_p
     assert str(tmp_path) not in ready.text and "bank-mini-v1" not in ready.text
 
 
-def test_readiness_fails_closed_with_503_on_store_failures_and_recovers_without_auto_heal(tmp_path) -> None:
+def test_readiness_fails_closed_with_503_on_store_failures_and_recovers_without_auto_heal(
+    tmp_path, pg_platform_url
+) -> None:
     paths = {
         "catalog_db": tmp_path / "catalog.sqlite",
         "app_db": tmp_path / "app.sqlite",
         "session_db": tmp_path / "session.sqlite",
         "business_db": tmp_path / "business.sqlite",
-        "control_db": tmp_path / "control.sqlite",
+        "control_url": pg_platform_url,
     }
     client = TestClient(build_app(**paths))
     assert client.get("/api/ready").status_code == 200
 
     # 1) 控制库 schema 版本变成不支持：ready 503，但 health 仍 200（进程没死，不应重启循环）。
-    with closing(sqlite3.connect(paths["control_db"])) as db, db:
-        db.execute("UPDATE meta SET value = '999' WHERE key = 'control_schema_version'")
-    resp = client.get("/api/ready")
-    assert resp.status_code == 503 and resp.json()["status"] == "not_ready"
-    assert resp.json()["checks"]["control_store"] is False
-    assert str(tmp_path) not in resp.text
-    assert client.get("/api/health").status_code == 200
-    with closing(sqlite3.connect(paths["control_db"])) as db, db:
-        assert db.execute("SELECT value FROM meta WHERE key='control_schema_version'").fetchone()[0] == "999"
-        db.execute("UPDATE meta SET value = '5' WHERE key = 'control_schema_version'")
+    pg_engine = make_platform_engine(pg_platform_url)
+    try:
+        with pg_engine.begin() as conn:
+            conn.execute(text("UPDATE public.alembic_version SET version_num = '999_wrong'"))
+        resp = client.get("/api/ready")
+        assert resp.status_code == 503 and resp.json()["status"] == "not_ready"
+        assert resp.json()["checks"]["control_store"] is False
+        assert str(tmp_path) not in resp.text
+        assert client.get("/api/health").status_code == 200
+        with pg_engine.connect() as conn:
+            assert (
+                conn.execute(text("SELECT version_num FROM public.alembic_version")).scalar_one()
+                == "999_wrong"
+            )
+        with pg_engine.begin() as conn:
+            conn.execute(
+                text("UPDATE public.alembic_version SET version_num = :head"),
+                {"head": expected_alembic_heads()[0]},
+            )
+    finally:
+        pg_engine.dispose()
     assert client.get("/api/ready").status_code == 200
 
     # 2) 目录库 current_revision 指针被外部改动（或发布切版后进程内还没重载）：catalog_store False。
@@ -295,13 +312,13 @@ def test_readiness_fails_closed_with_503_on_store_failures_and_recovers_without_
     assert resp.status_code == 503 and resp.json()["checks"]["chat_store"] is False
 
 
-def test_active_runtime_check_uses_current_active_query_revision(tmp_path) -> None:
+def test_active_runtime_check_uses_current_active_query_revision(tmp_path, pg_platform_url) -> None:
     paths = {
         "catalog_db": tmp_path / "catalog.sqlite",
         "app_db": tmp_path / "app.sqlite",
         "session_db": tmp_path / "session.sqlite",
         "business_db": tmp_path / "business.sqlite",
-        "control_db": tmp_path / "control.sqlite",
+        "control_url": pg_platform_url,
     }
     app = build_app(**paths)
     client = TestClient(app)

@@ -14,9 +14,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.engine.control import (
+    ControlError,
+    ControlRepository,
     DataSourceConnection,
     DomainRecord,
-    SqliteControlRepository,
 )
 from app.engine.principals import PrincipalError, chinook_principals, demo_principals
 from app.engine.semantic.loading import LoadingError
@@ -33,14 +34,13 @@ HEAD = {"X-Principal": "head-office"}
 B001 = {"X-Principal": "branch-b001"}
 
 
-def _register_bank(tmp_path: Path, *, cassettes=DEFAULT_CASSETTES) -> SimpleNamespace:
-    """在临时目录里注册一个完整的 bank-mini 域，返回可拼装配的参数。"""
+def _register_bank(tmp_path: Path, control_url: str, *, cassettes=DEFAULT_CASSETTES) -> SimpleNamespace:
+    """在临时平台 PG 库里注册一个完整的 bank-mini 域，返回可拼装配的参数。"""
     catalog_db = tmp_path / "catalog.sqlite"
     assert bootstrap_bank(catalog_db) == 0
     business_db = tmp_path / "business.sqlite"
     seed_business(business_db)
-    control_db = tmp_path / "control.sqlite"
-    control = SqliteControlRepository(control_db)
+    control = ControlRepository(control_url)
     control.initialize()
     control.save_domain(
         DomainRecord(
@@ -64,7 +64,7 @@ def _register_bank(tmp_path: Path, *, cassettes=DEFAULT_CASSETTES) -> SimpleName
             default_schema="main",
         )
     )
-    return SimpleNamespace(control_db=control_db, control=control, catalog_db=catalog_db)
+    return SimpleNamespace(control_url=control_url, control=control, catalog_db=catalog_db)
 
 
 def _build(env: SimpleNamespace):
@@ -81,8 +81,8 @@ def _build(env: SimpleNamespace):
 # --- 注册表命中 ---------------------------------------------------------------
 
 
-def test_registry_hit_assembles_from_record(tmp_path) -> None:
-    env = _register_bank(tmp_path)
+def test_registry_hit_assembles_from_record(tmp_path, pg_platform_url) -> None:
+    env = _register_bank(tmp_path, pg_platform_url)
     app = _build(env)
     client = TestClient(app)
     demo = client.get("/api/demo").json()
@@ -96,8 +96,8 @@ def test_registry_hit_assembles_from_record(tmp_path) -> None:
     assert response.json()["result"]["rows"] == [[20210000.0]]
 
 
-def test_registered_app_requires_the_callers_control_repository(tmp_path) -> None:
-    env = _register_bank(tmp_path)
+def test_registered_app_requires_the_callers_control_repository(tmp_path, pg_platform_url) -> None:
+    env = _register_bank(tmp_path, pg_platform_url)
     record = env.control.domain("bank-mini")
     connection = env.control.connection(record.source_id)
     with pytest.raises(ValueError, match="control"):
@@ -125,8 +125,8 @@ def test_registry_principal_set_selects_factory() -> None:
         chinook.resolve("head-office")
 
 
-def test_registry_rejects_principal_set_mismatch(tmp_path) -> None:
-    env = _register_bank(tmp_path)
+def test_registry_rejects_principal_set_mismatch(tmp_path, pg_platform_url) -> None:
+    env = _register_bank(tmp_path, pg_platform_url)
     record = env.control.domain("bank-mini")
     bad = replace(record, principal_set="unknown-set")
     connection = env.control.connection(record.source_id)
@@ -134,8 +134,8 @@ def test_registry_rejects_principal_set_mismatch(tmp_path) -> None:
         build_registered_app(domain=bad, connection=connection, cassettes=DEFAULT_CASSETTES)
 
 
-def test_registry_rejects_source_id_mismatch(tmp_path) -> None:
-    env = _register_bank(tmp_path)
+def test_registry_rejects_source_id_mismatch(tmp_path, pg_platform_url) -> None:
+    env = _register_bank(tmp_path, pg_platform_url)
     record = env.control.domain("bank-mini")
     bad = replace(record, source_id="wrong-source")
     connection = env.control.connection(record.source_id)
@@ -146,11 +146,10 @@ def test_registry_rejects_source_id_mismatch(tmp_path) -> None:
 # --- 启动失败：不回退银行 -----------------------------------------------------
 
 
-def test_registry_fails_when_catalog_not_published(tmp_path) -> None:
+def test_registry_fails_when_catalog_not_published(tmp_path, pg_platform_url) -> None:
     """未发布语义：注册表路径必须报错，不能回退或自动 bootstrap。"""
     catalog_db = tmp_path / "catalog.sqlite"
-    control_db = tmp_path / "control.sqlite"
-    control = SqliteControlRepository(control_db)
+    control = ControlRepository(pg_platform_url)
     control.initialize()
     control.save_domain(
         DomainRecord(
@@ -184,8 +183,8 @@ def test_registry_fails_when_catalog_not_published(tmp_path) -> None:
         )
 
 
-def test_registry_fails_when_cassette_missing(tmp_path) -> None:
-    env = _register_bank(tmp_path)
+def test_registry_fails_when_cassette_missing(tmp_path, pg_platform_url) -> None:
+    env = _register_bank(tmp_path, pg_platform_url)
     record = env.control.domain("bank-mini")
     with pytest.raises(RuntimeError, match="cassette"):
         build_registered_app(
@@ -196,8 +195,8 @@ def test_registry_fails_when_cassette_missing(tmp_path) -> None:
         )
 
 
-def test_main_registry_hits_control_db(tmp_path, monkeypatch) -> None:
-    env = _register_bank(tmp_path)
+def test_main_registry_hits_control_db(tmp_path, pg_platform_url, monkeypatch) -> None:
+    env = _register_bank(tmp_path, pg_platform_url)
     started = {}
 
     def fake_uvicorn(app, **kwargs):
@@ -205,21 +204,21 @@ def test_main_registry_hits_control_db(tmp_path, monkeypatch) -> None:
 
     monkeypatch.setattr("scripts.serve.uvicorn.run", fake_uvicorn)
     # 不带任何 --*-db 参数：应走注册表。
-    code = main(["--domain", "bank-mini", "--control-db", str(env.control_db)])
+    code = main(["--domain", "bank-mini", "--control-url", env.control_url])
     assert code == 0
     client = TestClient(started["app"])
     assert client.get("/api/demo").json()["domain"] == "bank-mini"
 
 
-def test_main_unknown_domain_without_registry_is_rejected(tmp_path) -> None:
+def test_main_unknown_domain_without_registry_is_rejected(tmp_path, pg_platform_url) -> None:
     with pytest.raises(SystemExit) as error:
-        main(["--domain", "not-a-domain", "--control-db", str(tmp_path / "missing.sqlite")])
+        main(["--domain", "not-a-domain", "--control-url", pg_platform_url])
     assert error.value.code == 2
 
 
-def test_main_explicit_db_paths_bypass_registry(tmp_path, monkeypatch) -> None:
+def test_main_explicit_db_paths_bypass_registry(tmp_path, pg_platform_url, monkeypatch) -> None:
     """显式给了 --catalog-db 等路径时走旧的硬编码装配，注册表里的记录不影响它。"""
-    env = _register_bank(tmp_path)
+    env = _register_bank(tmp_path, pg_platform_url)
     started = {}
 
     def fake_uvicorn(app, **kwargs):
@@ -232,8 +231,8 @@ def test_main_explicit_db_paths_bypass_registry(tmp_path, monkeypatch) -> None:
         [
             "--domain",
             "bank-mini",
-            "--control-db",
-            str(env.control_db),
+            "--control-url",
+            env.control_url,
             "--catalog-db",
             str(alt_dir / "catalog.sqlite"),
             "--app-db",
@@ -250,22 +249,29 @@ def test_main_explicit_db_paths_bypass_registry(tmp_path, monkeypatch) -> None:
     assert client.get("/api/demo").json()["catalog_revision"] == "bank-mini-v1"
 
 
-def test_main_fails_when_registered_domain_disabled(tmp_path, monkeypatch) -> None:
-    env = _register_bank(tmp_path)
+def test_main_fails_when_registered_domain_disabled(tmp_path, pg_platform_url) -> None:
+    env = _register_bank(tmp_path, pg_platform_url)
     record = env.control.domain("bank-mini")
     disabled = replace(record, enabled=False)
     env.control.save_domain(disabled)
     with pytest.raises(SystemExit) as error:
-        main(["--domain", "bank-mini", "--control-db", str(env.control_db)])
+        main(["--domain", "bank-mini", "--control-url", env.control_url])
     assert error.value.code == 2
 
 
-def test_registered_domain_lookup_ignores_missing_control_db(tmp_path) -> None:
+def test_registered_domain_lookup_fails_closed_when_platform_db_unmigrated() -> None:
     from scripts.serve import _registered_domain
 
-    assert _registered_domain(tmp_path / "missing.sqlite", "bank-mini") is None
-    # 只读查找：控制库不存在时不应顺手建出一个空文件。
-    assert not (tmp_path / "missing.sqlite").exists()
+    # 指向不存在的 database：平台库不可用时绝不静默回退到内置演示域。
+    bad_url = (
+        "postgresql+psycopg://wenshu:wenshu_local_password@127.0.0.1:5435/wenshu_missing_db_never_exists"
+    )
+    repo = ControlRepository(bad_url)
+    try:
+        with pytest.raises(ControlError):
+            _registered_domain(repo, "bank-mini")
+    finally:
+        repo.close()
 
 
 def test_registry_chinook_principals_are_domain_specific(tmp_path) -> None:

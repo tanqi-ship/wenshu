@@ -27,6 +27,10 @@ class PlatformSchemaNotReadyError(RuntimeError):
     """平台库未初始化、结构版本落后或超前于当前代码。"""
 
 
+class PlatformDatabaseUnavailableError(PlatformSchemaNotReadyError):
+    """平台库无法连接或只读检查无法执行（区别于版本号不匹配）。"""
+
+
 def resolve_platform_database_url(url: str | None = None) -> str:
     """按 显式参数 > WENSHU_DATABASE_URL > 本地默认容器地址 解析平台库 URL，并归一化为 psycopg 驱动。"""
     raw = (url or "").strip() or os.environ.get("WENSHU_DATABASE_URL", "").strip()
@@ -78,7 +82,7 @@ def check_platform_schema_ready(engine: Engine) -> str:
     except PlatformSchemaNotReadyError:
         raise
     except Exception as exc:
-        raise PlatformSchemaNotReadyError(
+        raise PlatformDatabaseUnavailableError(
             "平台库连接或 Alembic 版本只读检查失败。请确认 platform-db 已启动且 WENSHU_DATABASE_URL 正确，"
             "并执行 uv run alembic upgrade head。"
         ) from exc

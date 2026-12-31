@@ -32,6 +32,8 @@
 
 S-1.1 已落地底座：`platform-db` 默认 Compose 服务（端口 5435）、`alembic==1.20.1` 依赖、`app/platform_db/tables.py`（33 张基线表 Core 定义，含 `catalog`→`control.domain` 跨 schema 外键）、Alembic 基线 `20261231_0001`（迁移脚本自包含不引用运行时 metadata，SQLite 的 `meta`/`schema_migration`/`component_migration` 账本不迁入 PG，由 `public.alembic_version` 统一接管）以及 `check_platform_schema_ready`（`postgresql_readonly=True` 只读会话核对 `public.alembic_version` 与代码 heads 一致，缺失或不符一律抛 `PlatformSchemaNotReadyError`，绝不自动 DDL）。时间戳列在过渡期保留 ISO-8601 文本类型以维持既有排序/比较语义；布尔列改用 PG `BOOLEAN`（仓储迁移时转换旧 0/1）。
 
+S-1.2 已将控制面切到 PG：`ControlRepository`（SQLAlchemy Core 显式事务 + PG upsert，业务错误整体回滚）接管 `control` 五表与 `catalog` 下的数据源连接、扫描任务和扫描差异（含控制审计同事务提交），退役平台控制库的 `meta`/`schema_migration`/`component_migration` 账本；默认工作区 `default` 由独立数据迁移 `20261231_0002` 播种（当前 Alembic head）。装配入口改收 `control_url` / `control: ControlRepository`，启动仅做只读 Alembic 版本校验（`CONTROL_STORAGE_ERROR` / `SCHEMA_VERSION_UNSUPPORTED` fail-closed）；`/api/ready` 的 `control_store` 探针也改查 PG `alembic_version`。过渡期物理目录落库、runtime（聊天/审计/会话/query_run）与 `catalog` 语义治理仓储仍在 SQLite，分别在 S-1.4 与 S-1.3 切换。
+
 ---
 
 ## 本体图谱与双引擎目标架构（2026-12-31 定调，ADR-0053～0057）

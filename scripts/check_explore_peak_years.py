@@ -212,7 +212,6 @@ def main(argv=None):
             catalog_db=args.catalog_db,
             app_db=path / "app.sqlite",
             session_db=path / "session.sqlite",
-            control_db=path / "control.sqlite",
             dsn=settings.chinook_database_url,
             explore_dsn=explore_dsn,
             real_llm=build_llm(settings),

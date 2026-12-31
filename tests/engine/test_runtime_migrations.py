@@ -13,7 +13,7 @@ from app.engine.audit import SqliteAuditStore
 from app.engine.chat import CHAT_MIGRATION_SPEC, SqliteChatStore
 from app.engine.clarify.session.sqlite_store import SQLiteSessionStore
 from app.engine.control.models import DomainRecord
-from app.engine.control.repository import SqliteControlRepository
+from app.engine.control.repository import ControlRepository
 from app.engine.migration import inspect_component
 from app.engine.semantic.governance import SemanticGovernance
 from app.engine.semantic.physical import (
@@ -74,7 +74,7 @@ def _make_v1_physical(path: Path) -> None:
 # --- 组件账本与兼容版本键 ----------------------------------------------------
 
 
-def test_built_stores_share_component_ledger_and_keep_legacy_meta_keys(tmp_path) -> None:
+def test_built_stores_share_component_ledger_and_keep_legacy_meta_keys(tmp_path, pg_platform_url) -> None:
     catalog_db, app_db, session_db = (
         tmp_path / "catalog.sqlite",
         tmp_path / "app.sqlite",
@@ -85,7 +85,7 @@ def test_built_stores_share_component_ledger_and_keep_legacy_meta_keys(tmp_path)
         app_db=app_db,
         session_db=session_db,
         business_db=tmp_path / "business.sqlite",
-        control_db=tmp_path / "control.sqlite",
+        control_url=pg_platform_url,
     )
 
     catalog_rows = _ledger(catalog_db)
@@ -122,7 +122,7 @@ def test_built_stores_share_component_ledger_and_keep_legacy_meta_keys(tmp_path)
     assert _ledger(catalog_db) + _ledger(app_db) == before
 
 
-def test_legacy_stores_without_ledger_backfill_without_rewriting_data(tmp_path) -> None:
+def test_legacy_stores_without_ledger_backfill_without_rewriting_data(tmp_path, pg_platform_url) -> None:
     catalog_db, app_db, session_db = (
         tmp_path / "catalog.sqlite",
         tmp_path / "app.sqlite",
@@ -133,7 +133,7 @@ def test_legacy_stores_without_ledger_backfill_without_rewriting_data(tmp_path) 
         app_db=app_db,
         session_db=session_db,
         business_db=tmp_path / "business.sqlite",
-        control_db=tmp_path / "control.sqlite",
+        control_url=pg_platform_url,
     )
     client = TestClient(app)
     created = client.post("/api/threads", json={"title": "保留会话"}, headers=HEAD)
@@ -203,21 +203,21 @@ def test_physical_v1_migration_failure_rolls_back_rebuild_and_retries(tmp_path, 
 # --- 控制面只读迁移状态端点 --------------------------------------------------
 
 
-def test_runtime_migrations_endpoint_reports_status_without_writing_files(tmp_path) -> None:
+def test_runtime_migrations_endpoint_reports_status_without_writing_files(tmp_path, pg_platform_url) -> None:
     catalog_db, app_db, session_db = (
         tmp_path / "catalog.sqlite",
         tmp_path / "app.sqlite",
         tmp_path / "session.sqlite",
     )
-    control_db = tmp_path / "control.sqlite"
+    control_db = pg_platform_url
     build_app(
         catalog_db=catalog_db,
         app_db=app_db,
         session_db=session_db,
         business_db=tmp_path / "business.sqlite",
-        control_db=control_db,
+        control_url=control_db,
     )
-    control = SqliteControlRepository(control_db)
+    control = ControlRepository(control_db)
     missing_app = tmp_path / "not-yet-created-app.sqlite"
     control.save_domain(
         DomainRecord(
@@ -237,7 +237,7 @@ def test_runtime_migrations_endpoint_reports_status_without_writing_files(tmp_pa
             app_db=app_db,
             session_db=session_db,
             business_db=tmp_path / "business.sqlite",
-            control_db=control_db,
+            control_url=control_db,
         )
     )
     before = {path: (path.stat().st_mtime_ns, _tables(path)) for path in (catalog_db, session_db)}

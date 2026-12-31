@@ -23,7 +23,7 @@ from collections.abc import Mapping
 
 from app.engine.control.errors import ControlError
 from app.engine.control.models import MEMBER_ROLES, WorkspaceMember
-from app.engine.control.repository import SqliteControlRepository
+from app.engine.control.repository import ControlRepository
 from app.engine.identity import Identity, IdentityError, IdentityProvider, IdentityRequest
 from app.engine.principals import Principal, PrincipalRegistry
 from app.engine.scope import Scope
@@ -41,7 +41,7 @@ class MemberScopeBinder:
 
     def __init__(
         self,
-        control: SqliteControlRepository,
+        control: ControlRepository,
         *,
         workspace_id: str,
         scopes: Mapping[str, Scope],

@@ -6,7 +6,7 @@ from fastapi import FastAPI, Request
 from pydantic import BaseModel, Field
 
 from app.engine.control.models import DataSourceConnection, DomainRecord, NewControlAudit
-from app.engine.control.repository import SqliteControlRepository
+from app.engine.control.repository import ControlRepository
 from app.engine.datasource.connection import DataSourceConnectionService
 from app.engine.identity import IdentityProvider, IdentityRequest
 
@@ -34,7 +34,7 @@ def _connection(payload: DataSourceRequest) -> DataSourceConnection:
 
 
 def _authorize_domain_resource(
-    control: SqliteControlRepository, domain_id: str, principal_id: str, role: str = "governor"
+    control: ControlRepository, domain_id: str, principal_id: str, role: str = "governor"
 ) -> DomainRecord:
     domain = control.domain(domain_id)
     members = control.members(domain.workspace_id)
@@ -46,7 +46,7 @@ def _authorize_domain_resource(
 def register_datasource_routes(
     app: FastAPI,
     *,
-    control: SqliteControlRepository,
+    control: ControlRepository,
     connections: DataSourceConnectionService,
     identity: IdentityProvider,
 ) -> None:

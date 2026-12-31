@@ -39,12 +39,13 @@ B001 = {"X-Principal": "branch-b001"}
 
 
 @pytest.fixture
-def env(tmp_path):
+def env(tmp_path, pg_platform_url):
     paths = {
         "catalog_db": tmp_path / "catalog.sqlite",
         "app_db": tmp_path / "app.sqlite",
         "session_db": tmp_path / "session.sqlite",
         "business_db": tmp_path / "business.sqlite",
+        "control_url": pg_platform_url,
     }
     app = build_app(**paths)
     return SimpleNamespace(client=TestClient(app), app=app, **paths)
@@ -184,6 +185,7 @@ def test_repeated_build_is_idempotent(env) -> None:
         app_db=env.app_db,
         session_db=env.session_db,
         business_db=env.business_db,
+        control_url=env.control_url,
     )
     assert TestClient(again).get("/api/demo").json()["catalog_revision"] == "bank-mini-v1"
 
@@ -202,6 +204,7 @@ def test_governance_publish_diff_and_rollback_survive_restart(env) -> None:
                 app_db=env.app_db,
                 session_db=env.session_db,
                 business_db=env.business_db,
+                control_url=env.control_url,
             )
         )
 
@@ -443,6 +446,7 @@ def test_product_amount_question_uses_both_filters_and_current_scope(env):
             app_db=env.app_db,
             session_db=env.session_db,
             business_db=env.business_db,
+            control_url=env.control_url,
             real_llm=llm,
         )
     )
@@ -483,6 +487,7 @@ def test_debug_flag_returns_sql_and_pipeline_steps(env) -> None:
             app_db=env.app_db,
             session_db=env.session_db,
             business_db=env.business_db,
+            control_url=env.control_url,
             real_llm=llm,
         )
     )

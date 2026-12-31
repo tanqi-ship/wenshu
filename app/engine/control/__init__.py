@@ -16,22 +16,21 @@ from app.engine.control.models import (
     WorkspaceMember,
     WorkspaceRecord,
 )
-from app.engine.control.repository import SCHEMA_VERSION, SqliteControlRepository
+from app.engine.control.repository import ControlRepository
 
 __all__ = [
     "CONNECTION_KINDS",
     "CONTROL_AUDIT_ACTIONS",
     "SCAN_DIFF_KINDS",
     "SCAN_STATUSES",
-    "SCHEMA_VERSION",
     "ControlAuditSummary",
     "ControlError",
+    "ControlRepository",
     "DataSourceConnection",
     "DomainRecord",
     "NewControlAudit",
     "ScanDiff",
     "ScanJob",
-    "SqliteControlRepository",
     "StorageLayout",
     "WorkspaceMember",
     "WorkspaceRecord",

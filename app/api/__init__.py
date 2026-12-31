@@ -33,7 +33,7 @@ from app.engine.clarify.session import SessionResult
 from app.engine.clarify.session.errors import SessionError
 from app.engine.compiler.errors import CompileError
 from app.engine.control.errors import ControlError
-from app.engine.control.repository import SqliteControlRepository
+from app.engine.control.repository import ControlRepository
 from app.engine.datasource.connection import DataSourceConnectionService
 from app.engine.datasource.scan import DataSourceScanService
 from app.engine.execution import ExecutionError
@@ -142,7 +142,7 @@ def create_app(
     principals: PrincipalRegistry,
     catalog_revision: str,
     governance: SemanticGovernance | None = None,
-    control: SqliteControlRepository | None = None,
+    control: ControlRepository | None = None,
     datasource_connections: DataSourceConnectionService | None = None,
     datasource_scans: DataSourceScanService | None = None,
     identity: IdentityProvider | None = None,

@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.engine.control.models import WorkspaceMember, WorkspaceRecord
-from app.engine.control.repository import SqliteControlRepository
+from app.engine.control.repository import ControlRepository
 from app.engine.identity import LocalIdentityProvider
 from app.engine.identity_binding import MemberBoundIdentityProvider, MemberScopeBinder
 from app.engine.identity_jwt import JwtIdentityProvider
@@ -46,8 +46,8 @@ FULL_SCOPE = Scope.of([TABLE])
 
 
 @pytest.fixture
-def env(tmp_path):
-    control = SqliteControlRepository(tmp_path / "control.sqlite")
+def env(tmp_path, pg_platform_url):
+    control = ControlRepository(pg_platform_url)
     control.initialize()
     control.save_workspace(WorkspaceRecord("other", "Other workspace"))
     members = {
@@ -76,7 +76,7 @@ def env(tmp_path):
         app_db=tmp_path / "app.sqlite",
         session_db=tmp_path / "session.sqlite",
         business_db=tmp_path / "business.sqlite",
-        control_db=tmp_path / "control.sqlite",
+        control_url=pg_platform_url,
         identity=provider,
     )
     return type("Env", (), {"client": TestClient(app), "control": control, "binder": binder})()
@@ -174,9 +174,9 @@ def test_disabling_member_or_workspace_revokes_immediately(env) -> None:
     assert _ask(env, _auth("carol")).status_code == 403
 
 
-def test_inner_principal_scope_and_governance_are_discarded(tmp_path) -> None:
+def test_inner_principal_scope_and_governance_are_discarded(tmp_path, pg_platform_url) -> None:
     """即使内层是本地 PrincipalRegistry，权限也完全由成员绑定决定。"""
-    control = SqliteControlRepository(tmp_path / "control.sqlite")
+    control = ControlRepository(pg_platform_url)
     control.initialize()
     control.save_member(WorkspaceMember("default", "head-office", "viewer"))
     control.save_member(WorkspaceMember("default", "branch-b001", "owner"))
@@ -193,7 +193,7 @@ def test_inner_principal_scope_and_governance_are_discarded(tmp_path) -> None:
         app_db=tmp_path / "app.sqlite",
         session_db=tmp_path / "session.sqlite",
         business_db=tmp_path / "business.sqlite",
-        control_db=tmp_path / "control.sqlite",
+        control_url=pg_platform_url,
         identity=provider,
     )
     client = TestClient(app)
@@ -242,12 +242,12 @@ def test_serve_mcp_resolves_principal_via_identity_layer() -> None:
 # --- CLI 启动模式（jwt-member） ---------------------------------------------
 
 
-def _cli_args(tmp_path) -> list[str]:
+def _cli_args(tmp_path, control_url: str) -> list[str]:
     return [
         "--domain",
         "bank-mini",
-        "--control-db",
-        str(tmp_path / "control.sqlite"),
+        "--control-url",
+        control_url,
         "--catalog-db",
         str(tmp_path / "catalog.sqlite"),
         "--app-db",
@@ -273,18 +273,20 @@ def _cli_args(tmp_path) -> list[str]:
         ),
     ],
 )
-def test_cli_jwt_member_fails_startup_without_valid_config(monkeypatch, tmp_path, extra, env_value):
+def test_cli_jwt_member_fails_startup_without_valid_config(
+    monkeypatch, tmp_path, pg_platform_url, extra, env_value
+):
     monkeypatch.setenv("WENSHU_JWT_SECRET", env_value)
     monkeypatch.setattr("scripts.serve.uvicorn.run", lambda *a, **kw: pytest.fail("不应启动服务"))
     from scripts.serve import main
 
     with pytest.raises(SystemExit) as error:
-        main(_cli_args(tmp_path) + extra)
+        main(_cli_args(tmp_path, pg_platform_url) + extra)
     assert error.value.code == 2
 
 
-def test_cli_jwt_member_mode_serves_bound_permissions(monkeypatch, tmp_path) -> None:
-    control = SqliteControlRepository(tmp_path / "control.sqlite")
+def test_cli_jwt_member_mode_serves_bound_permissions(monkeypatch, tmp_path, pg_platform_url) -> None:
+    control = ControlRepository(pg_platform_url)
     control.initialize()
     control.save_member(WorkspaceMember("default", "branch-b001", "viewer"))
     monkeypatch.setenv("WENSHU_JWT_SECRET", SECRET)
@@ -292,7 +294,13 @@ def test_cli_jwt_member_mode_serves_bound_permissions(monkeypatch, tmp_path) -> 
     monkeypatch.setattr("scripts.serve.uvicorn.run", lambda app, **kw: captured.setdefault("app", app))
     from scripts.serve import main
 
-    args = [*_cli_args(tmp_path), "--identity-mode", "jwt-member", "--identity-workspace", "default"]
+    args = [
+        *_cli_args(tmp_path, pg_platform_url),
+        "--identity-mode",
+        "jwt-member",
+        "--identity-workspace",
+        "default",
+    ]
     assert main(args) == 0
     client = TestClient(captured["app"])
     member = client.post("/api/ask", json={"question": AQ_001_QUESTION}, headers=_auth("branch-b001"))

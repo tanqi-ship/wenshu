@@ -9,16 +9,17 @@ from typing import Any
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
 
 from app.engine.audit import AUDIT_MIGRATION_SPEC
 from app.engine.chat import CHAT_MIGRATION_SPEC, SqliteChatStore
 from app.engine.clarify.session.sqlite_store import SESSION_MIGRATION_SPEC
-from app.engine.control.repository import SCHEMA_VERSION as CONTROL_SCHEMA_VERSION
-from app.engine.control.repository import SqliteControlRepository
+from app.engine.control.repository import ControlRepository
 from app.engine.migration import inspect_component
 from app.engine.semantic.governance import SemanticGovernance
 from app.engine.semantic.physical import PHYSICAL_MIGRATION_SPEC
 from app.engine.semantic.repository import SEMANTIC_MIGRATION_SPEC
+from app.platform_db.engine import check_platform_schema_ready
 
 
 def _component_ready(path: str | Path, spec: Any) -> bool:
@@ -26,16 +27,15 @@ def _component_ready(path: str | Path, spec: Any) -> bool:
     return info["state"] == "initialized" and info["up_to_date"] is True
 
 
-def _control_ready(control: SqliteControlRepository) -> bool:
-    path = control.path
-    if not path.is_file():
+def _control_ready(control: ControlRepository) -> bool:
+    try:
+        check_platform_schema_ready(control.engine)
+        with control.engine.connect().execution_options(postgresql_readonly=True) as conn:
+            return bool(
+                conn.execute(text("SELECT to_regclass('control.control_audit_log') IS NOT NULL")).scalar()
+            )
+    except Exception:
         return False
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2.0)) as db:
-        row = db.execute("SELECT value FROM meta WHERE key = 'control_schema_version'").fetchone()
-        audit_table = db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'control_audit_log'"
-        ).fetchone()
-    return row is not None and str(row[0]) == str(CONTROL_SCHEMA_VERSION) and audit_table is not None
 
 
 def _catalog_pointer_ready(governance: SemanticGovernance, active_revision: str) -> bool:
@@ -50,7 +50,7 @@ def _catalog_pointer_ready(governance: SemanticGovernance, active_revision: str)
 def evaluate_readiness(
     app: FastAPI,
     *,
-    control: SqliteControlRepository | None,
+    control: ControlRepository | None,
     chat: SqliteChatStore,
     governance: SemanticGovernance | None,
 ) -> dict[str, bool]:
@@ -114,7 +114,7 @@ def evaluate_readiness(
 def register_health_routes(
     app: FastAPI,
     *,
-    control: SqliteControlRepository | None,
+    control: ControlRepository | None,
     chat: SqliteChatStore,
     governance: SemanticGovernance | None,
 ) -> None:

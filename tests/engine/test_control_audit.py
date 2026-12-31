@@ -3,19 +3,18 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import time
-from contextlib import closing
 
 import jwt
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from app.engine.control import (
     ControlError,
+    ControlRepository,
     DomainRecord,
     NewControlAudit,
-    SqliteControlRepository,
     WorkspaceMember,
 )
 from app.engine.identity_binding import MemberBoundIdentityProvider, MemberScopeBinder
@@ -30,24 +29,24 @@ SECRET = "control-audit-test-secret-0123456789abcdef-0123456789abcdef-OK"
 SECRET_DSN = "postgresql://user:super-secret-dsn-pass@db.internal:5432/bank_prod"
 
 
-def _local_client(tmp_path):
+def _local_client(tmp_path, control_url: str):
     paths = {
         "catalog_db": tmp_path / "catalog.sqlite",
         "app_db": tmp_path / "app.sqlite",
         "session_db": tmp_path / "session.sqlite",
         "business_db": tmp_path / "business.sqlite",
-        "control_db": tmp_path / "control.sqlite",
+        "control_url": control_url,
     }
     client = TestClient(build_app(**paths))
-    control = SqliteControlRepository(paths["control_db"])
+    control = ControlRepository(control_url)
     return client, control, paths
 
 
-def _jwt_client(tmp_path):
+def _jwt_client(tmp_path, control_url: str):
     secret = SECRET
     from app.engine.control.models import WorkspaceRecord
 
-    control = SqliteControlRepository(tmp_path / "control.sqlite")
+    control = ControlRepository(control_url)
     control.save_workspace(WorkspaceRecord("other", "Other workspace"))
     members = {
         "carol": ("default", "governor"),
@@ -70,7 +69,7 @@ def _jwt_client(tmp_path):
         "app_db": tmp_path / "app.sqlite",
         "session_db": tmp_path / "session.sqlite",
         "business_db": tmp_path / "business.sqlite",
-        "control_db": tmp_path / "control.sqlite",
+        "control_url": control_url,
     }
     client = TestClient(build_app(**paths, identity=provider))
     return client, control
@@ -112,8 +111,8 @@ def test_audit_summary_model_rejects_sensitive_fields_and_unknown_actions() -> N
     assert error.value.code == "INPUT_INVALID"
 
 
-def test_mutations_and_audit_commit_or_rollback_together(tmp_path) -> None:
-    repo = SqliteControlRepository(tmp_path / "control.sqlite")
+def test_mutations_and_audit_commit_or_rollback_together(tmp_path, control_repo) -> None:
+    repo = control_repo
     repo.save_member(WorkspaceMember("default", "owner-1", "owner"))
     audit = NewControlAudit(
         action="member.save",
@@ -127,10 +126,18 @@ def test_mutations_and_audit_commit_or_rollback_together(tmp_path) -> None:
     assert len(repo.audit_summaries()) == 1
 
     # 在审计表上注入写失败：同一事务里的成员写入也必须回滚。
-    with closing(sqlite3.connect(repo.path)) as db, db:
-        db.execute(
-            "CREATE TRIGGER fail_audit BEFORE INSERT ON control_audit_log"
-            " BEGIN SELECT RAISE(ABORT, 'audit insert failure'); END"
+    with repo.engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE OR REPLACE FUNCTION fail_audit_insert() RETURNS trigger LANGUAGE plpgsql AS $$"
+                " BEGIN RAISE EXCEPTION 'audit insert failure'; END $$;"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TRIGGER fail_audit BEFORE INSERT ON control.control_audit_log"
+                " FOR EACH ROW EXECUTE FUNCTION fail_audit_insert()"
+            )
         )
     failing_audit = NewControlAudit(
         action="member.save",
@@ -153,14 +160,14 @@ def test_mutations_and_audit_commit_or_rollback_together(tmp_path) -> None:
     # 失败的写操作不留审计记录。
     assert len(repo.audit_summaries()) == 1
 
-    with closing(sqlite3.connect(repo.path)) as db, db:
-        db.execute("DROP TRIGGER fail_audit")
+    with repo.engine.begin() as conn:
+        conn.execute(text("DROP TRIGGER fail_audit ON control.control_audit_log"))
     repo.set_member_enabled("default", "m1", False, audit=audit)
     assert repo.member("default", "m1").enabled is False
 
 
-def test_http_mutations_record_server_derived_actor_and_hide_dsn(tmp_path) -> None:
-    client, control, _paths = _local_client(tmp_path)
+def test_http_mutations_record_server_derived_actor_and_hide_dsn(tmp_path, pg_platform_url) -> None:
+    client, control, _paths = _local_client(tmp_path, pg_platform_url)
     # 引导 owner 成员后加成员、启停、建工作区、增删数据源。
     assert (
         client.post(
@@ -219,8 +226,10 @@ def test_http_mutations_record_server_derived_actor_and_hide_dsn(tmp_path) -> No
 
     rendered = json.dumps(items, ensure_ascii=False)
     assert "super-secret-dsn-pass" not in rendered and "postgresql://" not in rendered
-    with closing(sqlite3.connect(control.path)) as db:
-        stored_details = " ".join(row[0] for row in db.execute("SELECT detail_json FROM control_audit_log"))
+    with control.engine.connect() as conn:
+        stored_details = " ".join(
+            row[0] for row in conn.execute(text("SELECT detail_json FROM control.control_audit_log"))
+        )
     assert "super-secret-dsn-pass" not in stored_details and "dsn" not in stored_details
 
     # 工作区过滤、limit 边界与参数错误。
@@ -236,8 +245,8 @@ def test_http_mutations_record_server_derived_actor_and_hide_dsn(tmp_path) -> No
 # --- 权限边界：owner-only 与 middleware 先拦 ---------------------------------
 
 
-def test_member_state_requires_owner_membership_in_local_mode(tmp_path) -> None:
-    client, control, _paths = _local_client(tmp_path)
+def test_member_state_requires_owner_membership_in_local_mode(tmp_path, pg_platform_url) -> None:
+    client, control, _paths = _local_client(tmp_path, pg_platform_url)
     # head-office 在成员表里的角色只是 governor（即使本地注册表 can_govern=True）也不能启停。
     control.save_member(WorkspaceMember("default", "head-office", "governor"))
     control.save_member(WorkspaceMember("default", "alice", "viewer"))
@@ -249,8 +258,10 @@ def test_member_state_requires_owner_membership_in_local_mode(tmp_path) -> None:
     assert control.member("default", "alice").enabled is True
 
 
-def test_member_state_and_audit_middleware_block_before_parameter_validation(tmp_path) -> None:
-    client, _control, _paths = _local_client(tmp_path)
+def test_member_state_and_audit_middleware_block_before_parameter_validation(
+    tmp_path, pg_platform_url
+) -> None:
+    client, _control, _paths = _local_client(tmp_path, pg_platform_url)
     for response in (
         client.get("/api/control/audit-summaries?limit=abc", headers=BRANCH),
         client.post("/api/control/member-state/default/alice?enabled=not-a-bool", headers=BRANCH),
@@ -261,8 +272,10 @@ def test_member_state_and_audit_middleware_block_before_parameter_validation(tmp
     assert client.get("/api/control/audit-summaries?limit=abc", headers=HEAD).status_code == 400
 
 
-def test_jwt_member_bound_owner_only_audit_actor_and_token_role_adversarial(tmp_path) -> None:
-    client, control = _jwt_client(tmp_path)
+def test_jwt_member_bound_owner_only_audit_actor_and_token_role_adversarial(
+    tmp_path, pg_platform_url
+) -> None:
+    client, control = _jwt_client(tmp_path, pg_platform_url)
 
     # 轨道 A 对照：owner 成员 henry 可以启停 alice，且审计 actor 来自 token sub 而非伪造头。
     henry_headers = {**_auth("henry"), "X-Principal": "head-office"}

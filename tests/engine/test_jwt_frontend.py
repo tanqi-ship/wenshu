@@ -13,7 +13,7 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
-from app.engine.control import SqliteControlRepository, WorkspaceMember
+from app.engine.control import ControlRepository, WorkspaceMember
 from app.engine.identity_binding import MemberBoundIdentityProvider, MemberScopeBinder
 from app.engine.identity_jwt import JwtIdentityProvider
 from app.engine.principals import demo_principals
@@ -23,7 +23,7 @@ from scripts.serve import build_app
 SECRET = "jwt-frontend-test-secret-0123456789abcdef-0123456789abcdef-X"
 
 
-def _jwt_provider(control: SqliteControlRepository) -> MemberBoundIdentityProvider:
+def _jwt_provider(control: ControlRepository) -> MemberBoundIdentityProvider:
     control.save_member(WorkspaceMember("default", "alice", "viewer"))
     binder = MemberScopeBinder(
         control,
@@ -38,40 +38,41 @@ def _token(subject: str) -> str:
     return jwt.encode({"sub": subject, "iat": now, "exp": now + 600}, SECRET, algorithm="HS256")
 
 
-def test_demo_reports_identity_mode_for_local_and_jwt(tmp_path) -> None:
-    control_db = tmp_path / "control.sqlite"
+def test_demo_reports_identity_mode_for_local_and_jwt(tmp_path, pg_platform_url) -> None:
     local_app = build_app(
         catalog_db=tmp_path / "local-cat.sqlite",
         app_db=tmp_path / "local-app.sqlite",
         session_db=tmp_path / "local-sess.sqlite",
         business_db=tmp_path / "local-biz.sqlite",
-        control_db=control_db,
+        control_url=pg_platform_url,
     )
     assert TestClient(local_app).get("/api/demo").json()["identity_mode"] == "local"
     assert local_app.state.identity_mode == "local"
 
-    control = SqliteControlRepository(control_db)
+    control = ControlRepository(pg_platform_url)
     provider = _jwt_provider(control)
     jwt_app = build_app(
         catalog_db=tmp_path / "jwt-cat.sqlite",
         app_db=tmp_path / "jwt-app.sqlite",
         session_db=tmp_path / "jwt-sess.sqlite",
         business_db=tmp_path / "jwt-biz.sqlite",
-        control_db=control_db,
+        control_url=pg_platform_url,
         identity=provider,
     )
     assert TestClient(jwt_app).get("/api/demo").json()["identity_mode"] == "jwt"
     assert jwt_app.state.identity_mode == "jwt"
 
 
-def test_chat_page_has_token_box_and_does_not_persist_token_in_localstorage(tmp_path) -> None:
+def test_chat_page_has_token_box_and_does_not_persist_token_in_localstorage(
+    tmp_path, pg_platform_url
+) -> None:
     client = TestClient(
         build_app(
             catalog_db=tmp_path / "c.sqlite",
             app_db=tmp_path / "a.sqlite",
             session_db=tmp_path / "s.sqlite",
             business_db=tmp_path / "b.sqlite",
-            control_db=tmp_path / "ctl.sqlite",
+            control_url=pg_platform_url,
         )
     )
     html = client.get("/").text
@@ -122,16 +123,15 @@ console.log(JSON.stringify(cases));
     assert "Authorization" not in cases["local_with_stale_token"]
 
 
-def test_bearer_requests_work_and_me_identity_matches_query_owner(tmp_path) -> None:
-    control_db = tmp_path / "control.sqlite"
-    SqliteControlRepository(control_db).initialize()
-    provider = _jwt_provider(SqliteControlRepository(control_db))
+def test_bearer_requests_work_and_me_identity_matches_query_owner(tmp_path, pg_platform_url) -> None:
+    ControlRepository(pg_platform_url).initialize()
+    provider = _jwt_provider(ControlRepository(pg_platform_url))
     app = build_app(
         catalog_db=tmp_path / "c.sqlite",
         app_db=tmp_path / "a.sqlite",
         session_db=tmp_path / "s.sqlite",
         business_db=tmp_path / "b.sqlite",
-        control_db=control_db,
+        control_url=pg_platform_url,
         identity=provider,
     )
     client = TestClient(app)

@@ -16,7 +16,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.engine.control.models import DataSourceConnection, DomainRecord
-from app.engine.control.repository import SqliteControlRepository
+from app.engine.control.repository import ControlRepository
 from app.engine.datasource.scan import DataSourceScanService
 from app.engine.datasource.structure import (
     fingerprint,
@@ -32,8 +32,8 @@ DSN = os.environ.get(DSN_ENV, "")
 needs_dsn = pytest.mark.skipif(not DSN, reason=f"未提供 {DSN_ENV}；真实 PostgreSQL 未运行")
 
 
-def _setup(tmp_path: Path) -> tuple[SqliteControlRepository, str]:
-    control = SqliteControlRepository(tmp_path / "control.sqlite")
+def _setup(tmp_path: Path, control_url: str) -> tuple[ControlRepository, str]:
+    control = ControlRepository(control_url)
     control.initialize()
     source_id = "chinook-postgresql"
     control.save_domain(
@@ -83,8 +83,8 @@ def test_real_scan_reports_fingerprint_consistent_with_scan_chinook() -> None:
 
 @pytest.mark.db
 @needs_dsn
-def test_real_scan_apply_then_rescan_has_no_diffs(tmp_path: Path) -> None:
-    control, source_id = _setup(tmp_path)
+def test_real_scan_apply_then_rescan_has_no_diffs(tmp_path: Path, pg_platform_url: str) -> None:
+    control, source_id = _setup(tmp_path, pg_platform_url)
     service = DataSourceScanService(control)
 
     job_id = service.scan(source_id)

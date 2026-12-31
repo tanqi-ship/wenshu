@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from app.api.errors import translate
 from app.engine.control.errors import ControlError
 from app.engine.control.models import NewControlAudit
-from app.engine.control.repository import SqliteControlRepository
+from app.engine.control.repository import ControlRepository
 from app.engine.identity import Identity, IdentityError, IdentityProvider, IdentityRequest
 from app.engine.migration import MigrationError
 from app.engine.principals import PrincipalError
@@ -17,7 +17,7 @@ from app.engine.runtime_migrations import inspect_runtime_stores
 
 
 def register_control_plane_routes(
-    app: FastAPI, *, control: SqliteControlRepository, identity: IdentityProvider
+    app: FastAPI, *, control: ControlRepository, identity: IdentityProvider
 ) -> None:
     def resolve(request: Request) -> Identity:
         """身份材料只有请求头；subject、角色与 Scope 一律由服务端解析。"""

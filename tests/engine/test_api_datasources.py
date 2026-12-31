@@ -6,25 +6,26 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from app.engine.control.models import DataSourceConnection, DomainRecord, WorkspaceMember
-from app.engine.control.repository import SqliteControlRepository
+from app.engine.control.repository import ControlRepository
+from app.platform_db.engine import expected_alembic_heads
 from scripts.serve import build_app
 
 HEAD = {"X-Principal": "head-office"}
 BRANCH = {"X-Principal": "branch-b001"}
 
 
-def _app(tmp_path):
+def _app(tmp_path, control_url: str):
     paths = {
         "catalog_db": tmp_path / "catalog.sqlite",
         "app_db": tmp_path / "app.sqlite",
         "session_db": tmp_path / "session.sqlite",
         "business_db": tmp_path / "business.sqlite",
-        "control_db": tmp_path / "control.sqlite",
+        "control_url": control_url,
     }
     return TestClient(build_app(**paths))
 
 
-def _domain(repo: SqliteControlRepository, domain_id: str, source_id: str) -> None:
+def _domain(repo: ControlRepository, domain_id: str, source_id: str) -> None:
     repo.save_domain(
         DomainRecord(
             domain_id=domain_id,
@@ -39,11 +40,11 @@ def _domain(repo: SqliteControlRepository, domain_id: str, source_id: str) -> No
     )
 
 
-def test_control_plane_routes_expose_migrations_workspaces_and_layout(tmp_path):
-    client = _app(tmp_path)
+def test_control_plane_routes_expose_migrations_workspaces_and_layout(tmp_path, pg_platform_url):
+    client = _app(tmp_path, pg_platform_url)
     migrations = client.get("/api/control/migrations", headers=HEAD)
     assert migrations.status_code == 200
-    assert migrations.json()["migrations"][-1]["version"] == 5
+    assert migrations.json()["migrations"][-1]["version"] == expected_alembic_heads()[-1]
     workspaces = client.get("/api/control/workspaces", headers=HEAD)
     assert workspaces.status_code == 200
     assert workspaces.json()["workspaces"][0]["workspace_id"] == "default"
@@ -53,9 +54,9 @@ def test_control_plane_routes_expose_migrations_workspaces_and_layout(tmp_path):
     assert forbidden.status_code == 403
 
 
-def test_control_plane_workspace_members_are_persisted(tmp_path):
-    client = _app(tmp_path)
-    repo = SqliteControlRepository(tmp_path / "control.sqlite")
+def test_control_plane_workspace_members_are_persisted(tmp_path, pg_platform_url):
+    client = _app(tmp_path, pg_platform_url)
+    repo = ControlRepository(pg_platform_url)
     repo.save_member(WorkspaceMember("default", "head-office", "owner"))
     saved = client.post("/api/control/workspaces/default/members/alice?role=governor", headers=HEAD)
     assert saved.status_code == 200
@@ -64,8 +65,8 @@ def test_control_plane_workspace_members_are_persisted(tmp_path):
     assert listed.json()["members"][0]["role"] == "governor"
 
 
-def test_control_plane_authorize_member_checks_minimum_role(tmp_path):
-    client = _app(tmp_path)
+def test_control_plane_authorize_member_checks_minimum_role(tmp_path, pg_platform_url):
+    client = _app(tmp_path, pg_platform_url)
     client.post("/api/control/workspaces/default/members/alice?role=governor", headers=HEAD)
     ok = client.get("/api/control/workspaces/default/authorize/alice?role=governor", headers=HEAD)
     assert ok.status_code == 200
@@ -74,9 +75,9 @@ def test_control_plane_authorize_member_checks_minimum_role(tmp_path):
     assert denied.status_code == 403
 
 
-def test_control_plane_domain_authorization_checks_workspace_ownership(tmp_path):
-    client = _app(tmp_path)
-    repo = SqliteControlRepository(tmp_path / "control.sqlite")
+def test_control_plane_domain_authorization_checks_workspace_ownership(tmp_path, pg_platform_url):
+    client = _app(tmp_path, pg_platform_url)
+    repo = ControlRepository(pg_platform_url)
     repo.save_domain(
         DomainRecord(
             domain_id="bank-mini",
@@ -97,9 +98,9 @@ def test_control_plane_domain_authorization_checks_workspace_ownership(tmp_path)
     assert missing.status_code == 404
 
 
-def test_control_plane_workspace_domains_list_only_member_workspace(tmp_path):
-    client = _app(tmp_path)
-    repo = SqliteControlRepository(tmp_path / "control.sqlite")
+def test_control_plane_workspace_domains_list_only_member_workspace(tmp_path, pg_platform_url):
+    client = _app(tmp_path, pg_platform_url)
+    repo = ControlRepository(pg_platform_url)
     repo.save_domain(
         DomainRecord(
             domain_id="bank-mini",
@@ -119,9 +120,9 @@ def test_control_plane_workspace_domains_list_only_member_workspace(tmp_path):
     assert "catalog_db" not in listed.text
 
 
-def test_control_plane_workspace_datasources_hide_dsn(tmp_path):
-    client = _app(tmp_path)
-    repo = SqliteControlRepository(tmp_path / "control.sqlite")
+def test_control_plane_workspace_datasources_hide_dsn(tmp_path, pg_platform_url):
+    client = _app(tmp_path, pg_platform_url)
+    repo = ControlRepository(pg_platform_url)
     repo.save_domain(
         DomainRecord(
             domain_id="bank-mini",
@@ -149,8 +150,8 @@ def test_control_plane_workspace_datasources_hide_dsn(tmp_path):
     assert "business.sqlite" not in response.text
 
 
-def test_control_plane_me_workspaces_uses_server_principal_identity(tmp_path):
-    client = _app(tmp_path)
+def test_control_plane_me_workspaces_uses_server_principal_identity(tmp_path, pg_platform_url):
+    client = _app(tmp_path, pg_platform_url)
     client.post("/api/control/workspaces/default/members/head-office?role=owner", headers=HEAD)
     response = client.get("/api/control/me/workspaces", headers=HEAD)
     assert response.status_code == 200
@@ -158,9 +159,9 @@ def test_control_plane_me_workspaces_uses_server_principal_identity(tmp_path):
     assert response.json()["workspaces"][0]["workspace_id"] == "default"
 
 
-def test_datasource_mutation_requires_workspace_governor_when_members_exist(tmp_path):
-    client = _app(tmp_path)
-    repo = SqliteControlRepository(tmp_path / "control.sqlite")
+def test_datasource_mutation_requires_workspace_governor_when_members_exist(tmp_path, pg_platform_url):
+    client = _app(tmp_path, pg_platform_url)
+    repo = ControlRepository(pg_platform_url)
     repo.save_domain(
         DomainRecord(
             domain_id="bank-mini",
@@ -184,9 +185,9 @@ def test_datasource_mutation_requires_workspace_governor_when_members_exist(tmp_
     assert denied.status_code == 403
 
 
-def test_control_plane_me_resource_lists_derive_subject_from_principal(tmp_path):
-    client = _app(tmp_path)
-    repo = SqliteControlRepository(tmp_path / "control.sqlite")
+def test_control_plane_me_resource_lists_derive_subject_from_principal(tmp_path, pg_platform_url):
+    client = _app(tmp_path, pg_platform_url)
+    repo = ControlRepository(pg_platform_url)
     repo.save_domain(
         DomainRecord(
             domain_id="bank-mini",
@@ -216,8 +217,8 @@ def test_control_plane_me_resource_lists_derive_subject_from_principal(tmp_path)
     )
 
 
-def test_control_plane_disabled_member_loses_workspace_access(tmp_path):
-    client = _app(tmp_path)
+def test_control_plane_disabled_member_loses_workspace_access(tmp_path, pg_platform_url):
+    client = _app(tmp_path, pg_platform_url)
     # member-state 收紧为 owner-only：先经 C-8 引导写入 owner，再由 owner 添加/启停成员。
     owner = client.post("/api/control/workspaces/default/members/head-office?role=owner", headers=HEAD)
     assert owner.status_code == 200
@@ -229,8 +230,8 @@ def test_control_plane_disabled_member_loses_workspace_access(tmp_path):
     assert listed.status_code == 403
 
 
-def test_chat_page_links_to_datasource_page_for_governance_users(tmp_path):
-    client = _app(tmp_path)
+def test_chat_page_links_to_datasource_page_for_governance_users(tmp_path, pg_platform_url):
+    client = _app(tmp_path, pg_platform_url)
     page = client.get("/")
     assert "/datasources" in page.text
     assert "/datasources" in page.text
@@ -239,9 +240,9 @@ def test_chat_page_links_to_datasource_page_for_governance_users(tmp_path):
     assert "扫描只读取数据库结构" in scan_page.text
 
 
-def test_datasource_list_hides_dsn_and_sqlite_probe(tmp_path):
-    client = _app(tmp_path)
-    repo = SqliteControlRepository(tmp_path / "control.sqlite")
+def test_datasource_list_hides_dsn_and_sqlite_probe(tmp_path, pg_platform_url):
+    client = _app(tmp_path, pg_platform_url)
+    repo = ControlRepository(pg_platform_url)
     source_id = f"test-source-{uuid4().hex}"
     domain_id = f"test-domain-{uuid4().hex}"
     _domain(repo, domain_id, source_id)
@@ -266,16 +267,16 @@ def test_datasource_list_hides_dsn_and_sqlite_probe(tmp_path):
     assert dsn not in tested.text
 
 
-def test_datasource_governance_is_checked_before_invalid_body(tmp_path):
-    client = _app(tmp_path)
+def test_datasource_governance_is_checked_before_invalid_body(tmp_path, pg_platform_url):
+    client = _app(tmp_path, pg_platform_url)
     response = client.post("/api/datasources", json={"invalid": 1}, headers=BRANCH)
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "GOVERNANCE_FORBIDDEN"
 
 
-def test_datasource_delete_rejects_referenced_source(tmp_path):
-    client = _app(tmp_path)
-    repo = SqliteControlRepository(tmp_path / "control.sqlite")
+def test_datasource_delete_rejects_referenced_source(tmp_path, pg_platform_url):
+    client = _app(tmp_path, pg_platform_url)
+    repo = ControlRepository(pg_platform_url)
     source_id = f"test-source-{uuid4().hex}"
     domain_id = f"test-domain-{uuid4().hex}"
     _domain(repo, domain_id, source_id)

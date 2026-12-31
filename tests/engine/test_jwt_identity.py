@@ -17,7 +17,6 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from app.api.errors import translate
 from app.engine.control.models import WorkspaceMember, WorkspaceRecord
-from app.engine.control.repository import SqliteControlRepository
 from app.engine.identity import IdentityError, IdentityRequest
 from app.engine.identity_jwt import JwtIdentityProvider
 
@@ -138,8 +137,8 @@ def test_invalid_jwt_configuration_is_rejected(kwargs) -> None:
     assert translate(error.value).status == 500
 
 
-def test_memberships_come_from_control_store_not_token(tmp_path) -> None:
-    control = SqliteControlRepository(tmp_path / "control.sqlite")
+def test_memberships_come_from_control_store_not_token(tmp_path, control_repo) -> None:
+    control = control_repo
     control.save_workspace(WorkspaceRecord("acme", "Acme"))
     control.save_member(WorkspaceMember("acme", "alice", "viewer"))
     provider = JwtIdentityProvider(key=SECRET, algorithms=("HS256",), control=control)

@@ -14,7 +14,7 @@ from collections.abc import Sequence
 
 import jwt
 
-from app.engine.control.repository import SqliteControlRepository
+from app.engine.control.repository import ControlRepository
 from app.engine.identity import Identity, IdentityError, IdentityRequest
 
 #: 允许登记的算法。``none`` 不在其中，任何大小写变体都会被拒绝。
@@ -56,7 +56,7 @@ class JwtIdentityProvider:
         algorithms: Sequence[str] = ("RS256",),
         issuer: str | None = None,
         audience: str | None = None,
-        control: SqliteControlRepository | None = None,
+        control: ControlRepository | None = None,
         jwks_url: str | None = None,
         leeway_s: float = 0,
     ) -> None:

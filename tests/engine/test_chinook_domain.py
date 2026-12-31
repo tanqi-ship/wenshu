@@ -37,25 +37,35 @@ def test_chinook_principals_are_separate_and_scoped() -> None:
     assert not no_access.scope
 
 
-def test_chinook_app_requires_a_published_catalog(tmp_path) -> None:
+def test_chinook_app_requires_a_published_catalog(tmp_path, pg_platform_url) -> None:
     with pytest.raises(LoadingError):
         build_chinook_app(
             catalog_db=tmp_path / "empty.sqlite",
             app_db=tmp_path / "app.sqlite",
             session_db=tmp_path / "session.sqlite",
             dsn="postgresql://example",
+            control_url=pg_platform_url,
         )
 
 
-def test_chinook_startup_requires_dsn(monkeypatch, tmp_path) -> None:
+def test_chinook_startup_requires_dsn(monkeypatch, tmp_path, pg_platform_url) -> None:
     monkeypatch.delenv("WENSHU_CHINOOK_DATABASE_URL", raising=False)
     with pytest.raises(SystemExit) as error:
-        main(["--domain", "chinook", "--control-db", str(tmp_path / "missing-control.sqlite")])
+        main(["--domain", "chinook", "--control-url", pg_platform_url])
     assert error.value.code == 2
 
 
-def test_chinook_rejects_business_db_argument(monkeypatch) -> None:
+def test_chinook_rejects_business_db_argument(monkeypatch, pg_platform_url) -> None:
     monkeypatch.delenv("WENSHU_CHINOOK_DATABASE_URL", raising=False)
     with pytest.raises(SystemExit) as error:
-        main(["--domain", "chinook", "--business-db", "business.sqlite"])
+        main(
+            [
+                "--domain",
+                "chinook",
+                "--control-url",
+                pg_platform_url,
+                "--business-db",
+                "business.sqlite",
+            ]
+        )
     assert error.value.code == 2

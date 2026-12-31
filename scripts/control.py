@@ -1,6 +1,6 @@
 """控制注册表 CLI：初始化、列出与查看域、数据源和扫描任务。
 
-只写本地 ``build/control.sqlite``（不提交），不迁移任何现有数据。
+连接平台 PostgreSQL 库（ADR-0057）。表结构由 ``uv run alembic upgrade head`` 显式迁移，本 CLI 只读校验版本。
 
 安全边界：DSN 只从环境变量读入并写入控制库，**不打印、不写报告**；``list`` 与
 ``show`` 一律走 ``public_view()``，只显示连接串是否存在。
@@ -17,17 +17,15 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from pathlib import Path
 
 from app.engine.control import (
     ControlError,
+    ControlRepository,
     DataSourceConnection,
     DomainRecord,
-    SqliteControlRepository,
 )
 from scripts.serve import CHINOOK_CASSETTES, DEFAULT_CASSETTES
 
-DEFAULT_DB = Path("build/control.sqlite")
 CHINOOK_DSN_ENV = "WENSHU_CHINOOK_DATABASE_URL"
 
 
@@ -82,9 +80,9 @@ def _chinook_connection() -> DataSourceConnection | None:
     )
 
 
-def _init(repository: SqliteControlRepository, *, with_defaults: bool) -> int:
+def _init(repository: ControlRepository, *, with_defaults: bool) -> int:
     repository.initialize()
-    print(f"控制库就绪：{repository.path}")
+    print(f"控制库就绪：{repository.database_url}")
     if not with_defaults:
         return 0
     for domain in (_bank_domain(), _chinook_domain()):
@@ -104,7 +102,7 @@ def _init(repository: SqliteControlRepository, *, with_defaults: bool) -> int:
     return 0
 
 
-def _list(repository: SqliteControlRepository) -> int:
+def _list(repository: ControlRepository) -> int:
     domains = repository.domains()
     if not domains:
         print("控制库里还没有业务域；先跑 `python -m scripts.control init --with-defaults`。")
@@ -121,7 +119,7 @@ def _list(repository: SqliteControlRepository) -> int:
     return 0
 
 
-def _show(repository: SqliteControlRepository, domain_id: str) -> int:
+def _show(repository: ControlRepository, domain_id: str) -> int:
     domain = repository.domain(domain_id)
     print(f"业务域 {domain.domain_id}：{domain.name}")
     print(f"  domain_code   {domain.domain_code}")
@@ -148,10 +146,12 @@ def _show(repository: SqliteControlRepository, domain_id: str) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="控制库路径（本地，不提交）")
+    parser.add_argument(
+        "--url", type=str, default=None, help="平台库 PostgreSQL URL（默认读 WENSHU_DATABASE_URL）"
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    init = sub.add_parser("init", help="建库并写 schema 版本")
+    init = sub.add_parser("init", help="校验平台库 Alembic 版本并可选写入默认域")
     init.add_argument(
         "--with-defaults",
         action="store_true",
@@ -162,8 +162,8 @@ def main(argv: list[str] | None = None) -> int:
     show.add_argument("domain_id")
 
     args = parser.parse_args(argv)
-    repository = SqliteControlRepository(args.db)
     try:
+        repository = ControlRepository(args.url)
         if args.command == "init":
             return _init(repository, with_defaults=args.with_defaults)
         if args.command == "list":
@@ -172,6 +172,8 @@ def main(argv: list[str] | None = None) -> int:
     except ControlError as exc:
         print(f"控制注册表操作失败（{exc.code}）：{exc}", file=sys.stderr)
         return 1
+    finally:
+        repository.close()
 
 
 if __name__ == "__main__":

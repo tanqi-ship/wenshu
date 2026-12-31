@@ -6,29 +6,30 @@
 from __future__ import annotations
 
 import json
-import sqlite3
-from contextlib import closing
+from pathlib import Path
 
 import pytest
+from sqlalchemy import text
 
 from app.engine.control import (
     ControlError,
+    ControlRepository,
     DataSourceConnection,
     DomainRecord,
     ScanDiff,
     ScanJob,
-    SqliteControlRepository,
     StorageLayout,
     WorkspaceMember,
     WorkspaceRecord,
 )
+from app.platform_db.engine import expected_alembic_heads
 
 SECRET = "postgresql://user:super-secret@localhost:5432/chinook"
 
 
 @pytest.fixture
-def repo(tmp_path) -> SqliteControlRepository:
-    return SqliteControlRepository(tmp_path / "control.sqlite")
+def repo(control_repo: ControlRepository) -> ControlRepository:
+    return control_repo
 
 
 def _domain(domain_id: str = "chinook", **overrides) -> DomainRecord:
@@ -60,7 +61,7 @@ def _connection(
     return DataSourceConnection(**base)
 
 
-def _seed(repo: SqliteControlRepository) -> None:
+def _seed(repo: ControlRepository) -> None:
     repo.save_domain(_domain())
     repo.save_connection(_connection())
 
@@ -75,12 +76,9 @@ def test_initialize_is_idempotent(repo) -> None:
     assert [(item.workspace_id, item.name, item.enabled) for item in repo.workspaces()] == [
         ("default", "Default workspace", True)
     ]
-    assert [(version, name) for version, name, _ in repo.migrations()] == [
-        (2, "workspace_ownership"),
-        (3, "storage_layout"),
-        (4, "workspace_members"),
-        (5, "control_audit_summary"),
-    ]
+    migs = repo.migrations()
+    assert [version for version, _name, _at in migs] == list(expected_alembic_heads())
+    assert migs[0][1]
 
 
 def test_storage_layout_is_persisted_and_reused(repo) -> None:
@@ -128,15 +126,9 @@ def test_workspace_owns_domains_and_unknown_workspace_is_rejected(repo) -> None:
     assert error.value.code == "NOT_FOUND"
 
 
-def test_schema_v1_migrates_existing_domains_into_default_workspace(repo) -> None:
+def test_domain_defaults_to_default_workspace(repo) -> None:
     repo.initialize()
-    with closing(sqlite3.connect(repo.path)) as db, db:
-        db.execute("UPDATE meta SET value = '1' WHERE key = 'control_schema_version'")
-        db.execute(
-            "INSERT INTO domain (domain_id, name, domain_code, catalog_db, app_db, session_db, source_id, principal_set, cassettes_json, enabled, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            ("legacy", "Legacy", "chinook", "c", "a", "s", "legacy-source", "chinook", "[]", 1, "now"),
-        )
+    repo.save_domain(_domain("legacy"))
     assert repo.domain("legacy").workspace_id == "default"
     assert [(item.workspace_id, item.name, item.enabled) for item in repo.workspaces()] == [
         ("default", "Default workspace", True)
@@ -152,17 +144,18 @@ def test_migration_history_is_idempotent(repo) -> None:
 
 def test_initialize_rejects_other_schema_version(repo) -> None:
     repo.initialize()
-    with closing(sqlite3.connect(repo.path)) as db, db:
-        db.execute("UPDATE meta SET value = '999' WHERE key = 'control_schema_version'")
+    with repo.engine.begin() as conn:
+        conn.execute(text("UPDATE public.alembic_version SET version_num = '999'"))
     with pytest.raises(ControlError) as error:
         repo.initialize()
     assert error.value.code == "SCHEMA_VERSION_UNSUPPORTED"
 
 
 def test_in_memory_path_is_rejected() -> None:
-    with pytest.raises(ControlError) as error:
-        SqliteControlRepository(":memory:")
-    assert error.value.code == "INPUT_INVALID"
+    for bad_target in (":memory:", "sqlite:///./build/control.sqlite", Path("control.sqlite")):
+        with pytest.raises(ControlError) as error:
+            ControlRepository(bad_target)
+        assert error.value.code == "INPUT_INVALID"
 
 
 # --- 域 ---------------------------------------------------------------------

@@ -30,9 +30,9 @@ from app.engine.chat import SqliteChatStore
 from app.engine.clarify.session import ClarificationService, SQLiteSessionStore
 from app.engine.control import (
     ControlError,
+    ControlRepository,
     DataSourceConnection,
     DomainRecord,
-    SqliteControlRepository,
 )
 from app.engine.datasource.connection import DataSourceConnectionService
 from app.engine.datasource.scan import DataSourceScanService
@@ -154,7 +154,7 @@ def build_app(
     app_db: Path,
     session_db: Path,
     business_db: Path,
-    control_db: Path | None = None,
+    control_url: str | None = None,
     cassettes: Sequence[Path] = DEFAULT_CASSETTES,
     max_rounds: int = 2,
     principals: PrincipalRegistry | None = None,
@@ -169,7 +169,7 @@ def build_app(
     governance = SemanticGovernance(
         SqliteSemanticRepository(catalog_db), SqlitePhysicalRepository(catalog_db), source_id=SOURCE_ID
     )
-    control = SqliteControlRepository(control_db or Path("build/control.sqlite"))
+    control = ControlRepository(control_url)
     control.initialize()
     # 已有版本时保留发布或回滚结果，也保留用户编辑过的种子草稿。
     if governance.current_revision() is None and bootstrap(catalog_db) != 0:
@@ -236,7 +236,7 @@ def build_chinook_app(
     app_db: Path,
     session_db: Path,
     dsn: str,
-    control_db: Path | None = None,
+    control_url: str | None = None,
     cassettes: Sequence[Path] = CHINOOK_CASSETTES,
     max_rounds: int = 2,
     principals: PrincipalRegistry | None = None,
@@ -252,7 +252,7 @@ def build_chinook_app(
         SqlitePhysicalRepository(catalog_db),
         source_id=CHINOOK_SOURCE_ID,
     )
-    control = SqliteControlRepository(control_db or Path("build/control.sqlite"))
+    control = ControlRepository(control_url)
     control.initialize()
     # 语义未发布时直接报错，不回退银行域。
     catalogs = load_runtime_catalogs(catalog_db, source_id=CHINOOK_SOURCE_ID)
@@ -375,7 +375,7 @@ def build_registered_app(
     domain: DomainRecord,
     connection: DataSourceConnection,
     cassettes: Sequence[Path],
-    control: SqliteControlRepository | None = None,
+    control: ControlRepository | None = None,
     max_rounds: int = 2,
     real_llm: LLMClient | None = None,
     identity: IdentityProvider | None = None,
@@ -495,15 +495,14 @@ def _demo_questions(domain_code: str) -> list[dict[str, str]]:
     return []
 
 
-def _registered_domain(control_db: Path, domain_id: str) -> DomainRecord | None:
-    """控制库存在且登记了这个域时返回记录；健康控制库未登记时返回 None。
+def _registered_domain(control: ControlRepository, domain_id: str) -> DomainRecord | None:
+    """平台库健康且登记了这个域时返回记录；健康平台库未登记时返回 None。
 
-    控制库损坏、版本不受支持或记录内容损坏时抛 ``ControlError``，绝不静默回退默认库。
+    平台库不可用、Alembic 版本不受支持或记录内容损坏时抛 ``ControlError``，绝不静默回退默认库。
     """
-    if not control_db.is_file():
-        return None
+    control.initialize()
     try:
-        return SqliteControlRepository(control_db).domain(domain_id)
+        return control.domain(domain_id)
     except ControlError as exc:
         if exc.code == "NOT_FOUND":
             return None
@@ -513,7 +512,7 @@ def _registered_domain(control_db: Path, domain_id: str) -> DomainRecord | None:
 def _member_bound_identity(
     parser: argparse.ArgumentParser,
     args: argparse.Namespace,
-    control_db: Path,
+    control: ControlRepository,
     record: DomainRecord | None,
 ) -> IdentityProvider | None:
     """``--identity-mode jwt-member``：JWT 认证 + 工作区成员绑定授权。
@@ -550,14 +549,13 @@ def _member_bound_identity(
             issuer=os.getenv("WENSHU_JWT_ISSUER") or None,
             audience=os.getenv("WENSHU_JWT_AUDIENCE") or None,
         )
-        control = SqliteControlRepository(control_db)
         binder = MemberScopeBinder(
             control,
             workspace_id=workspace_id,
             scopes=scope_profiles_from(PRINCIPAL_SETS[principal_set]()),
         )
         return MemberBoundIdentityProvider(jwt_identity, binder)
-    except (IdentityError, OSError) as exc:
+    except (IdentityError, OSError, ControlError) as exc:
         parser.error(f"成员绑定身份配置无效：{exc}")
 
 
@@ -567,7 +565,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--domain", default="bank-mini", help="bank-mini / chinook 或控制库里的任意 domain_id"
     )
     parser.add_argument(
-        "--control-db", type=Path, default=None, help="控制注册表路径（默认 build/control.sqlite）"
+        "--control-url",
+        type=str,
+        default=None,
+        help="平台控制库 PostgreSQL URL（默认读 WENSHU_DATABASE_URL，本地缺省 127.0.0.1:5435/wenshu）",
     )
     parser.add_argument("--catalog-db", type=Path, default=None)
     parser.add_argument("--app-db", type=Path, default=None)
@@ -604,29 +605,32 @@ def main(argv: Sequence[str] | None = None) -> int:
         except ValueError:
             parser.error("真实模式配置无效，请检查 WENSHU_LLM_BASE_URL、WENSHU_LLM_MODEL 和其他模型变量。")
 
-    control_db = args.control_db or Path("build/control.sqlite")
+    try:
+        control_repo = ControlRepository(args.control_url)
+    except ControlError as exc:
+        parser.error(str(exc))
     # 显式给了库路径参数时走旧的硬编码装配，保持向后兼容（现有命令不用改）。
     explicit_paths = any(
         value is not None for value in (args.catalog_db, args.app_db, args.session_db, args.business_db)
     )
     try:
         record = (
-            None if (explicit_paths or args.enable_explore) else _registered_domain(control_db, args.domain)
+            None if (explicit_paths or args.enable_explore) else _registered_domain(control_repo, args.domain)
         )
     except ControlError as exc:
-        parser.error(f"控制库不可用（{exc.code}），拒绝回退到默认硬编码库。")
-    identity = _member_bound_identity(parser, args, control_db, record)
+        parser.error(f"平台控制库不可用（{exc.code}），拒绝回退到默认硬编码库。")
+    identity = _member_bound_identity(parser, args, control_repo, record)
     if record is not None:
         # 注册表命中：装配路径的库路径、source_id、dialect/policy、principal 都来自注册表。
         if not record.enabled:
             parser.error(f"业务域 {args.domain} 已停用。")
         try:
-            connection = SqliteControlRepository(control_db).connection(record.source_id)
+            connection = control_repo.connection(record.source_id)
             app = build_registered_app(
                 domain=record,
                 connection=connection,
                 cassettes=[Path(path) for path in record.cassettes],
-                control=SqliteControlRepository(control_db),
+                control=control_repo,
                 real_llm=real_llm,
                 identity=identity,
             )
@@ -645,7 +649,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 app_db=app_db,
                 session_db=session_db,
                 business_db=business_db,
-                control_db=control_db,
+                control_url=args.control_url,
                 real_llm=real_llm,
                 identity=identity,
             )
@@ -666,7 +670,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 app_db=app_db,
                 session_db=session_db,
                 dsn=dsn,
-                control_db=control_db,
+                control_url=args.control_url,
                 real_llm=real_llm,
                 explore_dsn=explore_dsn,
                 identity=identity,
