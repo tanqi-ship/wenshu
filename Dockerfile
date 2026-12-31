@@ -19,6 +19,8 @@ COPY app ./app
 COPY scripts ./scripts
 COPY fixtures ./fixtures
 COPY frontend ./frontend
+COPY alembic.ini ./alembic.ini
+COPY alembic ./alembic
 COPY tests/cassettes ./tests/cassettes
 
 RUN uv sync --locked --no-dev

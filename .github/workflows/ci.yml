@@ -3,7 +3,7 @@
 # 设计原则（借鉴 auto-ontology 的 ci-python.yml，Apache-2.0）：
 #   1. CI 绝不调用真实 LLM / embedding（不可复现、要联网、会超时、花钱）
 #   2. 测试静默跳过 = 失败。一个绿的但少跑了一半用例的流水线毫无价值
-#   3. 默认不需要数据库：M1~M3 的编译器与校验都是纯内存（ADR-0006）
+#   3. 编译器与校验单测保持纯内存；平台自身库自 S-1（ADR-0057）起为 PostgreSQL，由 CI service 提供
 
 name: CI
 
@@ -44,14 +44,31 @@ jobs:
           src: "./app ./scripts ./tests"
 
   # -------------------------------------------------------------------------
-  # 测试：纯内存 + 回放 LLM，不需要数据库
+  # 测试：平台 PG（CI service）+ 纯内存编译器 + 回放 LLM，零跳过门禁
   # -------------------------------------------------------------------------
   tests:
-    name: Pytest (in-memory, replay LLM)
+    name: Pytest (platform PG + replay LLM)
     runs-on: ubuntu-latest
+
+    # S-1（ADR-0057）：平台库收归 PostgreSQL + pgvector，平台存储与迁移用例直接进默认零跳过门禁。
+    services:
+      platform-db:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: wenshu
+          POSTGRES_PASSWORD: wenshu_local_password
+          POSTGRES_DB: wenshu
+        ports:
+          - 5435:5432
+        options: >-
+          --health-cmd "pg_isready -U wenshu -d wenshu"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
 
     env:
       WENSHU_ENV: ci
+      WENSHU_DATABASE_URL: postgresql+psycopg://wenshu:wenshu_local_password@localhost:5435/wenshu
       # 关键：CI 使用回放模式，绝不联网调模型
       WENSHU_LLM_MODE: replay
       WENSHU_LLM_CASSETTE_DIR: tests/cassettes

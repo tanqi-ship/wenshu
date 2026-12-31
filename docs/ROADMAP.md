@@ -709,7 +709,9 @@ Control-store initialization/migration now runs inside an explicit `BEGIN IMMEDI
 
 **方向定调**：不做多租户 tenant；本体参考 NVIDIA Auto Ontology（Apache-2.0）的 `OntologyGraph` 建模并与 `MetricDef` 共存但发布强制校验一致性（ADR-0053）；模型生成 SQL 正式成为引擎 B，采用独立 AST Scope 安全重写与独立 L4 fail-closed（ADR-0054）；引入 LangGraph/LangChain 编排引擎 B、pgvector 向量存储与云端 Embedding/Reranker 混合检索（ADR-0055）；前端迁移 React 19 + Vite + Tailwind/shadcn/ui（ADR-0056）。
 
-### S-1 · 平台存储统一到 PostgreSQL（优先于 N-1 执行，待开始）
+### S-1 · 平台存储统一到 PostgreSQL（优先于 N-1 执行，进行中：S-1.1 已完成）
+
+**S-1.1（已完成，平台 PG 底座）**：`docker-compose.yml` 新增默认服务 `platform-db`（`pgvector/pgvector:pg17`，宿主端口 `5435`，`app` 声明健康依赖）；`pyproject.toml`/`uv.lock` 增加 `alembic==1.20.1`；新增 `app/platform_db/`（四 schema 共 33 张表的 SQLAlchemy Core 定义、URL 归一化与 `postgresql+psycopg` 强校验、只读 Alembic 版本门禁 `check_platform_schema_ready`）与自包含 Alembic 基线迁移 `20261231_0001`（事务内建四 schema、`public.vector` 扩展与全部基线表，downgrade 逆序删表不 CASCADE）。表归属严格按 ADR-0057：`control`（workspace、workspace_member、domain、storage_layout、control_audit_log 共 5 张）与 `catalog`（datasource_connection、scan_job、scan_diff + 物理目录 5 张 + 语义 10 张 + 治理 5 张，共 23 张）、`runtime`（5 张）、`vector`（预留）。默认 `pytest` 新增 4 例真 PG 测试（独立临时 database 隔离，0 skip），CI `tests` job 配 `pgvector/pgvector:pg17` service 与 `WENSHU_DATABASE_URL`。S-1.2～S-1.4 依次切 `control` → `runtime` → `catalog` 仓储与探针/导入脚本。
 
 按 ADR-0057 将平台自身的 4 个 SQLite 文件（`catalog`/`app`/`session`/`control`）统一迁移到一个 PostgreSQL 17 + pgvector 数据库（`platform-db` 容器，`pgvector/pgvector:pg17` 镜像，端口 `5435`），按 `control`/`catalog`/`runtime`/`vector` 四个 schema 分区；仓储从裸 `sqlite3` 改为 SQLAlchemy Core 连接池与显式事务，DDL 交给 Alembic 基线及版本脚本（应用启动只读校验版本并 fail-closed）；退役平台侧 `component_migration` 账本，提供一次性旧 SQLite 平台数据导入脚本；跨模块写（发布快照+切指针、扫描+任务状态、成员/数据源+审计）改为同库单事务提交。**只搬存储，不改业务与权限语义。**
 

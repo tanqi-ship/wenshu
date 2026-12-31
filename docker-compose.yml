@@ -1,29 +1,54 @@
 # wenshu 本地运行时。
 #
-#   docker compose up --build     # 启动应用本体（唯一默认服务），打开 http://127.0.0.1:8000
+#   docker compose up -d platform-db   # 平台自身库（PostgreSQL 17 + pgvector，宿主端口 5435）
+#   docker compose up --build          # 启动应用本体，打开 http://127.0.0.1:8000
+#
+# 平台库（ADR-0057）：平台元数据、本体/语义快照、运行审计、会话与向量索引统一放在
+# platform-db 的 control / catalog / runtime / vector 四个 schema 中。
+# 被查询的业务库与平台库物理隔离：
+#   docker compose --profile pg up -d          # PostgreSQL 业务 fixture（端口 5433）
+#   docker compose --profile oracle up -d      # Oracle 业务 fixture（约 1.5GB，慢）
 #
 # 镜像首次启动会自动建业务库、物理目录并发布 bank-mini-v1，不需要手工初始化。
 # 模型模式：.env 里 WENSHU_LLM_BASE_URL / MODEL / API_KEY 三要素齐全走 real，
 # 否则回放；也可用 WENSHU_SERVE_MODE=replay|real 显式覆盖。
-#
-# PostgreSQL / Oracle 仍只用于方言、EXPLAIN 和真实库执行验证，按 profile 启动：
-#
-#   docker compose --profile pg up -d          # PostgreSQL fixture
-#   docker compose --profile oracle up -d      # Oracle fixture（约 1.5GB，慢）
-#   docker compose --profile pg down -v        # 清理
-#
-# ADR-0002 另外论证过：这个规模（语义层 3300 个文档 ≈ 13.5MB）
-# **不需要向量数据库**，numpy 暴力余弦是亚毫秒级。所以这里没有 pgvector。
 
 services:
   # ---------------------------------------------------------------------------
-  # wenshu 应用本体 —— 唯一默认启用的服务。
+  # 平台库 —— PostgreSQL 17 + pgvector（ADR-0057）。
+  # 端口 5435 避开业务 fixture（5433）与本机可能已有的 Postgres（5432）。
+  # ---------------------------------------------------------------------------
+  platform-db:
+    image: pgvector/pgvector:pg17
+    container_name: wenshu-platform-db
+    environment:
+      POSTGRES_USER: wenshu
+      POSTGRES_PASSWORD: wenshu_local_password
+      POSTGRES_DB: wenshu
+      TZ: Asia/Shanghai
+      PGTZ: Asia/Shanghai
+    ports:
+      - "5435:5432"
+    volumes:
+      - platform_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wenshu -d wenshu"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # ---------------------------------------------------------------------------
+  # wenshu 应用本体。
   # 数据写在命名卷 wenshu_build，重启保留；删卷即回到首次启动状态。
+  # S-1.4 完成后应用启动只读校验平台库 Alembic 版本并连接 platform-db。
   # ---------------------------------------------------------------------------
   app:
     build:
       context: .
     container_name: wenshu-app
+    depends_on:
+      platform-db:
+        condition: service_healthy
     environment:
       TZ: Asia/Shanghai
     env_file:
@@ -46,8 +71,8 @@ services:
     restart: unless-stopped
 
   # ---------------------------------------------------------------------------
-  # PostgreSQL —— 验证方言 / EXPLAIN 用。
-  # 端口 5433 是为了避开本机可能已有的 Postgres。
+  # PostgreSQL 业务 fixture —— 验证方言 / EXPLAIN / 只读业务执行用。
+  # 端口 5433 是为了避开平台库 5435 与本机可能已有的 Postgres。
   # ---------------------------------------------------------------------------
   bankdb:
     profiles: ["pg"]
@@ -57,9 +82,7 @@ services:
       POSTGRES_USER: bankfixture
       POSTGRES_PASSWORD: bankfixture
       POSTGRES_DB: bankfixture
-      # ★ 容器默认是 UTC。银行问数里"截至今天""本月"这类相对时间一旦按 UTC 算，
-      #   在北京时间 00:00~08:00 之间会整整差一天甚至差一个月。
-      #   所以两个服务都显式钉住时区，而不是依赖宿主机。
+      # 容器默认是 UTC，显式钉住时区避免相对日期跨零点漂移。
       TZ: Asia/Shanghai
       PGTZ: Asia/Shanghai
     ports:
@@ -73,8 +96,7 @@ services:
       retries: 20
 
   # ---------------------------------------------------------------------------
-  # Oracle —— 生产方言。fixture 里的 DDL 差异只有在这里才能测到。
-  # 单独 profile，因为镜像大约 1.5GB 且启动慢（首次 1~2 分钟）。
+  # Oracle —— 生产业务方言 fixture。
   # ---------------------------------------------------------------------------
   bankdb-oracle:
     profiles: ["oracle"]
@@ -96,6 +118,7 @@ services:
       retries: 40
 
 volumes:
+  platform_db_data:
   wenshu_build:
   bankdb_data:
   oracle_data:

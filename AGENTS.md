@@ -68,11 +68,11 @@
 
 ## 5. 常用命令
 
-> **S-1 平台库统一过渡说明**：平台库统一到 PostgreSQL（ADR-0057）由 S-1 批次完成；S-1 代码切换落地前，现有平台仓储仍读 SQLite 文件。S-1 落地后，跑全量 `pytest` 前需先启动平台数据库容器并执行 Alembic 迁移（纯编译器/模型单测不依赖它）。
+> **S-1 平台库统一过渡说明**：平台库统一到 PostgreSQL（ADR-0057）按 S-1.1～S-1.4 小批次推进。S-1.1 已落地平台 PG 四 schema 基线与 Alembic 版本只读门禁，平台测试直接进默认 `pytest`（不 skip）。**自 S-1.1 起，跑全量 `pytest` 前必须先启动平台容器并执行 Alembic 升级**；S-1.2～S-1.4 完成前，部分旧平台仓储仍在迁移途中。
 
 ```powershell
-docker compose up -d platform-db          # S-1 落地后：启动平台 PostgreSQL 17 + pgvector 容器（端口 5435）
-uv run alembic upgrade head               # S-1 落地后：显式升级平台表结构（应用启动只校验版本，不自动跑 DDL）
+docker compose up -d platform-db          # 启动平台 PostgreSQL 17 + pgvector 容器（端口 5435）
+uv run alembic upgrade head               # 显式升级平台表结构（应用启动只读校验版本，绝不自动迁移）
 uv sync --locked --group dev
 uv run pytest
 uv run ruff check .

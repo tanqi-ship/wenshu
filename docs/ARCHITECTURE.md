@@ -26,9 +26,11 @@
 
 ## 平台存储统一目标（S-1，ADR-0057）
 
-平台自身数据不再散落在多个 SQLite 文件，统一存入**一个 PostgreSQL 17 + pgvector 数据库（`wenshu`，镜像 `pgvector/pgvector:pg17`）**，内部用四个 schema 表达逻辑隔离：`control`（工作区/成员/行权限配置/平台审计）、`catalog`（数据源连接登记、物理目录、扫描任务与差异、`OntologyGraph` 本体图谱、`MetricDef` 快照与发布版本指针）、`runtime`（聊天线程/消息、会话状态、`query_run` 运行审计、LangGraph checkpoint）、`vector`（pgvector 向量索引，可重建）。存储访问用 **SQLAlchemy Core**，DDL 用 **Alembic**（显式 `alembic upgrade head`，应用启动只读校验版本并 fail-closed）。
+平台自身数据不再散落在多个 SQLite 文件，统一存入**一个 PostgreSQL 17 + pgvector 数据库（`wenshu`，镜像 `pgvector/pgvector:pg17`）**，内部用四个 schema 表达逻辑隔离：`control`（工作区/成员/域登记/行权限配置/控制面审计）、`catalog`（数据源连接登记、物理目录、扫描任务与差异、`OntologyGraph` 本体图谱、`MetricDef` 快照与发布版本指针）、`runtime`（聊天线程/消息、会话状态、`query_run` 运行审计、LangGraph checkpoint）、`vector`（pgvector 向量索引，可重建）。存储访问用 **SQLAlchemy Core**，DDL 用 **Alembic**（显式 `alembic upgrade head`，应用启动只读校验版本并 fail-closed）。
 
 被查询的**业务数据**独立放在业务库（不同 database/实例或本地 SQLite fixture），由**只读账号**访问。一句话区分：**平台配置与运行账在平台 PG；被问的业务数据在业务库**。S-1 批次在 N-1 本体代码之前完成（只搬存储不改业务逻辑），随后本体新表直接建在平台 PG 的 `catalog` schema 下。
+
+S-1.1 已落地底座：`platform-db` 默认 Compose 服务（端口 5435）、`alembic==1.20.1` 依赖、`app/platform_db/tables.py`（33 张基线表 Core 定义，含 `catalog`→`control.domain` 跨 schema 外键）、Alembic 基线 `20261231_0001`（迁移脚本自包含不引用运行时 metadata，SQLite 的 `meta`/`schema_migration`/`component_migration` 账本不迁入 PG，由 `public.alembic_version` 统一接管）以及 `check_platform_schema_ready`（`postgresql_readonly=True` 只读会话核对 `public.alembic_version` 与代码 heads 一致，缺失或不符一律抛 `PlatformSchemaNotReadyError`，绝不自动 DDL）。时间戳列在过渡期保留 ISO-8601 文本类型以维持既有排序/比较语义；布尔列改用 PG `BOOLEAN`（仓储迁移时转换旧 0/1）。
 
 ---
 
