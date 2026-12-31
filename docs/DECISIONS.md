@@ -1614,7 +1614,7 @@ BL-015/BL-016 和 EX-019 的抽取早就正确：模型输出 `top_n` 且不填 
 
 ## ADR-0048：控制平面统一的第一步是显式装配边界
 
-- 状态：已接受（2026-12-30）。
+- 状态：已接受（2026-12-30）；第 3 点中“本批不把语义资产、聊天消息和会话状态强行合并进控制库”的物理分库安排在 **S-1 批次**由 **ADR-0057** 调整为统一平台 PostgreSQL（逻辑 schema 隔离保留）。
 - 背景：当前系统已经有 `control.sqlite`，保存域、数据源连接、扫描任务和结构差异；语义目录、应用/审计库、会话库仍按域分别存储。`build_registered_app` 却在内部固定创建 `build/control.sqlite`，导致命令传入的控制库与实际应用使用的控制库可能不是同一个，破坏了控制面作为装配事实入口的边界。
 - 决策：
   1. 注册表装配函数必须显式接收 `SqliteControlRepository`；不再在装配函数内部创建或回退到固定路径。
@@ -1664,7 +1664,7 @@ BL-015/BL-016 和 EX-019 的抽取早就正确：模型输出 `top_n` 且不填 
 
 ## ADR-0052：运行库迁移统一用组件级账本，不合并数据库文件
 
-- 状态：已接受（2026-12-31，B-3 统一迁移收尾）。
+- 状态：已接受（2026-12-31，B-3 统一迁移收尾）；平台库收归 PostgreSQL 后（S-1 批次，**ADR-0057**），`component_migration` 自研账本由 Alembic 取代，本条“不合并数据库文件”被 ADR-0057 取代
 - 背景：`catalog.sqlite` 由语义仓储、物理目录和治理层三个组件共用，只有物理目录写了 `meta.schema_version`，语义与治理靠 `CREATE TABLE IF NOT EXISTS`；`app.sqlite` 由聊天与审计共用各自 `meta` 键；会话库在构造器里裸建表且没有版本号。直接合并各库或套一张全局版本号表，既违反 ADR-0048 的分库边界，也会因共享 `meta` 而互相误判版本。
 - 决策：
   1. 新增共享迁移模块 `app/engine/migration.py` 与统一 runner：每个运行库一张 `component_migration(component, version, name, applied_at)` 表，以 `component` 隔离共用同一文件的多个逻辑组件。迁移在显式 `BEGIN IMMEDIATE` 单事务里逐条执行（不用 `executescript`），步骤连续覆盖 `1..target_version`，未知或更高版本在任何 DDL 前拒绝。
@@ -1676,7 +1676,7 @@ BL-015/BL-016 和 EX-019 的抽取早就正确：模型输出 `top_n` 且不填 
 
 ## ADR-0053：引入参考 Auto Ontology 的 OntologyGraph 本体层，与 MetricDef 共存且发布时强一致性校验
 
-- 状态：已接受（2026-12-31，用户明确拍板方案 1A 及防分叉约束）。
+- 状态：已接受（2026-12-31，用户明确拍板方案 1A 及防分叉约束）；存储位置由 **ADR-0057** 进一步明确为平台 PostgreSQL 的 `catalog` schema（Alembic 迁移），不落 `catalog.sqlite`
 - 背景：现有 `SemanticCatalog`（`MetricDef` / `DimensionDef` / `RelationDef` / `ReportDef`）本质是扁平指标口径目录，缺少业务概念（Term）、概念到物理表列的属性映射、命名 SQL 口径表达式的统一组织以及人工认证机制；难以同时支撑标准指标编译和面向复杂问题的模型推理生成 SQL。用户要求本体参考本机 `D:\projecct\auto-ontology`（NVIDIA Auto Ontology，Apache-2.0）建模，同时不做通用本体平台。
 - 决策：
   1. **本体图谱 `OntologyGraph` 核心元素**：`Term`（概念名、业务描述、同义词、`name_certified`/`description_certified` 认证标记）、`ColumnAttribute`（属性名、描述、数据类型、绑定物理表与列、认证标记、所属 Term）、`SQLAttribute`（命名 SQL 口径表达式、单位/可加总性等业务元数据、描述、来源类型、认证标记、所属 Term）、`SemanticFK`（源物理列到目标 Term 属性/概念的关联边、是否用于 Join 路径 `use_in_join_paths`、桥接/多对多标记、方向与基数）以及到物理表列的血缘信息。不引入 RDF/OWL/SPARQL 重型栈与图数据库。
@@ -1702,7 +1702,7 @@ BL-015/BL-016 和 EX-019 的抽取早就正确：模型输出 `top_n` 且不填 
 
 ## ADR-0055：引入 LangGraph/LangChain 编排引擎 B，落地云端向量/重排混合检索并使用 pgvector（修订 ADR-0001，调整 ADR-0002 存储实现）
 
-- 状态：已接受（2026-12-31，用户明确选择 LangGraph/LangChain、pgvector、云端 API 向量/重排适配器）。
+- 状态：已接受（2026-12-31，用户明确选择 LangGraph/LangChain、pgvector、云端 API 向量/重排适配器）；checkpoint 实现与 pgvector 容器位置由 **ADR-0057** 统一调整为 `langgraph-checkpoint-postgres` 与平台同一 PG 库
 - 背景：项目定位为**个人学习与作品项目**（用户 2026-12-31 明确不考虑内网约束，技术选型以功能先进性与作品丰富度为目标），ADR-0001 中以“银行三五年长周期团队维护”为由拒绝框架的前提已变化，且引擎 B 需要多步工具循环、失败修正、可观测状态图与断点恢复。ADR-0002 早已批准“概念级 embedding 召回 + cross-encoder 重排”原则但一直未落地（`.env.example` 已预留 `WENSHU_EMBED_*`）；用户选择向量存储用 pgvector，Embedding 与 Reranker 生产只实现云端 API 适配器。
 - 决策：
   1. **框架引入与版本锁定**：在 `pyproject.toml`/`uv.lock` 中引入 `langgraph`、`langchain-core`、`langchain-openai`、`langchain-postgres`、`langgraph-checkpoint-sqlite` 及 `pgvector`。引擎 B 用 LangGraph `StateGraph` **固定拓扑**编排（检索 → 起草 SQL → 重写+L4 门禁 → 执行/修正 → 生成回答），条件边由确定性节点输出状态决定；设硬预算（最大模型轮次、最大 SQL 尝试次数、单次查询超时），绝不让模型决定跳过校验或无限重试。
@@ -1724,3 +1724,20 @@ BL-015/BL-016 和 EX-019 的抽取早就正确：模型输出 `top_n` 且不填 
   4. **质量门禁**：前端组件与纯逻辑测试用 Vitest + Testing Library，CI 新增 `npm ci`、类型/构建与 Vitest 检查；引入 Playwright（`web/` devDependency）用于本地真实浏览器端到端与截图验收，逐步替代“只靠 Node 测纯函数、靠人工点页面”的缺口。旧 `frontend/*.html` 在对应页面迁移验收后退役，迁移期保留只读兼容或跳转。
 - 后果：前端交互与视觉表现力达到现代 AI 产品水准，本体图谱与聊天进度展示更直观；代价是仓库引入 Node/npm 工具链和 `package-lock.json`，Docker 构建多一个前端构建阶段。
 - 翻案条件：若后续团队或部署环境严格禁止 Node 构建阶段，可提交预构建静态产物或改用后端拉取预构建包，但不回退为手写大型原生 JS 页面。
+
+## ADR-0057：平台自身存储统一收归 PostgreSQL（四个 schema 分区）+ SQLAlchemy Core + Alembic，业务库独立只读
+
+- 状态：已接受（2026-12-31，用户明确拍板“统一平台库到 PG”与“SQLAlchemy Core + Alembic”）。
+- 背景：平台自身数据历史上分散在四个 SQLite 文件（`catalog.sqlite` 物理/语义/治理、`app.sqlite` 聊天/审计、`session.sqlite` 澄清状态、`control.sqlite` 控制面），而 ADR-0055 选定 pgvector 后平台已经必须运行 PostgreSQL。继续保留 4 个平台 SQLite 文件等于同时维护两套数据库引擎、两套事务边界与两套运维对象，且跨文件写操作（如扫描写物理目录与更新控制库任务状态）无法单事务提交，只能靠 B-5 补偿重试。用户明确指出多库并存导致认知混乱。本条规定以“逻辑 schema 隔离”替代“物理文件隔离”，并修订 ADR-0048 第 3 点、取代 ADR-0052 的分文件与 `component_migration` 账本约束、调整 ADR-0053 与 ADR-0055 中的存储路径和 checkpoint 选型。
+- 决策：
+  1. **一个平台 PostgreSQL 库（4 个 schema 分区）**：平台自身全部数据统一存放在一个 PostgreSQL 17 + pgvector 实例的 `wenshu` 数据库（Docker 服务 `platform-db` 使用 `pgvector/pgvector:pg17` 镜像，宿主端口默认 `5435`，连接统一走单一配置项 `WENSHU_DATABASE_URL` SQLAlchemy 格式 URL，不再单设向量库 DSN）。内部用四个 PG schema 清晰分区：
+     - `control` schema：工作区、成员、角色与行级权限配置（后续页面化）、平台操作审计日志；
+     - `catalog` schema：数据源连接登记、物理目录（表/列/键/关系证据）、扫描任务与结构差异、本体图谱（`OntologyGraph`）表、`MetricDef` 语义快照与版本/草稿/发布状态；
+     - `runtime` schema：聊天线程与消息、澄清会话状态、查询运行记录与审计事件（`query_run`/`audit_event`）、LangGraph checkpoint（由 `langgraph-checkpoint-postgres` 创建管理）；
+     - `vector` schema：pgvector 向量索引表（带 `catalog_revision`、实体类型、模型名元数据过滤，可从 `catalog` 快照重建，非权威事实源）。
+  2. **业务数据库严格分离**：被查询的业务数据（银行、Chinook 等业务表）绝不放入平台库的四个 schema。业务库使用独立 database（可在同一 PG 实例的另一个 database 或外部数据库，以及本地 SQLite fixture 用于离线演示），wenshu 执行查询一律使用**只读账号/只读会话**访问。区分标准对用户只有一句话：**wenshu 自己的配置与运行账在平台 PG；被问的业务数据在业务库**。
+  3. **存储访问与迁移工具**：平台仓储的裸 `sqlite3` 访问统一替换为 `sqlalchemy==2.0.50`（SQLAlchemy Core 引擎/连接池、表达式与显式事务，不强制重型 ORM 对象映射）；引入 `alembic` 管理全部平台表 DDL 版本（初始基线脚本一次建好四个 schema 与各模块基线表）。S-1 完成后移除自研 `component_migration` 平台账本（引擎层逻辑不因换库改变；业务库如为 SQLite 仍直接用 `sqlite3` 只读执行器查询）。
+  4. **启动迁移纪律与事务红利**：平台表结构升级由显式命令（`alembic upgrade head`）执行；应用启动只读检查连接与 Alembic 版本是否兼容，版本不符或库不可用时 **fail-closed 拒绝启动**并给出明确提示（延续 B-5 不静默修复/回退原则），不在 HTTP 服务启动里悄悄跑破坏性 DDL。同一平台库内的跨模块写操作（发布快照与切指针、扫描目录与任务状态、成员/数据源变更与审计）在同一 SQLAlchemy Connection 事务中原子提交。`StorageLayout` 保留逻辑接口兼容，但平台存储位置字段改为标识同一平台 PG 库与 schema 而非本地 `.sqlite` 文件路径（外部只读库路径仍按业务库处理）。
+  5. **一次性前置批次 S-1（“只搬存储，不改业务”）**：S-1 排在 N-1 本体代码之前执行，所有现有仓储公共接口与业务行为、权限语义、黄金 SQL、发布/回滚语义保持不变，避免本体表先在 SQLite 写一遍再搬一遍。提供一次性旧 SQLite 平台数据导入脚本（用于已有 `build/` 数据导入新 PG）并补 Alembic 基线初始化、重复执行与版本拒绝测试。`pytest` 中平台仓储/API 集成测试改为连接 Docker 测试 PG（每用例独立临时 schema 或事务回滚隔离），纯编译器/AST/本体模型测试仍零外部依赖；CI GitHub Actions 增加 `pgvector/pgvector:pg17` service 使全量测试在 CI 真跑。LangGraph checkpoint 同步改为 `langgraph-checkpoint-postgres`。
+- 后果：用户只需区分“平台 PG 库”和“业务库”两类数据库，不再面对一堆 `.sqlite` 文件；跨模块写获得原生 ACID 事务，SQLAlchemy/Alembic 也是作品集标准技术栈。代价是需要一次性迁移约 3,800 行裸 sqlite3 仓储代码，且本地跑全量平台测试需要先启动 Docker 的 `platform-db` 容器（纯单元测试不受影响）。
+- 翻案条件：若未来部署形态要求嵌入式零进程运行平台元数据，可另开 ADR 评估单文件 SQLite 便携模式（仓储通过 SQLAlchemy 方言隔离），但不得回到“4 个平台 SQLite 文件 + 独立 PG 向量库”的多引擎混合形态。

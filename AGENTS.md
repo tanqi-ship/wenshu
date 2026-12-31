@@ -32,7 +32,7 @@
 
 核心目标是亲自实现一条可运行、可验证的语义问数闭环，验证把 SQL 生成从模型手里拿走后，准确率、权限可控性和可解释性如何变化。
 
-长期目标由 ADR-0017、ADR-0019 及最新方向修订 ADR-0053～0056 共同定义（2026-12-31 起：不做多租户 tenant；引入参考 Auto Ontology 的 `OntologyGraph` 本体层并与 `MetricDef` 共存，发布强制校验映射一致性；模型生成 SQL 正式成为引擎 B，配 AST Scope 安全重写与独立 L4；引入 LangGraph/LangChain、pgvector 云端向量/重排检索与 React 前端框架）。wenshu 自己实现本体与语义治理核心、React 聊天与管理工作台、确定性编译器（引擎 A）、本体增强模型 SQL 引擎（引擎 B）与 Tools/MCP。两条引擎共享同一份已发布的语义/本体版本，由确定性门禁约束边界。
+长期目标由 ADR-0017、ADR-0019 及最新方向修订 ADR-0053～0057 共同定义（平台自身库统一收归一个 PostgreSQL 17 + pgvector 实例，按 `control`/`catalog`/`runtime`/`vector` 四个 schema 分区，SQLAlchemy Core + Alembic 管理，详见 ADR-0057）。2026-12-31 起：不做多租户 tenant；引入参考 Auto Ontology 的 `OntologyGraph` 本体层并与 `MetricDef` 共存，发布强制校验映射一致性；模型生成 SQL 正式成为引擎 B，配 AST Scope 安全重写与独立 L4；引入 LangGraph/LangChain、pgvector 云端向量/重排检索与 React 前端框架。wenshu 自己实现本体与语义治理核心、React 聊天与管理工作台、确定性编译器（引擎 A）、本体增强模型 SQL 引擎（引擎 B）与 Tools/MCP。两条引擎共享同一份已发布的语义/本体版本，由确定性门禁约束边界。
 
 ## 3. 硬边界
 
@@ -68,7 +68,11 @@
 
 ## 5. 常用命令
 
+> **S-1 平台库统一过渡说明**：平台库统一到 PostgreSQL（ADR-0057）由 S-1 批次完成；S-1 代码切换落地前，现有平台仓储仍读 SQLite 文件。S-1 落地后，跑全量 `pytest` 前需先启动平台数据库容器并执行 Alembic 迁移（纯编译器/模型单测不依赖它）。
+
 ```powershell
+docker compose up -d platform-db          # S-1 落地后：启动平台 PostgreSQL 17 + pgvector 容器（端口 5435）
+uv run alembic upgrade head               # S-1 落地后：显式升级平台表结构（应用启动只校验版本，不自动跑 DDL）
 uv sync --locked --group dev
 uv run pytest
 uv run ruff check .

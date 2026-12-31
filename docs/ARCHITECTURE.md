@@ -24,7 +24,15 @@
 
 ---
 
-## 本体图谱与双引擎目标架构（2026-12-31 定调，ADR-0053～0056）
+## 平台存储统一目标（S-1，ADR-0057）
+
+平台自身数据不再散落在多个 SQLite 文件，统一存入**一个 PostgreSQL 17 + pgvector 数据库（`wenshu`，镜像 `pgvector/pgvector:pg17`）**，内部用四个 schema 表达逻辑隔离：`control`（工作区/成员/行权限配置/平台审计）、`catalog`（数据源连接登记、物理目录、扫描任务与差异、`OntologyGraph` 本体图谱、`MetricDef` 快照与发布版本指针）、`runtime`（聊天线程/消息、会话状态、`query_run` 运行审计、LangGraph checkpoint）、`vector`（pgvector 向量索引，可重建）。存储访问用 **SQLAlchemy Core**，DDL 用 **Alembic**（显式 `alembic upgrade head`，应用启动只读校验版本并 fail-closed）。
+
+被查询的**业务数据**独立放在业务库（不同 database/实例或本地 SQLite fixture），由**只读账号**访问。一句话区分：**平台配置与运行账在平台 PG；被问的业务数据在业务库**。S-1 批次在 N-1 本体代码之前完成（只搬存储不改业务逻辑），随后本体新表直接建在平台 PG 的 `catalog` schema 下。
+
+---
+
+## 本体图谱与双引擎目标架构（2026-12-31 定调，ADR-0053～0057）
 
 项目定位为个人作品项目，**不做多租户 tenant 模型**，保留工作区/成员角色作轻量归属与权限载体。在原有语义治理与 `Scope` 权限底座之上，新增参考 NVIDIA Auto Ontology（Apache-2.0）概念模型的本体图谱层，并将模型直写 SQL 从受限实验升级为正式的引擎 B：
 
@@ -54,11 +62,13 @@
                    / 管理端三区（数据接入、本体图谱工作台、发布与权限运行治理）
 ```
 
-关键约束：① `OntologyGraph` 与 `MetricDef` 通过显式映射绑定，发布前必须过表达式规范化等价、物理列存在和关系一致性校验，**不一致整笔拒发，不允许静默分叉**；本体草稿的 `certified` 标记保护人工修改不被自动重生成覆盖。② 引擎 B 的 AST 重写器与 L4 校验器代码独立，L4 只接收 SQL 字符串并自行重新解析；遇到递归 CTE 等无法证明权限安全的结构直接拒绝；PG RLS 仅作未来可选增强。③ 引擎层纯函数（编译、重写、L4、Scope）不 import LangChain/LangGraph 类型；pgvector 只是按 `catalog_revision` 隔离、可从 `catalog.sqlite` 快照重建的索引，不是权威事实源。④ 向量检索只用于概念召回，码值/机构编码值级映射仍走精确匹配与登记别名（ADR-0002）。
+关键约束：① `OntologyGraph` 与 `MetricDef` 通过显式映射绑定，发布前必须过表达式规范化等价、物理列存在和关系一致性校验，**不一致整笔拒发，不允许静默分叉**；本体草稿的 `certified` 标记保护人工修改不被自动重生成覆盖。② 引擎 B 的 AST 重写器与 L4 校验器代码独立，L4 只接收 SQL 字符串并自行重新解析；遇到递归 CTE 等无法证明权限安全的结构直接拒绝；PG RLS 仅作未来可选增强。③ 引擎层纯函数（编译、重写、L4、Scope）不 import LangChain/LangGraph 类型；pgvector 只是按 `catalog_revision` 隔离、可从平台 PG `catalog` schema 快照重建的索引，不是权威事实源。④ 向量检索只用于概念召回，码值/机构编码值级映射仍走精确匹配与登记别名（ADR-0002）。
 
 ---
 
 ## 运行时持久化
+
+> **存储演进提示**：本节下方保留的是 M6–M7 时期按物理文件（`catalog.sqlite`/`app.sqlite` 等）拆分的逻辑模型描述。逻辑上的三类职责（目录与语义、应用与审计、业务数据）仍然成立；物理载体在 **S-1 批次起按 ADR-0057 统一收归平台 PostgreSQL 的 `catalog`/`runtime` schema**（不再按多个 SQLite 文件拆分）。
 
 YAML 只承担语义模型的导入导出、fixture、离线回归、审查、备份和回滚工件。聊天、版本发布和查询轨迹由数据库持久化。
 

@@ -45,7 +45,7 @@
 
 - **个人项目、单体服务优先**：控制面、本体服务与查询运行时在同一仓库和同一 FastAPI 部署单元。
 - **不做多租户 tenant 模型**：保留轻量工作区/成员角色（viewer/governor/owner）与数据行级权限 `Scope` 即可。
-- 支持 SQLite 和 PostgreSQL 两种已实现方言；PostgreSQL 配 pgvector 扩展作为向量索引库（云端 Embedding 与 Reranker API 做混合检索）。
+- **平台自身库统一为一个 PostgreSQL 17 + pgvector 实例**（内分 `control`/`catalog`/`runtime`/`vector` 四个 schema，SQLAlchemy Core + Alembic，ADR-0057）；被查询的业务库独立（支持 SQLite 与 PostgreSQL，只读账号访问），向量与平台元数据同库但分 schema。
 - 本体采用面向问数的 `OntologyGraph`（Term、属性、SQL 口径、语义外键、认证）与现有指标/维度模型共存，发布时强一致性校验；不做通用 OWL/RDF 本体平台。
 - 双引擎出数：引擎 A（确定性编译器）负责标准口径，引擎 B（LangGraph 模型 SQL Agent + AST Scope 重写 + 独立 L4）负责复杂问题与探索。
 - 前端采用 React 19 + TypeScript + Vite + Tailwind/shadcn/ui 构建 SPA，由 FastAPI 同源托管，与后端共享同源 HTTP API。
@@ -93,7 +93,8 @@ Docker Compose、数据库迁移、健康检查、任务/超时/取消、限流�
 
 新阶段顺序（详见 `ROADMAP.md` 的 N 阶段与各专项块）：
 
-1. **N-1 / N-2 本体图谱模型与一致性发布门禁**：参考 Auto Ontology 的 `OntologyGraph` 落地 SQLite 快照存储与组件迁移；建立与 `MetricDef` 的显式映射并在发布时强制校验表达式等价、物理列与关系一致性（方案 1A，禁止静默分叉）。
+0. **S-1 平台存储统一到 PostgreSQL（前置批次，ADR-0057）**：把现在分散的 4 个平台 SQLite 文件收进同一个 PG 平台库的四个 schema，切换 SQLAlchemy Core + Alembic，业务库独立只读。先消除多 SQLite 文件与 PG 并存的混乱，再做本体新表。
+1. **N-1 / N-2 本体图谱模型与一致性发布门禁**：参考 Auto Ontology 的 `OntologyGraph` 落地平台 PG `catalog` schema 快照存储与 Alembic 迁移；建立与 `MetricDef` 的显式映射并在发布时强制校验表达式等价、物理列与关系一致性（方案 1A，禁止静默分叉）。
 2. **N-3 混合检索落地（ADR-0002 + ADR-0055）**：接入 pgvector 容器与索引表、云端 Embedding 与 Reranker API 适配器（测试用免密钥 Fake），实现“同义词/关键词 + 向量召回 → Reranker 精排 → SemanticFK 图 BFS 找 Join 路径”。
 3. **前端 React 化与普通/管理员工作台（ADR-0056）**：`web/` 搭建 React 19 + Vite + Tailwind/shadcn 工程，普通用户聊天工作台（口径解释/假设卡、图表切换、上下文标签、多轮追问改写、SSE 进度、导出与反馈），管理端三区（数据接入、React Flow 本体图谱与认证工作台、发布治理与成员行级权限页面化配置）。
 4. **引擎 B 正式双引擎上线（ADR-0054/0055）**：独立 AST Scope 安全重写器 + 独立 L4 fail-closed 与权限绕过对抗测试，LangGraph 固定拓扑工具循环（retrieve/run_sql/submit、fanout 拦截、0 行值域核对、assumptions 披露）接入统一问数与路由分流。

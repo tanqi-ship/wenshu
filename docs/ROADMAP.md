@@ -709,11 +709,17 @@ Control-store initialization/migration now runs inside an explicit `BEGIN IMMEDI
 
 **方向定调**：不做多租户 tenant；本体参考 NVIDIA Auto Ontology（Apache-2.0）的 `OntologyGraph` 建模并与 `MetricDef` 共存但发布强制校验一致性（ADR-0053）；模型生成 SQL 正式成为引擎 B，采用独立 AST Scope 安全重写与独立 L4 fail-closed（ADR-0054）；引入 LangGraph/LangChain 编排引擎 B、pgvector 向量存储与云端 Embedding/Reranker 混合检索（ADR-0055）；前端迁移 React 19 + Vite + Tailwind/shadcn/ui（ADR-0056）。
 
-### N-1 · OntologyGraph 数据模型与版本快照存储（待开始）
+### S-1 · 平台存储统一到 PostgreSQL（优先于 N-1 执行，待开始）
 
-实现 `Term`、`ColumnAttribute`、`SQLAttribute`、`SemanticFK` 及认证/血缘元数据的 frozen dataclass 模型、严格 `from_mapping`（未知键拒绝）与内容哈希；接入 `catalog.sqlite` 草稿与不可变 `revision` 快照表（组件账本 `catalog.ontology` v1，`run_migrations` 单事务迁移）；与现有 `SemanticCatalog` 在同一 `catalog_revision` 下加载与发布/回滚，旧库无本体时按显式初始化规则处理。
+按 ADR-0057 将平台自身的 4 个 SQLite 文件（`catalog`/`app`/`session`/`control`）统一迁移到一个 PostgreSQL 17 + pgvector 数据库（`platform-db` 容器，`pgvector/pgvector:pg17` 镜像，端口 `5435`），按 `control`/`catalog`/`runtime`/`vector` 四个 schema 分区；仓储从裸 `sqlite3` 改为 SQLAlchemy Core 连接池与显式事务，DDL 交给 Alembic 基线及版本脚本（应用启动只读校验版本并 fail-closed）；退役平台侧 `component_migration` 账本，提供一次性旧 SQLite 平台数据导入脚本；跨模块写（发布快照+切指针、扫描+任务状态、成员/数据源+审计）改为同库单事务提交。**只搬存储，不改业务与权限语义。**
 
-**验收**：模型单元测试、组件迁移升级/重复执行/失败回滚测试、同一 revision 快照本体读回逐字段等价、旧库兼容测试全过。
+**验收**：Alembic 基线初始化/重复执行/降级升级与版本拒绝测试通过；全部现有仓储与 API 契约测试在测试 PG 上通过（含旧 SQLite 导入测试）；跨模块事务故障注入整体回滚测试通过；`pytest` 平台集成测试默认连 Docker 测试 PG，CI 配置 pgvector service 全量真跑；应用代码无残留平台库 `sqlite3` 连接。
+
+### N-1 · OntologyGraph 数据模型与版本快照存储（待开始，基于 S-1 的 PG 平台库）
+
+实现 `Term`、`ColumnAttribute`、`SQLAttribute`、`SemanticFK` 及认证/血缘元数据的 frozen dataclass 模型、严格 `from_mapping`（未知键拒绝）与内容哈希；在平台 PG `catalog` schema 下新建本体草稿与不可变 `revision` 快照表（Alembic 版本迁移）；与现有 `SemanticCatalog` 在同一 `catalog_revision` 下加载与发布/回滚，未配置本体的历史版本按显式空本体或迁移初始化规则处理（规则写入实现说明，不静默伪造映射）。
+
+**验收**：模型单元测试、Alembic 迁移升级/重复执行/失败回滚测试、同一 revision 快照本体读回逐字段等价、历史无本体版本兼容测试全过。
 
 ### N-2 · MetricDef 显式映射与发布一致性门禁（待开始）
 
@@ -723,7 +729,7 @@ Control-store initialization/migration now runs inside an explicit `BEGIN IMMEDI
 
 ### N-3 · pgvector 与云端向量/重排混合检索（待开始）
 
-Docker Compose 新增 `pgvector/pgvector:pg17` 服务（宿主端口避开 5432/5433/5434）；接入 pgvector 向量表，向量按 `catalog_revision`、实体类型、模型名与内容哈希隔离且可从 `catalog.sqlite` 快照重建；实现云端 OpenAI 兼容 Embedding 与 `/rerank` Reranker 适配器（测试用确定性 Fake，真实 DSN 走 `db` marker）；实现 `retrieve`：关键词/同义词召回 + 向量召回 → Reranker 精排（已认证精确命中保底）→ SemanticFK BFS Join 路径扩展；落实 ADR-0002 码值精确匹配与不用向量距离判可答原则。
+向量表建在 S-1 平台 PG 的 `vector` schema（复用同一个 `pgvector/pgvector:pg17` 容器与 `WENSHU_DATABASE_URL`），向量按 `catalog_revision`、实体类型、模型名与内容哈希隔离且可从 `catalog` schema 快照重建；实现云端 OpenAI 兼容 Embedding 与 `/rerank` Reranker 适配器（测试用确定性 Fake，真实 DSN 走 `db` marker）；实现 `retrieve`：关键词/同义词召回 + 向量召回 → Reranker 精排（已认证精确命中保底）→ SemanticFK BFS Join 路径扩展；落实 ADR-0002 码值精确匹配与不用向量距离判可答原则。
 
 **验收**：Fake 模式离线单测覆盖召回合并/精排/保底/图扩展与可重建性；本机真实 pgvector 容器集成测试通过。
 
@@ -735,7 +741,7 @@ Docker Compose 新增 `pgvector/pgvector:pg17` 服务（宿主端口避开 5432/
 
 ### N-5 · 引擎 B 模型 SQL 正式化与双引擎统一问数（待开始）
 
-独立 AST Scope 安全重写器（SQLite/PostgreSQL，基表安全子查询重写，不支持结构 fail-closed）+ 独立 L4 文本重解析校验器 + 权限绕过对抗集；LangGraph 固定拓扑 StateGraph（retrieve / run_sql / submit 工具、预算硬上限、fanout 首拒拦截、0 行值域核对、`assumptions` 披露、SqliteSaver checkpoint）与 L2/统一问数分流接线；审计与运行状态标记来源引擎。
+独立 AST Scope 安全重写器（SQLite/PostgreSQL，基表安全子查询重写，不支持结构 fail-closed）+ 独立 L4 文本重解析校验器 + 权限绕过对抗集；LangGraph 固定拓扑 StateGraph（retrieve / run_sql / submit 工具、预算硬上限、fanout 首拒拦截、0 行值域核对、`assumptions` 披露、`langgraph-checkpoint-postgres` checkpoint 存平台 PG `runtime` schema）与 L2/统一问数分流接线；审计与运行状态标记来源引擎。
 
 **验收**：全部权限绕过对抗用例零越权通过、Fake ChatModel 离线图测试覆盖重试预算与失败路径、真实模型在 SQLite 与 PostgreSQL 复杂问题上跑通对照验收并如实报告准确率。
 
