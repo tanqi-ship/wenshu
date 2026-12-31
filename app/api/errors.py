@@ -35,6 +35,7 @@ _STATUS: dict[str, int] = {
     "QUERY_PRINCIPAL_MISSING": 403,
     # 凭据无法解析（本地适配器仍用 UNKNOWN_PRINCIPAL，保持现有演示兼容）。
     "IDENTITY_UNRESOLVED": 401,
+    "IDENTITY_CONFIG_INVALID": 500,
     # 客户端输入
     "INPUT_INVALID": 400,
     "MESSAGE_INVALID": 400,
@@ -157,6 +158,8 @@ _FIXED_MESSAGES: dict[str, str] = {
     "PRINCIPAL_INVALID": "调用方配置无效。",
     "QUERY_PRINCIPAL_MISSING": "当前身份没有查询权限。",
     "IDENTITY_UNRESOLVED": "未识别的身份。",
+    "IDENTITY_CONFIG_INVALID": "身份适配器配置无效。",
+    "WORKSPACE_FORBIDDEN": "当前身份没有该工作区的权限。",
     "INTERNAL_ERROR": "服务内部错误。",
     "DATASOURCE_CONNECTION_FAILED": "数据源连接测试失败。",
     "SCAN_FAILED": "数据源扫描失败。",

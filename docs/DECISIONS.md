@@ -1623,3 +1623,18 @@ BL-015/BL-016 和 EX-019 的抽取早就正确：模型输出 `top_n` 且不填 
   4. 注册表启动、数据源管理和扫描服务继续复用同一个控制仓储实例，控制库切换必须是显式的。
 - 后果：启动装配不再依赖进程当前目录下的隐式文件，测试可以验证控制库隔离；旧的直接调用 `build_registered_app` 需要补显式仓储参数。
 - 翻案条件：如果后续部署形态明确要求一个单库事务覆盖语义发布、会话和查询审计，另开 ADR 评估合并表集合与迁移边界；不能在本批静默合并。
+
+## ADR-0049：JWT 只负责认证，查询权限绑定工作区成员与服务端 Scope profile
+
+- 状态：已接受（2026-12-31，C-14）。
+- 背景：C-13 把 `X-Principal` 抽象为 `IdentityProvider`，但默认 `LocalIdentityProvider` 的查询 Scope 与治理权限仍来自本地固定 `PrincipalRegistry`。要让外部身份进入问数链路，必须明确认证与授权的分工：谁证明"你是谁"，谁决定"你能看哪些表和行、能不能改口径"。
+- 决策：
+  1. **认证与授权分离**。新增 `JwtIdentityProvider`（`app/engine/identity_jwt.py`）只做 JWT 验签：支持本地密钥离线验签（HS256/RS256/ES256/EdDSA 显式允许清单，`none` 与跨密钥类型混用一律拒绝配置），强制校验 `exp`/`sub`、签名与 nbf。验签失败、过期、缺 subject 一律抛 `IdentityError("IDENTITY_UNRESOLVED")`（401 固定文案，不回传 token 原文或失败原因）。配置错误抛 `IDENTITY_CONFIG_INVALID`（500）。
+  2. **认证层不发查询权限**。JWT 适配器输出的 `Identity.principal` 恒为 `None`，token 里的 `role`、`can_govern`、`scope` 等声明一律不读。它返回的 `Identity` 不能直接调问数端点（`query_principal()` 抛 403 `QUERY_PRINCIPAL_MISSING`）。成员关系若读取，只来自控制库实时记录，不读 token 声明。
+  3. **权限由成员绑定推导**。`MemberBoundIdentityProvider` 包在任意内层认证适配器外，丢弃内层 principal 的 Scope 与 `can_govern`，交给 `MemberScopeBinder` 重算：必须是绑定工作区的启用成员且工作区启用（否则 `principal=None`，查询/治理 403）；治理权限按服务端角色映射（默认 `viewer=False`、`governor=True`、`owner=True`），行级/表级 Scope 按服务端为该 subject 配置的 Scope profile（缺失或空表集即 403）。`owner_key` 带工作区前缀，保证跨工作区会话隔离。
+  4. **为什么不纯按角色给 Scope**。`viewer` 角色在不同主体上对应不同机构行范围（如 B001 与 B002 都是 viewer，行策略不同）；若 Scope 只由角色决定，两个分行会看到同一组数据，等于扩大可见范围。因此角色管能力与门禁，行级 Scope 由服务端 profile 提供；profile 不放宽任何主体原有的行策略。`scope_profiles_from` 只是服务端装配时把既有 principal Scope 提取为 profile 的辅助函数。
+  5. **即时撤权、不做缓存**。每次解析实时读控制库成员与角色：成员停用、角色降级或工作区停用后下一请求立即生效；JWT 本身有效期与成员撤权解耦（token 在过期前仍有效，但权限绑定每次重算）。
+  6. **默认演示不变，启动显式选择**。`create_app` 默认仍是 `LocalIdentityProvider`（`X-Principal`），`scripts.serve` 默认 `--identity-mode local`。`--identity-mode jwt-member` 时密钥只从环境变量读（`WENSHU_JWT_SECRET` 或 `WENSHU_JWT_PUBLIC_KEY_FILE`），缺 workspace 或密钥无效直接启动失败（`parser.error`），绝不静默回落成本地演示身份。JWT 模式下旧 `X-Principal` 头不被信任。成员绑定模式下旧 `can_govern` 不再生效（角色替代之）；其他端点未另改权限规则。`scripts/serve_mcp.py` 改为经 `LocalIdentityProvider` 解析启动参数指定的 principal（MCP 仍为本地 stdio 启动时绑定，非多用户身份边界）。
+  7. **治理权限边界未改**。角色推导出 `can_govern` 后仍走原有 middleware 先拦机制（未授权者发非法 body 得到 403 而非 400）；`member` 写/启停仍按原有 owner/治理规则。JWT 适配器配置的 `jwks_url` 显式报"未实现"，不发起任何网络请求。
+- 后果：JWT 问数能力开箱需要服务端为每个 subject 配置 Scope profile 并在控制库登记成员；只适合本地/受信环境或自建认证前置部署。生产级 OIDC（JWKS 轮换、密钥托管、PKCE 登录流程）不在本批。
+- 翻案条件：需要 JWKS 自动拉取与轮换、多种密钥类型混配、或多 issuer 联合认证时，另开 ADR 并补密钥来源与防混淆测试；若要把角色直接映射为完整 Scope（去掉逐主体 profile），需先证明目标领域所有成员角色共享同一行/表可见范围。若未来允许成员在无工作区上下文时查询，需先定义工作区路由规则，不能默认放宽为任一工作区成员。

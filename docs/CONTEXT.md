@@ -72,7 +72,7 @@
 | **M7b** | 语义配置页面、版本发布页面、编译器回归和自由 SQL 对照 | ✅ 配置页已验收，离线与真实模型同题对照均已运行 |
 | **M8** | L2 确定性路由、Tools、ReAct agent 和工具回放 | ✅ L2、工具、ReAct 与轨迹离线回放已验收 |
 | **M9** | MCP Server 和独立运行的完整闭环演示 | ✅ 受控 MCP 和完整离线演示均已验收 |
-| **Chinook** | 第二业务域：阶段 1 领域/提示词解耦、阶段 2 PostgreSQL 物理采集、阶段 3 方言与时间策略、阶段 4 最小语义与黄金集、阶段 5 PostgreSQL 只读执行器、阶段 6 `--domain chinook` 启动与浏览器闭环、阶段 7 真实模型盲测与文档、时间契约 v2/v3、v4/v5 盲测、事件时间三类新形状 | ✅ 1–7、事件时间与前三批语义扩展已落地；v7 为默认盲测（未运行）；Docker/MCP 未接入 |
+| **Chinook** | 第二业务域：阶段 1 领域/提示词解耦、阶段 2 PostgreSQL 物理采集、阶段 3 方言与时间策略、阶段 4 最小语义与黄金集、阶段 5 PostgreSQL 只读执行器、阶段 6 `--domain chinook` 启动与浏览器闭环、阶段 7 真实模型盲测与文档、时间契约 v2/v3、v4/v5 盲测、事件时间三类新形状 | ✅ 1–7、事件时间与前三批语义扩展已落地；v7 已跑首轮真实模型盲测（run `20261215T090154Z-e9cb38e`）；Docker/MCP 未接入 |
 
 **现在能做什么**
 
@@ -148,23 +148,23 @@
 - `retrieval/` 目前是占位。L2 编译失败分流在 `engine/coverage/`，澄清会话在 `engine/clarify/session/`。
 - `demo_ask` 仍是固定问题 → 固定 Intent 临时桩；没有偷偷换为模型入口。
 - M7a 聊天存储（批次 1，ADR-0030）：`app/engine/chat.py` 提供聊天线程与消息，与澄清会话**分两层**（一个线程多次提问，每次提问一个现有澄清会话），澄清状态机与 CAS 一行未改。消息只存问题原文、澄清问句和结果摘要，**不存结果数据行**；跨 owner 访问与“不存在”同码同文案。
-- M7a HTTP 边界（批次 2，ADR-0031）：`app/api/` 提供 `POST /api/ask`、线程新建/列表/消息历史和 `GET /api/principals`；`app/engine/principals.py` 把 `X-Principal` 头映射成当次 `Scope`，**请求体里没有 Scope 字段**，客户端伪造权限无效。业务拒答走 200，编译/校验失败走 422 且不回传 SQL 原文。聊天页与启动脚本见批次 3；没有认证（不是公网身份边界）。`/api/ask` 另有默认 `false` 的 `debug` 字段：只有显式请求且成功出数时，响应才带当次 SQL 与流水线步骤（ADR-0034），不写历史与审计。
+- M7a HTTP 边界（批次 2，ADR-0031）：`app/api/` 提供 `POST /api/ask`、线程新建/列表/消息历史和 `GET /api/principals`；默认本地模式下由 `LocalIdentityProvider` 读取 `X-Principal` 并经 `PrincipalRegistry` 映射成当次 `Scope`（C-13/C-14 起所有 API 边界统一经 `IdentityProvider`），**请求体里没有 Scope 字段**，客户端伪造权限无效。业务拒答走 200，编译/校验失败走 422 且不回传 SQL 原文。聊天页与启动脚本见批次 3；默认 local 模式没有认证（不是公网身份边界）。`/api/ask` 另有默认 `false` 的 `debug` 字段：只有显式请求且成功出数时，响应才带当次 SQL 与流水线步骤（ADR-0034），不写历史与审计。
 - M7a 聊天页与演示服务（批次 3，ADR-0032）：`frontend/index.html` 是单文件 HTML + 原生 `fetch`，无前端构建链；`uv run python -m scripts.serve` 启动后默认只监听 127.0.0.1、走回放演示（无需密钥）。**原回放版本通过浏览器人工验收**：提问出数、澄清、跨请求补答出数、刷新后恢复历史、调用方隔离、未录问题报错。页面无自动化浏览器测试，改页面后需重新人工走一遍。聊天页默认选总行身份（`?principal=` 可覆盖）；单格聚合结果为 NULL 时提示“当前可见范围内无数据”，不再直接显示 NULL。行级权限仍按原设计静默过滤，未改权限语义。每次提问和补答带 `debug: true`，成功回答在表格下方显示当次 SQL，L1-L5/Agent 工具步骤放进默认收起的 `<details>`；SQL 与步骤不写聊天历史与审计（ADR-0034）。
 - M7b 治理端点与版本差异（批次 1，ADR-0033）：`app/api/governance.py` 提供目录/版本列表/差异/草稿 CRUD/校验/发布/回滚 九个端点，治理逻辑全部复用 M6。**治理权限与查询权限分开**（`Principal.can_govern`，演示域只有总行），且权限在 middleware 里先拦。`diff.py` 逐命名空间比文档并单独报顺序变化，与 `content_hash` 口径一致。发布/回滚后换整个 `QueryService` 实例，聊天侧立刻用新口径，旧会话得 `restart_required`。
 
 - M7b 配置页闭环（批次 2）：运行 `uv run python -m scripts.serve`，在聊天页选「总行」后点「语义治理」。可编辑整份 JSON 草稿、定位校验问题、发布、比较版本和回滚。查询服务与对应版本一起切换，重启保留当前版本和草稿。用户已确认浏览器验收通过。贷款余额从 20,210,000 元变为 40,420,000 元，回滚后恢复为 20,210,000 元。
-- 还没有“接入实际业务库并扫描物理目录”的界面：数据库扫描目前是库函数/CLI（`scan_sqlite`、`scripts.scan_chinook.py`），银行演示域物理目录仍由 `scripts/build_physical_catalog.py` 按演示常量装载；语义配置页仍是整份 YAML 文本，不是结构化表单（P1/P2 未做）。
+- 数据源接入与结构化编辑页已交付（子项目 A 批次 2–4）：`/datasources` 页注册/删除/测试数据源、`/scans` 页触发/查看/应用扫描（扫描不写物理目录，人工确认后应用）、`/semantics` 结构化表单编辑指标/维度/码值/关系/报表并提交草稿校验发布。银行演示域物理目录仍可由 `scripts/build_physical_catalog.py` 按演示常量装载。
 - Chinook 已能通过 `--domain chinook` 启动（回放/真实模型模式），黄金 SQL 61/61、真实库检查 33/33 通过；v5 真实模型首轮盲测抽取 26/26、执行 23/23，v6 抽取 14/15、执行 7/8，但题集都只有几十条、只测一个模型版本且由同一代理编写，不能称为生产可用；**第三批黄金 SQL/真值待人工评审，第二批真值仍待确认**；Chinook Docker 初始化和 MCP 入口未接入。
 
 **下一步**
 
-主线：**产品化子项目 A（数据源接入与语义配置闭环）批次 0-6 全部完成**（设计见 `docs/superpowers/specs/2026-12-10-datasource-onboarding-design.md`、分批计划见 `docs/superpowers/plans/2026-12-10-datasource-onboarding-plan.md`）。后续子项目 B（控制平面存储统一）、C（会话与上下文记忆）、D（回答层 AnswerComposer，需新 ADR）排队中。
+主线：**产品化子项目 A 批次 0-6 已完成**；之后推进的是 `docs/PRODUCT.md` 的 B（控制平面统一）与 C（工作区与身份权限）阶段：B-1～B-4 已有切片落地（B-5 失败恢复验收未做），C-1～C-14 已完成（成员、角色、资源授权、C-13 身份适配层、C-14 JWT 认证与成员权限绑定）。设计见 `docs/superpowers/specs/2026-12-10-datasource-onboarding-design.md`（仅子项目 A 的历史设计）。更早排队的“子项目 C 会话与上下文记忆 / 子项目 D 回答层 AnswerComposer”对应 `PRODUCT.md` 的 E 阶段，尚未开始。
 
 1. Chinook 阶段 7、L1 去重、时间契约 v3/v4 与 v5/v6 盲测已完成：v5（26 抽取 + 23 执行）首轮抽取 26/26、执行 23/23；v6（15 抽取 + 8 执行，run `20261215T071124Z-a858021`）抽取 14/15、执行 7/8、零不稳定，两处失败均已归因且未据此改提示词/契约/预期。同批 `CH-019~CH-023` 与第三批 `CH-024~CH-033` 已通过本机只读 PostgreSQL 结果集复核（`scripts.check_chinook` 共 33/33），新黄金 SQL 未改；v7 已建，不能在 v6 上调参。Docker/MCP 接入是独立范围，未开始。
 2. 产品化子项目 A 批次 0-6 全部完成：页面同源托管、控制注册表与 CLI、数据源端点与页面、扫描/差异/应用、`/semantics` 结构化编辑页、`--domain` 读注册表装配，以及 ADR-0042/0043 和架构/README 文档。批次 6 走查中发现并修复 `/datasources` 内联脚本的字面量 `
 ` 缺陷（整页 SyntaxError），新增 `node --check` 内联脚本语法门禁防复发。当日门禁：全量 pytest 2225 passed、18 skipped，银行黄金 31/31、Chinook 黄金 26/26、离线评测 72/72、真实 Chinook 12/12。
 3. **第三批收尾**：v7 首轮已跑完；`G-148~G-161` 离线黄金结构/L4 14/14，`CH-024~CH-033` 已随全套真实 PostgreSQL 验收通过，包含在 33/33 中，未修改黄金 SQL 或真值。基准时间 `raw` 与登记指标别名判分已修正；未知维度的拦截层级仍待确认，不回改 v7 预期。本机验收库为 `build/chinook/batch3/catalog.sqlite`：原默认库已有不同内容的不可变 `chinook-v3`，未覆盖。干净环境可按下面命令扫描、依次发布 v1/v2/v3；若已有同名异内容版本，换本地目录，不覆写。
-4. 子项目 A 收口后，下一步在子项目 B（控制平面存储统一）、C（会话与上下文记忆）、D（回答层 AnswerComposer，需新 ADR）之间排序；同时可补 Docker/MCP 对 Chinook 的接入（独立范围）。
+4. 产品化下一步按 `docs/PRODUCT.md` 阶段排序：B 剩余 B-5（控制面失败恢复验收）、控制面审计摘要与统一迁移收尾；C 剩余 JWKS/OIDC（若确需接入外部身份源，需先开 ADR）或 `jwt-member` 模式的界面适配（聊天页目前只发 `X-Principal`）；E（AnswerComposer，需新 ADR）排队。同时可补 Docker/MCP 对 Chinook 的接入（独立范围）。
 5. 报表仍按 ADR-0010 的固定粒度查询。L2 遇到已登记的报表粒度、时间或排名问题时，通过原会话请求重述，用户可按报表粒度提问或显式选择明细口径。
 6. M5.5 四项的 `eval/blind/` 三个契约回归集已就绪，真实模型复测仍是人工步骤；全局 Top N 不需要新题集（抽取层早已产出正确 Intent）。
 7. 在聊天页真实模式验收自由问法及替代指标补答。在初始回放版本以总行复现路由 B 的三次工具调用，确认候选维度改写只触发完整重述、不返回 SQL/数据行，刷新后仍能恢复轨迹。随后按第九节的评测边界验证真实模型的 Agent 路由和工具选择效果。
@@ -495,3 +495,15 @@ L4 不负责从同名 `npl_rate` 自动判别业务口径，正确来源还由�
 - Known trade-off: the local adapter reads memberships from the control store on every request (no cache), so disabling a member takes effect immediately, but the query path now performs one control-store read per request.
 - JWT/OIDC can be added as another adapter: a test injects a provider that only reads `Authorization` and proves the API layer stops trusting `X-Principal`.
 - Gates: full pytest 2390 passed, 22 skipped; Ruff check and format clean; bank golden 31/31; offline evaluation 72/72. Not verified: real model, Chinook PostgreSQL and browser walk-through were not rerun for this slice.
+
+## 2026-12-31 - C-14 JWT identity and member-bound Scope
+
+- Added `app/engine/identity_jwt.py::JwtIdentityProvider`: offline JWT verification (HS256/RS256/ES256/EdDSA explicit allowlist; `none`, cross-family algorithm mixing and HMAC keys under 32 bytes rejected as `IDENTITY_CONFIG_INVALID` 500). Requires `exp` and `sub`, verifies signature and nbf; optional issuer/audience. All token failures raise `IdentityError("IDENTITY_UNRESOLVED")` (401 fixed message, never echoes token). `jwks_url` is explicitly rejected as unimplemented rather than triggering network calls.
+- JWT adapter only authenticates: `Identity.principal` is always `None`, token role/scope claims are never read into permissions. Query endpoints reject with 403 `QUERY_PRINCIPAL_MISSING` until member binding supplies a principal.
+- Added `app/engine/identity_binding.py`: `MemberScopeBinder` derives the query `Principal` from live workspace membership in a bound workspace plus server-side scope profiles; `MemberBoundIdentityProvider` wraps any inner provider and **discards** the inner principal's Scope and `can_govern`. Governance permission comes from a server-side role map (default viewer→False, governor/owner→True); row/table Scope comes from the server-side per-subject scope profile (missing or table-less profile → 403). Rationale: two viewers (B001/B002) must keep different row scopes, so pure role→Scope mapping would widen visibility (ADR-0049).
+- Live reads only (no caching): disabling a member, downgrading its role or disabling the workspace takes effect on the next request without reissuing tokens. `owner_key` is prefixed with the workspace id.
+- `scripts/serve.py` adds opt-in `--identity-mode jwt-member` (`--identity-workspace`, `--jwt-algorithm HS256|RS256`, key from `WENSHU_JWT_SECRET` or `WENSHU_JWT_PUBLIC_KEY_FILE` env only, optional issuer/audience env). Missing workspace or invalid key fails startup; never falls back to local demo identity. Default `--identity-mode local` behaviour is unchanged.
+- `scripts/serve_mcp.py` now resolves its startup `--principal` through `LocalIdentityProvider` (still local stdio bound at startup, not a multi-user boundary). Governance and control-plane middlewares also catch `ControlError` so identity layers raising control errors never escape middleware as unhandled 500s.
+- Verification (dual-track): track A full Scope baseline 20,210,000; track B bound row policies give B001=12,660,000 vs B002 distinct value, non-members and missing profiles get 403; adversarial cases cover forged body Scope/subject/role, token role claims, stale `X-Principal`, tampered/expired/wrong-alg/none tokens, role downgrade and member/workspace disablement. Full pytest **2417 passed, 22 skipped** (same pre-existing skips as before, zero skips in new tests), Ruff check and format clean, bank golden 31/31, offline evaluation 72/72. ADR-0049.
+- Not done / boundaries: no JWKS fetching or login flow (PKCE etc.), keys are shared config not a KMS; no Chinook PostgreSQL or browser verification run for this slice (frontend pages were not changed, and the chat page still sends `X-Principal`, so browsers must use `local` mode until a token login UI is designed); member-bound Scope profiles are per subject in server config, not yet per role UI config.
+- Permission detail kept unchanged: `POST /api/control/member-state/...` still uses the original `can_govern` gate (in member-bound mode that is governor/owner role), not owner-only; `save_member` keeps C-8 owner enforcement. Tightening member-state to owner-only is a permission-policy change left for explicit confirmation.

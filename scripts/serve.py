@@ -38,7 +38,13 @@ from app.engine.datasource.connection import DataSourceConnectionService
 from app.engine.datasource.scan import DataSourceScanService
 from app.engine.domain import BANK_MINI_DOMAIN, CHINOOK_DOMAIN, get_domain_spec
 from app.engine.execution import ExecutionError, SQLiteExecutor
-from app.engine.identity import LocalIdentityProvider
+from app.engine.identity import IdentityError, IdentityProvider, LocalIdentityProvider
+from app.engine.identity_binding import (
+    MemberBoundIdentityProvider,
+    MemberScopeBinder,
+    scope_profiles_from,
+)
+from app.engine.identity_jwt import JwtIdentityProvider
 from app.engine.postgres_execution import PostgresExecutor
 from app.engine.principals import PrincipalRegistry, chinook_principals, demo_principals
 from app.engine.query import QueryService
@@ -153,6 +159,7 @@ def build_app(
     max_rounds: int = 2,
     principals: PrincipalRegistry | None = None,
     real_llm: LLMClient | None = None,
+    identity: IdentityProvider | None = None,
 ) -> FastAPI:
     """装配一份可运行的应用。四个库分文件，业务库只读。"""
     if business_db in (session_db, app_db, catalog_db):
@@ -197,6 +204,7 @@ def build_app(
         control=control,
         datasource_connections=DataSourceConnectionService(),
         datasource_scans=DataSourceScanService(control),
+        identity=identity,
     )
 
     register_pages(app)
@@ -233,6 +241,7 @@ def build_chinook_app(
     principals: PrincipalRegistry | None = None,
     real_llm: LLMClient | None = None,
     explore_dsn: str | None = None,
+    identity: IdentityProvider | None = None,
 ) -> FastAPI:
     """装配 Chinook 域：只读 PostgreSQL + 独立状态库，不触碰银行 SQLite。"""
     if len({catalog_db, app_db, session_db}) != 3:
@@ -277,7 +286,7 @@ def build_chinook_app(
     )
     principals = principals or chinook_principals()
     # 探索端点与问数端点共用同一个身份适配器，避免出现两条身份解析路径。
-    identity = LocalIdentityProvider(principals, control=control)
+    identity = identity or LocalIdentityProvider(principals, control=control)
     app = create_app(
         service=service,
         chat=chat,
@@ -367,6 +376,7 @@ def build_registered_app(
     control: SqliteControlRepository | None = None,
     max_rounds: int = 2,
     real_llm: LLMClient | None = None,
+    identity: IdentityProvider | None = None,
 ) -> FastAPI:
     """按控制注册表装配一个业务域。
 
@@ -444,6 +454,7 @@ def build_registered_app(
         control=control,
         datasource_connections=DataSourceConnectionService(),
         datasource_scans=DataSourceScanService(control),
+        identity=identity,
     )
 
     register_pages(app)
@@ -489,6 +500,57 @@ def _registered_domain(control_db: Path, domain_id: str) -> DomainRecord | None:
         return None
 
 
+def _member_bound_identity(
+    parser: argparse.ArgumentParser,
+    args: argparse.Namespace,
+    control_db: Path,
+    record: DomainRecord | None,
+) -> IdentityProvider | None:
+    """``--identity-mode jwt-member``：JWT 认证 + 工作区成员绑定授权。
+
+    密钥只从环境变量读，不走命令行参数；任何配置缺失或无效都启动失败，
+    绝不静默回落成本地演示身份。
+    """
+    if args.identity_mode == "local":
+        return None
+    workspace_id = args.identity_workspace or (record.workspace_id if record is not None else "")
+    if not workspace_id:
+        parser.error("--identity-mode jwt-member 必须指定 --identity-workspace。")
+    principal_set = (
+        record.principal_set
+        if record is not None
+        else ("chinook" if args.domain == "chinook" else "demo-bank")
+    )
+    if principal_set not in PRINCIPAL_SETS:
+        parser.error(f"未知 principal_set：{principal_set!r}。")
+    try:
+        if args.jwt_algorithm == "HS256":
+            secret = os.getenv("WENSHU_JWT_SECRET", "")
+            key: str | bytes = secret
+            algorithms: tuple[str, ...] = ("HS256",)
+        else:
+            key_file = os.getenv("WENSHU_JWT_PUBLIC_KEY_FILE", "")
+            if not key_file:
+                parser.error("RS256 需要环境变量 WENSHU_JWT_PUBLIC_KEY_FILE 指向公钥 PEM 文件。")
+            key = Path(key_file).read_bytes()
+            algorithms = ("RS256",)
+        jwt_identity = JwtIdentityProvider(
+            key=key,
+            algorithms=algorithms,
+            issuer=os.getenv("WENSHU_JWT_ISSUER") or None,
+            audience=os.getenv("WENSHU_JWT_AUDIENCE") or None,
+        )
+        control = SqliteControlRepository(control_db)
+        binder = MemberScopeBinder(
+            control,
+            workspace_id=workspace_id,
+            scopes=scope_profiles_from(PRINCIPAL_SETS[principal_set]()),
+        )
+        return MemberBoundIdentityProvider(jwt_identity, binder)
+    except (IdentityError, OSError) as exc:
+        parser.error(f"成员绑定身份配置无效：{exc}")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="启动 wenshu 本地聊天服务。")
     parser.add_argument(
@@ -505,6 +567,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--llm-mode", choices=("replay", "real"), default="replay")
     parser.add_argument("--enable-explore", action="store_true", help="启用本机 Chinook SQL 探索实验")
+    parser.add_argument(
+        "--identity-mode",
+        choices=("local", "jwt-member"),
+        default="local",
+        help="默认 local（X-Principal 演示）；jwt-member 为 JWT 认证 + 工作区成员权限绑定",
+    )
+    parser.add_argument("--identity-workspace", default="", help="jwt-member 模式绑定的 workspace_id")
+    parser.add_argument("--jwt-algorithm", choices=("HS256", "RS256"), default="HS256")
     args = parser.parse_args(argv)
     explore_dsn = None
     if args.enable_explore:
@@ -530,6 +600,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         value is not None for value in (args.catalog_db, args.app_db, args.session_db, args.business_db)
     )
     record = None if (explicit_paths or args.enable_explore) else _registered_domain(control_db, args.domain)
+    identity = _member_bound_identity(parser, args, control_db, record)
     if record is not None:
         # 注册表命中：装配路径的库路径、source_id、dialect/policy、principal 都来自注册表。
         if not record.enabled:
@@ -542,6 +613,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 cassettes=[Path(path) for path in record.cassettes],
                 control=SqliteControlRepository(control_db),
                 real_llm=real_llm,
+                identity=identity,
             )
         except (RuntimeError, LoadingError, ExecutionError, ControlError, OSError, ValueError) as exc:
             parser.error(str(exc))
@@ -557,7 +629,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             app_db=app_db,
             session_db=session_db,
             business_db=business_db,
+            control_db=control_db,
             real_llm=real_llm,
+            identity=identity,
         )
     else:
         if args.business_db is not None:
@@ -574,13 +648,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 app_db=app_db,
                 session_db=session_db,
                 dsn=dsn,
+                control_db=control_db,
                 real_llm=real_llm,
                 explore_dsn=explore_dsn,
+                identity=identity,
             )
         except (RuntimeError, LoadingError, ExecutionError, OSError, ValueError) as exc:
             parser.error(str(exc))
 
-    print(f"聊天页：http://{args.host}:{args.port}/（{args.domain}，{args.llm_mode} 模式）")
+    print(
+        f"聊天页：http://{args.host}:{args.port}/（{args.domain}，{args.llm_mode} 模式，身份 {args.identity_mode}）"
+    )
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
     return 0
 

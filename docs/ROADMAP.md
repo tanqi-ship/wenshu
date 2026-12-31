@@ -557,15 +557,15 @@ demo_ask 与 trace_compile 可运行。独立样本 B001=100，代码前缀误�
 
 **验收**：`tests/engine/test_serve_registry.py` 全部通过；注册域启动、数据源注册和扫描使用同一控制库。
 
-### B-2 · 控制面资源模型（待开始）
+### B-2 · 控制面资源模型（部分切片完成：workspace 归属已落地；租户与发布/运行/审计索引归属未做，见下方切片记录）
 
 定义租户、工作区、资源归属、数据源、语义资产、发布版本、查询运行和审计索引之间的稳定 ID 与外键，不先引入登录系统。覆盖初始化、重复执行、升级和失败恢复。
 
-### B-3 · 统一迁移与存储配置（待开始）
+### B-3 · 统一迁移与存储配置（部分切片完成：migration 记录与 StorageLayout 已落地；各运行库迁移未统一）
 
 把控制库 schema 从“启动时建表”升级为可记录版本的 migration runner；应用、语义、会话存储明确由控制面记录的 storage layout 装配，保留逐步迁移兼容层。
 
-### B-4 · 控制面 HTTP 契约（待开始）
+### B-4 · 控制面 HTTP 契约（部分切片完成：迁移/工作区/成员/布局端点已落地；审计摘要与运行状态未做）
 
 为工作区、资源、运行状态和迁移状态提供最小 API，所有读取和变更都做服务端归属校验并留审计摘要。
 
@@ -683,3 +683,7 @@ Added persisted member enable/disable control and immediate access revocation wi
 Extracted the fixed `X-Principal` lookup into an `IdentityProvider` that outputs subject id, workspace memberships with roles and the query principal carrying the per-request Scope. The local development adapter keeps the existing demo behaviour; identities without a query principal fail closed. All HTTP boundaries, including datasources, scans and local exploration, resolve identity through the provider, and the subject used for authorization is server-derived.
 
 Next: a real token-backed adapter (JWT/OIDC) behind the same protocol, and binding query Scope to workspace membership instead of the local principal set.
+
+## C-14 - JWT identity and member-bound Scope (first slice complete)
+
+Added `JwtIdentityProvider` (offline JWT verification only; never grants Scope, never trusts token roles, `jwks_url` explicitly unsupported) and `MemberBoundIdentityProvider` / `MemberScopeBinder`, which bind query Scope and governance permission to live workspace membership plus server-side role and scope-profile mappings. `scripts.serve` supports opt-in `--identity-mode jwt-member` (default remains `local`). See ADR-0049.

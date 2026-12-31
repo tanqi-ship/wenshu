@@ -86,11 +86,12 @@ Docker Compose、数据库迁移、健康检查、任务/超时/取消、限流�
 
 ## 6. 当前切片
 
-当前开始 **B-1：控制平面装配边界**。
+当前处于 **B（控制平面统一）与 C（工作区与身份权限）阶段**。B-1 起的注册表显式装配、workspace 归属、migration 记录、StorageLayout、控制面 HTTP 契约已完成首批切片；C 阶段已完成成员/角色/资源授权（C-1～C-12）、可信身份适配层 `IdentityProvider`（C-13）以及 JWT 认证与成员权限绑定（C-14，ADR-0049）。
 
-- 注册表命中的应用必须显式接收调用方提供的 `SqliteControlRepository`。
-- `build_registered_app` 不再在函数内部偷偷创建 `build/control.sqlite`。
-- 启动入口负责选择并传递 `--control-db`，测试也必须明确注入控制仓储。
-- 该切片不改变现有业务库、语义库、应用库和会话库的物理拆分；后续 B 批次再迁移控制面的元数据和统一迁移管理。
+下一切片候选：
 
-验收：注册表启动路径仍能启动；缺少控制仓储时立即失败；已有域、数据源、语义发布、聊天和数据源页面回归不变。
+- B 剩余：B-5 失败恢复验收、控制面审计摘要、目录/应用/会话库迁移的统一管理。
+- C 剩余（按需）：JWKS/OIDC 外部身份源接入（需先开 ADR）、`jwt-member` 模式的前端令牌入口。
+- E 阶段（AnswerComposer 与会话增强）需新 ADR 后启动。
+
+历史记录：B-1 验收目标是 `build_registered_app` 显式接收调用方提供的 `SqliteControlRepository`、不在内部偷偷创建 `build/control.sqlite`，CLI 与数据源/扫描路由共用同一实例，注册表启动、缺控制仓储立即失败等回归均已通过。

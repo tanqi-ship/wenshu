@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from app.api.errors import translate
+from app.engine.control.errors import ControlError
 from app.engine.identity import IdentityError, IdentityProvider, IdentityRequest
 from app.engine.principals import Principal, PrincipalError
 from app.engine.semantic.catalog_document import from_document, to_document
@@ -91,7 +92,7 @@ def register_governance_routes(
         if any(path == prefix or path.startswith(prefix + "/") for prefix in _GOVERNED):
             try:
                 principal = identity.resolve(IdentityRequest(request.headers)).query_principal()
-            except (PrincipalError, IdentityError) as exc:
+            except (PrincipalError, IdentityError, ControlError) as exc:
                 error = translate(exc)
                 return JSONResponse(status_code=error.status, content=error.body())
             if not principal.can_govern:

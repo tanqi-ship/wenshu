@@ -133,7 +133,9 @@ PyYAML 不进入 `app/`，因此运行时依赖未变。
 | `GET /api/principals` | 调用方标识与显示名，不含 Scope |
 | `GET /` | 单文件聊天页（原生 `fetch`，无前端构建链） |
 
-**权限**：调用方只带 `X-Principal` 头，身份由 `IdentityProvider`（`app/engine/identity.py`）解析，输出 `subject_id`、工作区成员与角色、查询用 principal（含当次 Scope）；请求体没有 Scope 字段。当前实现是本地开发适配器 `LocalIdentityProvider`，内部查服务端固定的 `PrincipalRegistry`，不是认证，也不列可用标识。JWT/OIDC 只需新增一个同协议适配器，API 层不改。
+**权限**：默认调用方只带 `X-Principal` 头，身份由 `IdentityProvider`（`app/engine/identity.py`）解析，输出 `subject_id`、工作区成员与角色、查询用 principal（含当次 Scope）；请求体没有 Scope 字段。当前默认实现是本地开发适配器 `LocalIdentityProvider`，内部查服务端固定的 `PrincipalRegistry`，不是认证，也不列可用标识。所有 HTTP 边界（含治理、控制面、数据源、扫描与本地 SQL 探索）都经 `IdentityProvider` 解析身份，不再直查注册表。
+
+可选成员绑定模式（C-14，ADR-0049）：`JwtIdentityProvider`（`app/engine/identity_jwt.py`）只做 JWT 离线验签（本地密钥，`principal` 恒为空，不读 token 角色声明），由 `MemberBoundIdentityProvider` + `MemberScopeBinder` 按绑定工作区的实时成员关系推导治理权限（角色映射）与查询 Scope（服务端逐主体 Scope profile，角色不直接决定行范围）。`scripts.serve --identity-mode jwt-member` 显式启用；密钥缺失或无效直接启动失败，JWT 模式下不接受 `X-Principal`。MCP（`scripts/serve_mcp.py`）为本地 stdio 入口，经 `LocalIdentityProvider` 绑定启动参数指定的 principal。
 principal 是服务端固定的本地演示映射。`scripts.serve` 默认监听 127.0.0.1 并使用回放，通过 `--llm-mode real` 可由模型工厂注入真实客户端。该客户端供 L1 初始理解、澄清补答和受控 Agent 共用。
 
 聊天响应可从查询审计读取路由、语义版本与工具步骤；显式 debug 的成功回答另带当次 SQL 与流水线步骤（ADR-0034）。历史消息只显示路由与工具步骤，通过 `run_id` 关联对应运行。
