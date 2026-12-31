@@ -10,8 +10,8 @@ import pytest
 from app.engine.clarify.session import (
     ClarificationService,
     MemorySessionStore,
+    PgSessionStore,
     SessionError,
-    SQLiteSessionStore,
 )
 from app.engine.semantic.bank_mini import semantic_catalog
 from app.engine.understanding import ExtractionError
@@ -70,16 +70,16 @@ async def test_only_time_replaced_and_protocol_isolated():
     assert last.completion.text == json.dumps(PATCH, ensure_ascii=False)
 
 
-async def test_metric_patch_preserves_time_and_filters_after_reopen(tmp_path):
-    path = tmp_path / "sessions.db"
+async def test_metric_patch_preserves_time_and_filters_after_reopen(pg_platform_engine):
+    store_target = pg_platform_engine
     llm = fake(
         {**START, "metrics": [], "time": TIME},
         {"slot": "metric", "status": "filled", "value": ["未知指标"], "unresolved": []},
     )
-    first_service = service(llm, SQLiteSessionStore(path))
+    first_service = service(llm, PgSessionStore(store_target))
     first = await start(first_service)
     old = first_service.store.get("alice", first.session_id).accepted_intent
-    second_service = service(llm, SQLiteSessionStore(path))
+    second_service = service(llm, PgSessionStore(store_target))
     last = await reply(second_service, first, "未知指标")
     assert last.intent.metric == "未知指标"
     assert replace(last.intent, metric=None) == old
@@ -362,17 +362,25 @@ async def test_prompt_minimal_and_explicit_confirmed_fields():
             assert secret not in content
 
 
-async def test_sqlite_write_failure_does_not_claim_completion(tmp_path):
-    import sqlite3
+async def test_storage_write_failure_does_not_claim_completion(pg_platform_engine):
+    from sqlalchemy import text
 
-    path = tmp_path / "sessions.db"
     llm = fake(START, PATCH)
-    s = service(llm, SQLiteSessionStore(path))
+    s = service(llm, PgSessionStore(pg_platform_engine))
     first = await start(s)
     before = s.store.get("alice", first.session_id)
-    with sqlite3.connect(path) as db:
-        db.execute(
-            "CREATE TRIGGER block_update BEFORE UPDATE ON clarification_sessions BEGIN SELECT RAISE(ABORT, 'test write failure'); END"
+    with pg_platform_engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE OR REPLACE FUNCTION block_session_update() RETURNS trigger LANGUAGE plpgsql AS $$"
+                " BEGIN RAISE EXCEPTION 'test write failure'; END $$"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TRIGGER block_update BEFORE UPDATE ON runtime.clarification_sessions"
+                " FOR EACH ROW EXECUTE FUNCTION block_session_update()"
+            )
         )
     with pytest.raises(SessionError, match="SESSION_STORAGE_ERROR"):
         await reply(s, first)

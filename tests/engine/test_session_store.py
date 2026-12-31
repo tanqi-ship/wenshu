@@ -1,17 +1,17 @@
 """两个存储适配器共享严格快照、owner隔离、版本CAS契约。"""
 
 import json
-import sqlite3
 from dataclasses import replace
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import text
 
 from app.engine.clarify import Clarification
 from app.engine.clarify.session.codec import decode_state, encode_state
 from app.engine.clarify.session.errors import SessionError
 from app.engine.clarify.session.models import SessionState
-from app.engine.clarify.session.sqlite_store import SQLiteSessionStore
+from app.engine.clarify.session.pg_store import PgSessionStore
 from app.engine.clarify.session.store import MemorySessionStore
 from app.engine.semantic.models import Filter, Intent
 
@@ -39,9 +39,9 @@ def waiting(**changes):
     )
 
 
-@pytest.fixture(params=["memory", "sqlite"])
-def store(request, tmp_path):
-    return MemorySessionStore() if request.param == "memory" else SQLiteSessionStore(tmp_path / "sessions.db")
+@pytest.fixture(params=["memory", "pg"])
+def store(request, pg_platform_engine):
+    return MemorySessionStore() if request.param == "memory" else PgSessionStore(pg_platform_engine)
 
 
 def test_roundtrip_preserves_intent_and_diagnostic():
@@ -80,12 +80,11 @@ def test_store_returns_detached_json_snapshot(store):
     assert "another" not in store.get("alice", state.session_id).accepted_intent.raw
 
 
-def test_sqlite_reopen_and_two_connection_conflict(tmp_path):
-    path = tmp_path / "sessions.db"
-    first = SQLiteSessionStore(path)
+def test_pg_reopen_and_two_client_conflict(pg_platform_engine):
+    first = PgSessionStore(pg_platform_engine)
     state = waiting()
     first.create(state)
-    second = SQLiteSessionStore(path)
+    second = PgSessionStore(pg_platform_engine)
     assert second.get("alice", state.session_id) == state
     first.compare_and_swap(replace(state, version=2), expected_version=1)
     with pytest.raises(SessionError, match="SESSION_VERSION_CONFLICT"):
@@ -140,22 +139,25 @@ def test_invalid_json(text):
         decode_state(text)
 
 
-def test_tampered_sqlite_payload_identity_and_version(tmp_path):
-    path = tmp_path / "sessions.db"
-    store = SQLiteSessionStore(path)
+def test_tampered_payload_identity_and_version(pg_platform_engine):
+    store = PgSessionStore(pg_platform_engine)
     state = waiting()
     store.create(state)
     other = replace(state, owner_key="bob")
-    with sqlite3.connect(path) as db:
-        db.execute("UPDATE clarification_sessions SET payload=?", (encode_state(other),))
+    with pg_platform_engine.begin() as conn:
+        conn.execute(
+            text("UPDATE runtime.clarification_sessions SET payload = :p"),
+            {"p": encode_state(other)},
+        )
     with pytest.raises(SessionError, match="SESSION_STATE_INVALID"):
         store.get("alice", state.session_id)
 
 
-def test_storage_failure_visible(tmp_path):
+def test_storage_failure_visible():
+    bad_url = "postgresql+psycopg://wenshu:wenshu_local_password@127.0.0.1:5435/nonexistent_db_xyz"
     with pytest.raises(SessionError, match="SESSION_STORAGE_ERROR") as exc:
-        SQLiteSessionStore(tmp_path / "missing" / "sessions.db")
-    assert isinstance(exc.value.__cause__, sqlite3.Error)
+        PgSessionStore(bad_url)
+    assert exc.value.__cause__ is not None
 
 
 def test_record_limit_applies_before_write(store):
@@ -215,13 +217,18 @@ def test_more_corrupt_state_relationships(changes):
         encode_state(waiting(**changes))
 
 
-def test_sqlite_file_requirement_and_invalid_file(tmp_path):
+def test_sqlite_url_rejected_and_missing_table_storage_error(pg_platform_engine):
     with pytest.raises(SessionError, match="SESSION_INPUT_INVALID"):
-        SQLiteSessionStore(":memory:")
-    path = tmp_path / "bad.db"
-    path.write_text("not a database", encoding="utf-8")
-    with pytest.raises(SessionError, match="SESSION_STORAGE_ERROR"):
-        SQLiteSessionStore(path)
+        PgSessionStore(":memory:")
+    store = PgSessionStore(pg_platform_engine)
+    with pg_platform_engine.begin() as conn:
+        conn.execute(text("ALTER TABLE runtime.clarification_sessions RENAME TO cs_hidden"))
+    try:
+        with pytest.raises(SessionError, match="SESSION_STORAGE_ERROR"):
+            store.get("alice", "s-1")
+    finally:
+        with pg_platform_engine.begin() as conn:
+            conn.execute(text("ALTER TABLE runtime.cs_hidden RENAME TO clarification_sessions"))
 
 
 def test_cas_strict_increment(store):
@@ -233,18 +240,17 @@ def test_cas_strict_increment(store):
     assert store.get("alice", state.session_id).version == 1
 
 
-def test_threaded_sqlite_cas_only_one_commit(tmp_path):
+def test_threaded_pg_cas_only_one_commit(pg_platform_engine):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
-    path = tmp_path / "race.db"
-    store = SQLiteSessionStore(path)
+    store = PgSessionStore(pg_platform_engine)
     state = waiting()
     store.create(state)
     barrier = Barrier(2)
 
     def write():
-        own = SQLiteSessionStore(path)
+        own = PgSessionStore(pg_platform_engine)
         before = own.get("alice", state.session_id)
         barrier.wait(timeout=5)
         try:

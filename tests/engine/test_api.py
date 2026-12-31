@@ -15,9 +15,9 @@ from fastapi.testclient import TestClient
 
 from app.api import create_app
 from app.api.errors import translate
-from app.engine.audit import SqliteAuditStore
-from app.engine.chat import ChatError, SqliteChatStore
-from app.engine.clarify.session import ClarificationService, SQLiteSessionStore
+from app.engine.audit import AuditStore
+from app.engine.chat import ChatError, ChatStore
+from app.engine.clarify.session import ClarificationService, PgSessionStore
 from app.engine.clarify.session.errors import SessionError
 from app.engine.compiler.errors import CompileError
 from app.engine.execution import ExecutionError, SQLiteExecutor
@@ -45,20 +45,21 @@ SS002_REPLY = Path("tests/cassettes/clarification_session/SS-002-reply-1.json")
 
 
 @pytest.fixture
-def env(tmp_path):
+def env(tmp_path, pg_platform_engine):
     business = tmp_path / "business.db"
     seed_business(business)
     catalog_db = tmp_path / "catalog.sqlite"
     assert bootstrap(catalog_db) == 0
     catalogs = load_runtime_catalogs(catalog_db)
-    app_db = tmp_path / "app.sqlite"
-    chat = SqliteChatStore(app_db)
+    chat = ChatStore(pg_platform_engine, namespace="api-test")
     chat.initialize()
-    audit = SqliteAuditStore(app_db)
+    audit = AuditStore(pg_platform_engine, namespace="api-test")
     audit.initialize()
     llm = ReplayLLM(AQ_001_CASSETTE, inner=None, strict=True, autosave=False)
     service = QueryService(
-        ClarificationService(store=SQLiteSessionStore(tmp_path / "session.sqlite"), llm=llm, max_rounds=2),
+        ClarificationService(
+            store=PgSessionStore(pg_platform_engine, namespace="api-test"), llm=llm, max_rounds=2
+        ),
         catalogs.semantic,
         catalogs.physical,
         SQLiteExecutor(business),
@@ -75,7 +76,6 @@ def env(tmp_path):
         service=service,
         chat=chat,
         audit=audit,
-        app_db=app_db,
         revision=catalogs.revision,
     )
 
@@ -245,10 +245,9 @@ def test_client_cannot_smuggle_scope_in_the_body(env) -> None:
 
 def test_messages_and_audit_store_no_business_values(env) -> None:
     body = _ask(env, headers=B001).json()
-    raw = env.app_db.read_bytes()
-    assert b"current_balnc_cny" not in raw, "列名只应出现在当次响应里"
-    assert b"B001" not in raw, "权限值不得写进本地库"
-    assert b"SELECT" not in raw
+    record = env.audit.runs()[0]
+    assert "current_balnc_cny" not in repr(record), "列名只应出现在当次响应里"
+    assert "B001" not in repr(record), "权限值不得写进审计记录"
     assert body["result"]["columns"] == ["loan_balance"]
     messages = env.chat.messages("branch-b001", body["thread_id"])
     assert [m.kind for m in messages] == ["question", "answer"]

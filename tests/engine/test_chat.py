@@ -6,26 +6,28 @@
 
 from __future__ import annotations
 
-import sqlite3
-
 import pytest
+import sqlalchemy as sa
+from sqlalchemy import text
 
-from app.engine.audit import QueryRun, SqliteAuditStore
+from app.engine.audit import AuditStore, QueryRun
 from app.engine.chat import (
     ChatError,
-    SqliteChatStore,
+    ChatStore,
     title_from,
 )
+from app.platform_db.engine import expected_alembic_heads
 
 OWNER = "branch-b001"
 OTHER = "branch-b002"
 
 
 @pytest.fixture
-def store(tmp_path) -> SqliteChatStore:
-    chat = SqliteChatStore(tmp_path / "app.sqlite")
+def store(pg_platform_url):
+    chat = ChatStore(pg_platform_url, namespace="chat-test")
     chat.initialize()
-    return chat
+    yield chat
+    chat.close()
 
 
 def _thread(store, thread_id="t-1", owner=OWNER, title="存款余额"):
@@ -42,20 +44,22 @@ def test_initialize_is_idempotent(store) -> None:
 
 
 def test_schema_version_mismatch_is_rejected(store) -> None:
-    with sqlite3.connect(store.path) as db:
-        db.execute("UPDATE meta SET value = '99' WHERE key = 'chat_schema_version'")
+    with store.engine.begin() as conn:
+        conn.execute(text("UPDATE public.alembic_version SET version_num = '999_future'"))
     with pytest.raises(ChatError) as error:
         store.initialize()
     assert error.value.code == "SCHEMA_VERSION_UNSUPPORTED"
+    with store.engine.begin() as conn:
+        conn.execute(
+            text("UPDATE public.alembic_version SET version_num = :v"),
+            {"v": expected_alembic_heads()[0]},
+        )
 
 
-def test_chat_and_audit_share_one_file_without_version_clash(tmp_path) -> None:
-    """两者共用 app.sqlite 与 meta 表；版本 key 不带模块前缀就会互相误判。"""
-    path = tmp_path / "app.sqlite"
-    chat = SqliteChatStore(path)
-    audit = SqliteAuditStore(path)
-    chat.initialize()
-    audit.initialize()
+def test_chat_and_audit_share_platform_db_without_meta_tables(store) -> None:
+    """聊天与审计共用同一个平台 PG 引擎，版本统一由 Alembic 管理。"""
+    chat = store
+    audit = AuditStore(chat.engine, namespace="chat-test")
     chat.initialize()
     audit.initialize()
     _thread(chat)
@@ -63,22 +67,30 @@ def test_chat_and_audit_share_one_file_without_version_clash(tmp_path) -> None:
     chat.append(OWNER, "t-1", role="assistant", kind="answer", content="1 行", run_id=run_id)
     assert chat.messages(OWNER, "t-1")[0].run_id == run_id
     assert len(audit.runs()) == 1
-    with sqlite3.connect(path) as db:
-        keys = {row[0] for row in db.execute("SELECT key FROM meta")}
-    assert keys == {"chat_schema_version", "audit_schema_version"}
+    with chat.engine.connect() as conn:
+        meta_tables = conn.execute(
+            text(
+                "SELECT table_name FROM information_schema.tables"
+                " WHERE table_schema IN ('control', 'catalog', 'runtime') AND table_name = 'meta'"
+            )
+        ).all()
+    assert meta_tables == []
 
 
-def test_memory_path_is_rejected() -> None:
-    with pytest.raises(ChatError) as error:
-        SqliteChatStore(":memory:")
-    assert error.value.code == "INPUT_INVALID"
+def test_sqlite_or_memory_target_is_rejected() -> None:
+    for bad in (":memory:", "sqlite:///tmp/chat.db", sa.create_engine("sqlite://")):
+        with pytest.raises(ChatError) as error:
+            ChatStore(bad)
+        assert error.value.code == "INPUT_INVALID"
 
 
-def test_corrupt_file_reports_storage_error(tmp_path) -> None:
-    path = tmp_path / "broken.sqlite"
-    path.write_bytes(b"this is not a database")
-    with pytest.raises(ChatError) as error:
-        SqliteChatStore(path).initialize()
+def test_unreachable_platform_db_reports_storage_error() -> None:
+    chat = ChatStore("postgresql+psycopg://wenshu:wenshu_local_password@127.0.0.1:5435/nonexistent_db_xyz")
+    try:
+        with pytest.raises(ChatError) as error:
+            chat.initialize()
+    finally:
+        chat.close()
     assert error.value.code == "CHAT_STORAGE_ERROR"
 
 

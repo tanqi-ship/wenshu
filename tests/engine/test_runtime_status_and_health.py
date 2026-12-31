@@ -1,4 +1,4 @@
-"""B-4 跨域查询运行状态只读契约与 G 阶段健康/就绪探针。"""
+"""B-4 跨域查询运行状态只读契约与 G 阶段健康/就绪探针（S-1.3 平台 PG 版）。"""
 
 from __future__ import annotations
 
@@ -9,12 +9,14 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 from sqlalchemy import text
+from sqlalchemy.pool import NullPool
 
-from app.engine.audit import QueryRun, SqliteAuditStore
+from app.engine.audit import AuditStore, QueryRun
 from app.engine.control.models import DomainRecord, StorageLayout
 from app.engine.control.repository import ControlRepository
 from app.engine.query_run_status import summarize_query_runs
 from app.platform_db.engine import expected_alembic_heads, make_platform_engine
+from app.platform_db.namespace import namespace_for_locator
 from scripts.serve import build_app
 
 HEAD = {"X-Principal": "head-office"}
@@ -29,7 +31,7 @@ FORBIDDEN_RUN_KEYS = {
 }
 
 
-def _seed_runs(store: SqliteAuditStore) -> None:
+def _seed_runs(store: AuditStore) -> None:
     runs = (
         QueryRun(
             session_id="s-1",
@@ -79,49 +81,14 @@ def _domain(domain_id: str, tmp_path: Path, tag: str) -> DomainRecord:
     )
 
 
-def _tables(path: Path) -> list[str]:
-    with closing(sqlite3.connect(path)) as db:
-        return [
-            row[0]
-            for row in db.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
-            ).fetchall()
-        ]
-
-
 # --- 纯只读汇总函数 ---------------------------------------------------------
 
 
-def test_summarize_missing_uninitialized_and_corrupt_never_write(tmp_path) -> None:
-    missing = tmp_path / "missing-app.sqlite"
-    result = summarize_query_runs(missing)
-    assert result["state"] == "missing" and result["total_runs"] == 0
-    assert not missing.exists(), "汇总 missing 运行库绝不能顺手建库"
+def test_summarize_pg_namespace_isolation_and_redaction(pg_platform_engine) -> None:
+    store_a = AuditStore(pg_platform_engine, namespace="ns-a")
+    _seed_runs(store_a)
 
-    empty_file = tmp_path / "plain.sqlite"
-    with closing(sqlite3.connect(empty_file)) as db, db:
-        db.execute("CREATE TABLE unrelated (id INTEGER)")
-    before_tables = _tables(empty_file)
-    before_mtime = empty_file.stat().st_mtime_ns
-    result = summarize_query_runs(empty_file)
-    assert result["state"] == "uninitialized" and result["total_runs"] == 0
-    assert _tables(empty_file) == before_tables
-    assert empty_file.stat().st_mtime_ns == before_mtime
-
-    corrupt = tmp_path / "corrupt.sqlite"
-    corrupt.write_bytes(b"not a sqlite database at all")
-    corrupt_result = summarize_query_runs(corrupt)
-    assert corrupt_result["state"] == "unavailable" and corrupt_result["total_runs"] == 0
-    assert corrupt.read_bytes() == b"not a sqlite database at all"
-
-
-def test_summarize_aggregates_status_route_revision_and_redacts_fields(tmp_path) -> None:
-    app_db = tmp_path / "app.sqlite"
-    store = SqliteAuditStore(app_db)
-    store.initialize()
-    _seed_runs(store)
-
-    summary = summarize_query_runs(app_db, limit=2)
+    summary = summarize_query_runs(pg_platform_engine, namespace="ns-a", limit=2)
     assert summary["state"] == "ok"
     assert summary["total_runs"] == 3
     assert summary["by_status"]["answered"] == 1
@@ -138,6 +105,25 @@ def test_summarize_aggregates_status_route_revision_and_redacts_fields(tmp_path)
     serialized = json.dumps(summary, ensure_ascii=False)
     assert "principal-secret-owner" not in serialized and "scope-hash" not in serialized
 
+    other = summarize_query_runs(pg_platform_engine, namespace="ns-b", limit=2)
+    assert other["state"] == "ok" and other["total_runs"] == 0 and other["recent_runs"] == []
+
+
+def test_summarize_uninitialized_and_unavailable(tmp_path, pg_platform_engine, pg_platform_url) -> None:
+    with pg_platform_engine.begin() as conn:
+        conn.execute(text("ALTER TABLE runtime.query_run RENAME TO query_run_hidden"))
+    try:
+        result = summarize_query_runs(pg_platform_engine)
+        assert result["state"] == "uninitialized" and result["total_runs"] == 0
+    finally:
+        with pg_platform_engine.begin() as conn:
+            conn.execute(text("ALTER TABLE runtime.query_run_hidden RENAME TO query_run"))
+
+    broken_url = pg_platform_url.rsplit("/", 1)[0] + "/no_such_runtime_db_999"
+    unavailable = summarize_query_runs(broken_url)
+    assert unavailable["state"] == "unavailable" and unavailable["total_runs"] == 0
+    assert not (tmp_path / "app.sqlite").exists()
+
 
 # --- 控制面 HTTP 跨域运行状态契约 ------------------------------------------
 
@@ -145,57 +131,58 @@ def test_summarize_aggregates_status_route_revision_and_redacts_fields(tmp_path)
 def test_control_query_runs_http_cross_domain_layout_redaction_and_readonly(
     tmp_path, pg_platform_url
 ) -> None:
-    app_db = tmp_path / "app.sqlite"
     paths = {
         "catalog_db": tmp_path / "catalog.sqlite",
-        "app_db": app_db,
+        "app_db": tmp_path / "app.sqlite",
         "session_db": tmp_path / "session.sqlite",
         "business_db": tmp_path / "business.sqlite",
         "control_url": pg_platform_url,
     }
-    client = TestClient(build_app(**paths))
-    control = ControlRepository(paths["control_url"])
+    app = build_app(**paths)
+    client = TestClient(app)
+    control = ControlRepository(pg_platform_url)
+    try:
+        # 域 A：显式保存 StorageLayout，application_store 指向与 domain.app_db 不同的逻辑标识。
+        domain_a = _domain("dom-run-a", tmp_path, "a")
+        control.save_domain(domain_a)
+        custom_app = str(tmp_path / "custom-layout-app")
+        _seed_runs(AuditStore(control.engine, namespace=namespace_for_locator(custom_app)))
+        control.save_storage_layout(
+            domain_a.domain_id,
+            StorageLayout(
+                catalog_store=str(tmp_path / "layout-a-catalog"),
+                application_store=custom_app,
+                session_store=str(tmp_path / "layout-a-session"),
+                business_store=str(tmp_path / "layout-a-business.sqlite"),
+            ),
+        )
 
-    # 域 A：显式保存 StorageLayout，application_store 指向与 domain.app_db 不同的文件。
-    domain_a = _domain("dom-run-a", tmp_path, "a")
-    control.save_domain(domain_a)
-    custom_app = tmp_path / "custom-layout-app.sqlite"
-    SqliteAuditStore(custom_app).initialize()
-    _seed_runs(SqliteAuditStore(custom_app))
-    control.save_storage_layout(
-        domain_a.domain_id,
-        StorageLayout(
-            catalog_store=str(tmp_path / "layout-a-catalog.sqlite"),
-            application_store=str(custom_app),
-            session_store=str(tmp_path / "layout-a-session.sqlite"),
-            business_store=str(tmp_path / "layout-a-business.sqlite"),
-        ),
-    )
+        # 域 B：无已保存 layout，回落到 domain.app_db 对应的命名空间（0 条运行）。
+        domain_b = _domain("dom-run-b", tmp_path, "b")
+        control.save_domain(domain_b)
 
-    # 域 B：app_db 尚未建库；读取绝不能替它建文件。
-    domain_b = _domain("dom-run-b", tmp_path, "b")
-    control.save_domain(domain_b)
-    missing_b = Path(domain_b.app_db)
+        response = client.get("/api/control/query-runs?limit=5", headers=HEAD)
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert [d["domain_id"] for d in payload["domains"]] == ["dom-run-a", "dom-run-b"]
+        a_view, b_view = payload["domains"]
+        assert a_view["state"] == "ok" and a_view["total_runs"] == 3
+        assert b_view["state"] == "ok" and b_view["total_runs"] == 0
+        assert payload["total_runs"] == 3 and payload["by_status"]["answered"] == 1
+        assert not Path(domain_a.app_db).exists(), "layout 已指定应用存储标识时不应创建 domain.app_db 文件"
+        assert not Path(domain_b.app_db).exists(), "控制面查询绝不能创建平台 app.sqlite 文件"
 
-    custom_before = (custom_app.stat().st_mtime_ns, _tables(custom_app))
-    response = client.get("/api/control/query-runs?limit=5", headers=HEAD)
-    assert response.status_code == 200, response.text
-    payload = response.json()
-    assert [d["domain_id"] for d in payload["domains"]] == ["dom-run-a", "dom-run-b"]
-    a_view, b_view = payload["domains"]
-    # 证明读的是 StorageLayout 的 custom-layout-app.sqlite，而不是 domain_a.app_db（未建库）。
-    assert a_view["state"] == "ok" and a_view["total_runs"] == 3
-    assert not Path(domain_a.app_db).exists(), "layout 已指定应用库时不应去碰 domain.app_db"
-    assert b_view["state"] == "missing" and b_view["total_runs"] == 0
-    assert not missing_b.exists(), "控制面查询绝不能替域 B 创建缺失的 app.sqlite"
-    assert payload["total_runs"] == 3 and payload["by_status"]["answered"] == 1
-    assert (custom_app.stat().st_mtime_ns, _tables(custom_app)) == custom_before
+        raw = response.text
+        assert (
+            "principal-secret-owner" not in raw and "scope-hash" not in raw and "sql-hash-secret" not in raw
+        )
 
-    raw = response.text
-    assert "principal-secret-owner" not in raw and "scope-hash" not in raw and "sql-hash-secret" not in raw
-
-    only_b = client.get("/api/control/query-runs?domain_id=dom-run-b", headers=HEAD)
-    assert only_b.status_code == 200 and [d["domain_id"] for d in only_b.json()["domains"]] == ["dom-run-b"]
+        only_b = client.get("/api/control/query-runs?domain_id=dom-run-b", headers=HEAD)
+        assert only_b.status_code == 200 and [d["domain_id"] for d in only_b.json()["domains"]] == [
+            "dom-run-b"
+        ]
+    finally:
+        control.close()
 
 
 def test_control_query_runs_permissions_and_parameter_validation(tmp_path, pg_platform_url) -> None:
@@ -248,6 +235,7 @@ def test_health_liveness_and_readiness_happy_path_without_auth_and_no_leak(tmp_p
     }
     # 探针不泄露文件路径、当前 revision 或身份信息。
     assert str(tmp_path) not in ready.text and "bank-mini-v1" not in ready.text
+    assert not paths["app_db"].exists() and not paths["session_db"].exists()
 
 
 def test_readiness_fails_closed_with_503_on_store_failures_and_recovers_without_auto_heal(
@@ -260,11 +248,12 @@ def test_readiness_fails_closed_with_503_on_store_failures_and_recovers_without_
         "business_db": tmp_path / "business.sqlite",
         "control_url": pg_platform_url,
     }
-    client = TestClient(build_app(**paths))
+    app = build_app(**paths)
+    client = TestClient(app)
     assert client.get("/api/ready").status_code == 200
 
-    # 1) 控制库 schema 版本变成不支持：ready 503，但 health 仍 200（进程没死，不应重启循环）。
-    pg_engine = make_platform_engine(pg_platform_url)
+    # 1) Alembic 版本不符：ready 503，health 仍 200，探针绝不改库自愈。
+    pg_engine = make_platform_engine(pg_platform_url, poolclass=NullPool)
     try:
         with pg_engine.begin() as conn:
             conn.execute(text("UPDATE public.alembic_version SET version_num = '999_wrong'"))
@@ -287,8 +276,7 @@ def test_readiness_fails_closed_with_503_on_store_failures_and_recovers_without_
         pg_engine.dispose()
     assert client.get("/api/ready").status_code == 200
 
-    # 2) 目录库 current_revision 指针被外部改动（或发布切版后进程内还没重载）：catalog_store False。
-    #    探针只报告 False，绝不调用 initialize() 或悄悄把指针改回去。
+    # 2) 目录库 current_revision 指针被外部改动（S-1.3 目录仍在 SQLite）：catalog_store False 且不改回。
     with closing(sqlite3.connect(paths["catalog_db"])) as db, db:
         db.execute("UPDATE semantic_state SET value = 'external-switch' WHERE key = 'current_revision'")
     resp = client.get("/api/ready")
@@ -298,18 +286,35 @@ def test_readiness_fails_closed_with_503_on_store_failures_and_recovers_without_
     assert current == "external-switch", "就绪探针绝不能替调用方改写目录版本指针"
     with closing(sqlite3.connect(paths["catalog_db"])) as db, db:
         db.execute("UPDATE semantic_state SET value = 'bank-mini-v1' WHERE key = 'current_revision'")
+    assert client.get("/api/ready").status_code == 200
 
-    # 3) 会话库文件被删：session_store False，且探针不会重新建出 session.sqlite。
-    session_path = paths["session_db"]
-    session_path.unlink()
-    resp = client.get("/api/ready")
-    assert resp.status_code == 503 and resp.json()["checks"]["session_store"] is False
-    assert not session_path.exists()
+    # 3) runtime 表缺失（模拟会话表不可用）：session_store False，chat_store 不受影响。
+    probe_engine = make_platform_engine(pg_platform_url, poolclass=NullPool)
+    try:
+        with probe_engine.begin() as conn:
+            conn.execute(text("ALTER TABLE runtime.clarification_sessions RENAME TO cs_hidden"))
+        try:
+            resp = client.get("/api/ready")
+            assert resp.status_code == 503 and resp.json()["checks"]["session_store"] is False
+            assert resp.json()["checks"]["chat_store"] is True
+        finally:
+            with probe_engine.begin() as conn:
+                conn.execute(text("ALTER TABLE runtime.cs_hidden RENAME TO clarification_sessions"))
+        assert client.get("/api/ready").status_code == 200
 
-    # 4) 聊天库损坏（写入非 SQLite 字节）：chat_store False 并返回 503 而非 500。
-    paths["app_db"].write_bytes(b"corrupted bytes")
-    resp = client.get("/api/ready")
-    assert resp.status_code == 503 and resp.json()["checks"]["chat_store"] is False
+        # 4) runtime.chat_message 缺失：chat_store False 并返回 503 而非 500。
+        with probe_engine.begin() as conn:
+            conn.execute(text("ALTER TABLE runtime.chat_message RENAME TO cm_hidden"))
+        try:
+            resp = client.get("/api/ready")
+            assert resp.status_code == 503 and resp.json()["checks"]["chat_store"] is False
+            assert resp.json()["checks"]["session_store"] is True
+        finally:
+            with probe_engine.begin() as conn:
+                conn.execute(text("ALTER TABLE runtime.cm_hidden RENAME TO chat_message"))
+        assert client.get("/api/ready").status_code == 200
+    finally:
+        probe_engine.dispose()
 
 
 def test_active_runtime_check_uses_current_active_query_revision(tmp_path, pg_platform_url) -> None:

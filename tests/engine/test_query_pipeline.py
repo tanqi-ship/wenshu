@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
-from app.engine.audit import SqliteAuditStore
+from app.engine.audit import AuditStore
 from app.engine.clarify.session import ClarificationService, MemorySessionStore, SessionError
 from app.engine.execution import ExecutionError, QueryRows
 from app.engine.query import QueryRejection, QueryService, QueryValidationError
@@ -16,9 +16,16 @@ from app.engine.scope import Scope
 from app.engine.semantic.bank_mini import TABLE, TABLE_COLUMNS, semantic_catalog
 from app.engine.validation.catalog import Catalog
 from app.llm.replay import ReplayLLM
+from app.platform_db.namespace import namespace_for_locator
 from scripts.bootstrap_demo import bootstrap
 from scripts.demo_query import AQ_001_CASSETTE, AQ_001_QUESTION
 from scripts.seed_sqlite_business import seed_business
+
+
+@pytest.fixture(autouse=True)
+def _pg_url_env(monkeypatch, pg_platform_url):
+    monkeypatch.setenv("WENSHU_DATABASE_URL", pg_platform_url)
+
 
 _CONTEXT = {"owner_key": "test", "catalog_revision": "test-v1"}
 
@@ -145,7 +152,7 @@ def catalog_args(tmp_path):
     return ("--catalog-db", catalog, "--audit-db", tmp_path / "app.sqlite")
 
 
-def test_aq001_full_and_row_scoped(tmp_path):
+def test_aq001_full_and_row_scoped(tmp_path, pg_platform_url):
     cases = yaml.safe_load(Path("eval/cases/asset_quality.yaml").read_text(encoding="utf-8"))
     expected = next(case for case in cases if case["id"] == "AQ-001")
     assert expected["question"] == AQ_001_QUESTION
@@ -164,7 +171,7 @@ def test_aq001_full_and_row_scoped(tmp_path):
     assert denied.returncode == 0 and json.loads(denied.stdout)["code"] == "OUT_OF_SCOPE"
     # 审计里绑定的必须是治理层实际发布的版本，而不是硬编码字符串；
     # 被拒绝的那次也要留痕。
-    runs = SqliteAuditStore(tmp_path / "app.sqlite").runs()
+    runs = AuditStore(pg_platform_url, namespace=namespace_for_locator(tmp_path / "app.sqlite")).runs()
     assert [record.run.status for record in runs] == ["answered", "answered", "rejected"]
     assert {record.run.catalog_revision for record in runs} == {"bank-mini-v1"}
 

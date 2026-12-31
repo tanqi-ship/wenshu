@@ -11,6 +11,11 @@ from app.llm.fake import FakeLLM
 from scripts import demo_session
 
 
+@pytest.fixture(autouse=True)
+def _pg_url_env(monkeypatch, pg_platform_url):
+    monkeypatch.setenv("WENSHU_DATABASE_URL", pg_platform_url)
+
+
 def cli(*args):
     return subprocess.run(
         [sys.executable, "-m", "scripts.demo_session", *map(str, args)],

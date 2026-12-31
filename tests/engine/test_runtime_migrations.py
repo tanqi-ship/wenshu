@@ -1,4 +1,4 @@
-"""B-3 目录/应用/会话库统一迁移账本、旧库升级与只读控制面状态端点。"""
+"""平台 PG Alembic 统一账本、逻辑组件状态与只读控制面端点（S-1.3）。"""
 
 from __future__ import annotations
 
@@ -8,43 +8,26 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
+from sqlalchemy.pool import NullPool
 
-from app.engine.audit import SqliteAuditStore
-from app.engine.chat import CHAT_MIGRATION_SPEC, SqliteChatStore
-from app.engine.clarify.session.sqlite_store import SQLiteSessionStore
+from app.engine.chat import ChatStore
+from app.engine.clarify.session import PgSessionStore
 from app.engine.control.models import DomainRecord
 from app.engine.control.repository import ControlRepository
 from app.engine.migration import inspect_component
-from app.engine.semantic.governance import SemanticGovernance
+from app.engine.runtime_migrations import inspect_runtime_stores
 from app.engine.semantic.physical import (
     PHYSICAL_MIGRATION_SPEC,
     PhysicalCatalogError,
     SqlitePhysicalRepository,
 )
-from app.engine.semantic.repository import SqliteSemanticRepository
+from app.platform_db.engine import expected_alembic_heads, make_platform_engine
+from app.platform_db.namespace import namespace_for_locator
 from scripts.serve import build_app
 
 HEAD = {"X-Principal": "head-office"}
-
-
-def _ledger(db_path: Path) -> list[tuple[str, int, str, str]]:
-    with closing(sqlite3.connect(db_path)) as db:
-        return list(
-            db.execute(
-                "SELECT component, version, name, applied_at FROM component_migration"
-                " ORDER BY component, version"
-            ).fetchall()
-        )
-
-
-def _tables(db_path: Path) -> list[str]:
-    with closing(sqlite3.connect(db_path)) as db:
-        return [
-            row[0]
-            for row in db.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
-            ).fetchall()
-        ]
+BRANCH = {"X-Principal": "branch-b001"}
 
 
 def _make_v1_physical(path: Path) -> None:
@@ -71,58 +54,23 @@ def _make_v1_physical(path: Path) -> None:
         )
 
 
-# --- 组件账本与兼容版本键 ----------------------------------------------------
+def _pg_tables(engine) -> set[str]:
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT table_schema || '.' || table_name FROM information_schema.tables"
+                " WHERE table_schema IN ('control', 'catalog', 'runtime', 'vector', 'public')"
+            )
+        ).scalars()
+    return set(rows)
 
 
-def test_built_stores_share_component_ledger_and_keep_legacy_meta_keys(tmp_path, pg_platform_url) -> None:
-    catalog_db, app_db, session_db = (
-        tmp_path / "catalog.sqlite",
-        tmp_path / "app.sqlite",
-        tmp_path / "session.sqlite",
-    )
-    build_app(
-        catalog_db=catalog_db,
-        app_db=app_db,
-        session_db=session_db,
-        business_db=tmp_path / "business.sqlite",
-        control_url=pg_platform_url,
-    )
-
-    catalog_rows = _ledger(catalog_db)
-    by_component: dict[str, list[int]] = {}
-    for component, version, _name, _stamp in catalog_rows:
-        by_component.setdefault(component, []).append(version)
-    assert by_component == {
-        "catalog.semantic": [1],
-        "catalog.physical": [1, 2],
-        "catalog.governance": [1],
-    }
-    app_by_component: dict[str, list[int]] = {}
-    for component, version, _name, _stamp in _ledger(app_db):
-        app_by_component.setdefault(component, []).append(version)
-    assert app_by_component == {"app.chat": [1], "app.audit": [1]}
-    assert _ledger(session_db)[0][0:2] == ("session.store", 1)
-
-    with closing(sqlite3.connect(catalog_db)) as db:
-        assert db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0] == "2"
-        assert [row[0] for row in db.execute("SELECT key FROM meta")] == ["schema_version"]
-    with closing(sqlite3.connect(app_db)) as db:
-        assert {row[0] for row in db.execute("SELECT key FROM meta")} == {
-            "chat_schema_version",
-            "audit_schema_version",
-        }
-
-    # 重复执行幂等：applied_at 不变、行数不增。
-    before = _ledger(catalog_db) + _ledger(app_db)
-    SqliteSemanticRepository(catalog_db).initialize()
-    SqlitePhysicalRepository(catalog_db).initialize()
-    SqliteChatStore(app_db).initialize()
-    SqliteAuditStore(app_db).initialize()
-    SQLiteSessionStore(session_db).initialize()
-    assert _ledger(catalog_db) + _ledger(app_db) == before
+# --- Alembic 统一账本与幂等 -------------------------------------------------
 
 
-def test_legacy_stores_without_ledger_backfill_without_rewriting_data(tmp_path, pg_platform_url) -> None:
+def test_runtime_stores_use_platform_pg_without_sqlite_ledger_or_files(
+    tmp_path, pg_platform_url, pg_platform_engine
+) -> None:
     catalog_db, app_db, session_db = (
         tmp_path / "catalog.sqlite",
         tmp_path / "app.sqlite",
@@ -135,34 +83,56 @@ def test_legacy_stores_without_ledger_backfill_without_rewriting_data(tmp_path, 
         business_db=tmp_path / "business.sqlite",
         control_url=pg_platform_url,
     )
+    assert app is not None
+    assert not app_db.exists() and not session_db.exists(), "平台应用/会话存储已迁入 PG，不应再建 SQLite 文件"
+
+    tables = _pg_tables(pg_platform_engine)
+    assert not ({"public.meta", "control.meta", "runtime.meta", "catalog.meta"} & tables)
+    assert "public.alembic_version" in tables
+    with pg_platform_engine.connect() as conn:
+        version = conn.execute(text("SELECT version_num FROM public.alembic_version")).scalar_one()
+    assert version == expected_alembic_heads()[0]
+
+    stores = inspect_runtime_stores(pg_platform_engine)
+    assert [item["component"] for item in stores["catalog"]] == [
+        "catalog.semantic",
+        "catalog.physical",
+        "catalog.governance",
+    ]
+    assert [item["component"] for item in stores["application"]] == ["app.chat", "app.audit"]
+    assert [item["component"] for item in stores["session"]] == ["session.store"]
+    for group in stores.values():
+        assert all(item["up_to_date"] and item["tracked"] for item in group)
+
+
+def test_initialize_is_idempotent_and_keeps_pg_data(tmp_path, pg_platform_url) -> None:
+    catalog_db = tmp_path / "catalog.sqlite"
+    app_locator = tmp_path / "app-locator"
+    session_locator = tmp_path / "session-locator"
+    app = build_app(
+        catalog_db=catalog_db,
+        app_db=app_locator,
+        session_db=session_locator,
+        business_db=tmp_path / "business.sqlite",
+        control_url=pg_platform_url,
+    )
     client = TestClient(app)
     created = client.post("/api/threads", json={"title": "保留会话"}, headers=HEAD)
     assert created.status_code == 200
 
-    # 模拟升级前生成的库：有原表与原 meta 版本键，但没有 component_migration 账本表。
-    for path in (catalog_db, app_db, session_db):
-        with closing(sqlite3.connect(path)) as db, db:
-            db.execute("DROP TABLE component_migration")
-
-    pre = inspect_component(app_db, CHAT_MIGRATION_SPEC)
-    assert pre["state"] == "initialized" and pre["up_to_date"] is True and pre["tracked"] is False
-
-    SqliteSemanticRepository(catalog_db).initialize()
-    SqlitePhysicalRepository(catalog_db).initialize()
-    SemanticGovernance(
-        SqliteSemanticRepository(catalog_db),
-        SqlitePhysicalRepository(catalog_db),
-        source_id="demo-domain",
-    ).initialize()
-    SqliteChatStore(app_db).initialize()
-    SqliteAuditStore(app_db).initialize()
-    SQLiteSessionStore(session_db)
-
-    post = inspect_component(app_db, CHAT_MIGRATION_SPEC)
-    assert post["tracked"] is True and post["up_to_date"] is True
-    assert SqliteSemanticRepository(catalog_db).load("bank-mini-v1") is not None
-    threads = client.get("/api/threads", headers=HEAD).json()["threads"]
-    assert [item["title"] for item in threads] == ["保留会话"]
+    chat = ChatStore(pg_platform_url, namespace=namespace_for_locator(app_locator))
+    session = PgSessionStore(pg_platform_url, namespace=namespace_for_locator(session_locator))
+    try:
+        chat.initialize()
+        chat.initialize()
+        session.initialize()
+        session.initialize()
+        assert chat.namespace == namespace_for_locator(app_locator)
+        assert [t.title for t in chat.threads("head-office")] == ["保留会话"]
+    finally:
+        chat.close()
+    assert client.get("/api/threads", headers=HEAD).json()["threads"][0]["title"] == "保留会话"
+    assert not app_locator.exists() and not session_locator.exists()
 
 
 # --- 迁移原子性与错误路径 ----------------------------------------------------
@@ -185,13 +155,17 @@ def test_physical_v1_migration_failure_rolls_back_rebuild_and_retries(tmp_path, 
         repo.initialize()
 
     # 连账本表本身都在同一事务里回滚，不残留半份 v2 结构或临时表。
-    assert "component_migration" not in _tables(path)
-    assert "relation_evidence_v1" not in _tables(path)
     with closing(sqlite3.connect(path)) as db:
+        names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert "component_migration" not in names
+        assert "relation_evidence_v1" not in names
         assert db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0] == "1"
         columns = {row[1] for row in db.execute("PRAGMA table_info(relation_evidence)")}
         assert "left_schema" not in columns
-        assert db.execute("SELECT left_table, right_unique FROM relation_evidence").fetchone() == ("fact", 1)
+        assert db.execute("SELECT left_table, right_unique FROM relation_evidence").fetchone() == (
+            "fact",
+            1,
+        )
 
     state["fail"] = False
     repo.initialize()
@@ -203,44 +177,46 @@ def test_physical_v1_migration_failure_rolls_back_rebuild_and_retries(tmp_path, 
 # --- 控制面只读迁移状态端点 --------------------------------------------------
 
 
-def test_runtime_migrations_endpoint_reports_status_without_writing_files(tmp_path, pg_platform_url) -> None:
+def test_runtime_migrations_endpoint_reports_status_without_writing(tmp_path, pg_platform_url) -> None:
     catalog_db, app_db, session_db = (
         tmp_path / "catalog.sqlite",
         tmp_path / "app.sqlite",
         tmp_path / "session.sqlite",
     )
-    control_db = pg_platform_url
     build_app(
         catalog_db=catalog_db,
         app_db=app_db,
         session_db=session_db,
         business_db=tmp_path / "business.sqlite",
-        control_url=control_db,
+        control_url=pg_platform_url,
     )
-    control = ControlRepository(control_db)
-    missing_app = tmp_path / "not-yet-created-app.sqlite"
-    control.save_domain(
-        DomainRecord(
-            domain_id="dom-mig",
-            name="迁移状态测试域",
-            domain_code="bank-mini",
-            catalog_db=str(catalog_db),
-            app_db=str(missing_app),
-            session_db=str(session_db),
-            source_id="demo-domain",
-            principal_set="demo-bank",
+    control = ControlRepository(pg_platform_url)
+    try:
+        control.save_domain(
+            DomainRecord(
+                domain_id="dom-mig",
+                name="迁移状态测试域",
+                domain_code="bank-mini",
+                catalog_db=str(catalog_db),
+                app_db=str(tmp_path / "logical-app"),
+                session_db=str(tmp_path / "logical-session"),
+                source_id="demo-domain",
+                principal_set="demo-bank",
+            )
         )
-    )
+    finally:
+        control.close()
+
     client = TestClient(
         build_app(
             catalog_db=catalog_db,
             app_db=app_db,
             session_db=session_db,
             business_db=tmp_path / "business.sqlite",
-            control_url=control_db,
+            control_url=pg_platform_url,
         )
     )
-    before = {path: (path.stat().st_mtime_ns, _tables(path)) for path in (catalog_db, session_db)}
+    before_mtime = catalog_db.stat().st_mtime_ns
     response = client.get("/api/control/runtime-migrations?domain_id=dom-mig", headers=HEAD)
     assert response.status_code == 200, response.text
     stores = response.json()["stores"]
@@ -249,34 +225,33 @@ def test_runtime_migrations_endpoint_reports_status_without_writing_files(tmp_pa
         "catalog.physical",
         "catalog.governance",
     ]
-    assert all(item["up_to_date"] and item["tracked"] for item in stores["catalog"])
-    # application_store 指向不存在的文件：报告 missing，且 GET 绝不替它建库建表。
-    assert [item["state"] for item in stores["application"]] == ["missing", "missing"]
-    assert not missing_app.exists()
-    for path, (mtime, tables) in before.items():
-        assert path.stat().st_mtime_ns == mtime and _tables(path) == tables
+    for group in stores.values():
+        assert all(item["state"] == "initialized" and item["up_to_date"] for item in group)
+    assert not app_db.exists() and not session_db.exists()
+    assert catalog_db.stat().st_mtime_ns == before_mtime, "GET 绝不能写目录库"
 
-    # 已存在的 app 库（另建指向它的域）报告 ready/up_to_date。
-    control.save_domain(
-        DomainRecord(
-            domain_id="dom-mig-ready",
-            name="就绪域",
-            domain_code="bank-mini",
-            catalog_db=str(catalog_db),
-            app_db=str(app_db),
-            session_db=str(session_db),
-            source_id="demo-domain",
-            principal_set="demo-bank",
-        )
-    )
-    ready = client.get("/api/control/runtime-migrations?domain_id=dom-mig-ready", headers=HEAD).json()[
-        "stores"
-    ]
-    assert all(item["state"] == "initialized" and item["up_to_date"] for item in ready["application"])
-    assert [item["component"] for item in ready["session"]] == ["session.store"]
-    assert ready["session"][0]["up_to_date"] is True
+    assert client.get("/api/control/runtime-migrations", headers=HEAD).status_code == 400
+    assert client.get("/api/control/runtime-migrations?domain_id=nope", headers=HEAD).status_code == 404
+    assert client.get("/api/control/runtime-migrations?domain_id=dom-mig", headers=BRANCH).status_code == 403
+    assert client.get("/api/control/runtime-migrations?domain_id=dom-mig").status_code == 401
 
-    missing_param = client.get("/api/control/runtime-migrations", headers=HEAD)
-    assert missing_param.status_code == 400
-    unknown = client.get("/api/control/runtime-migrations?domain_id=nope", headers=HEAD)
-    assert unknown.status_code == 404
+    # 篡改 Alembic 版本：GET 如实报告 up_to_date=False，且绝不替调用方恢复版本。
+    engine = make_platform_engine(pg_platform_url, poolclass=NullPool)
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE public.alembic_version SET version_num = '999_broken'"))
+        broken = client.get("/api/control/runtime-migrations?domain_id=dom-mig", headers=HEAD)
+        assert broken.status_code == 200
+        broken_stores = broken.json()["stores"]
+        assert all(not item["up_to_date"] for group in broken_stores.values() for item in group)
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT version_num FROM public.alembic_version")).scalar_one() == (
+                "999_broken"
+            )
+        with engine.begin() as conn:
+            conn.execute(
+                text("UPDATE public.alembic_version SET version_num = :head"),
+                {"head": expected_alembic_heads()[0]},
+            )
+    finally:
+        engine.dispose()

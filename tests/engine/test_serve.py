@@ -16,13 +16,14 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from app.engine.audit import SqliteAuditStore
-from app.engine.chat import SqliteChatStore
+from app.engine.audit import AuditStore
+from app.engine.chat import ChatStore
 from app.engine.semantic.bank_mini import semantic_catalog
 from app.engine.understanding.context import build_messages
 from app.llm.fake import FakeLLM
 from app.llm.protocol import Message
 from app.llm.replay import ReplayMiss
+from app.platform_db.namespace import namespace_for_locator
 from scripts import serve
 from scripts.demo_agent import QUESTION as AGENT_QUESTION
 from scripts.demo_query import AQ_001_QUESTION
@@ -333,15 +334,20 @@ def test_unknown_question_reports_error_without_leaking_prompt(env) -> None:
     assert "dimensions" not in text, "业务目录不得随错误消息泄出"
 
 
-def test_audit_and_chat_share_the_app_db(env) -> None:
+def test_audit_and_chat_share_the_pg_namespace(env) -> None:
     env.client.post("/api/ask", json={"question": AQ_001_QUESTION}, headers=HEAD).json()
-    audit = SqliteAuditStore(env.app_db)
-    chat = SqliteChatStore(env.app_db)
-    assert len(audit.runs()) == 1
-    assert len(chat.threads("head-office")) == 1
-    raw = env.app_db.read_bytes()
-    assert b"SELECT" not in raw
-    assert b"current_balnc_cny" not in raw
+    ns = namespace_for_locator(env.app_db)
+    audit = AuditStore(env.control_url, namespace=ns)
+    chat = ChatStore(env.control_url, namespace=ns)
+    try:
+        assert len(audit.runs()) == 1
+        assert len(chat.threads("head-office")) == 1
+        record = audit.runs()[0]
+        assert "SELECT" not in repr(record) and "current_balnc_cny" not in repr(record)
+    finally:
+        audit.close()
+        chat.close()
+    assert not env.app_db.exists() and not env.session_db.exists(), "运行库不再产生平台 SQLite 文件"
 
 
 def test_agent_route_and_tool_steps_are_visible_to_thread_owner(env) -> None:

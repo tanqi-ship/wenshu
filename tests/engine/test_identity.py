@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.api import create_app
 from app.api.errors import translate
-from app.engine.chat import SqliteChatStore
+from app.engine.chat import ChatStore
 from app.engine.control.models import WorkspaceMember, WorkspaceRecord
 from app.engine.datasource.connection import DataSourceConnectionService
 from app.engine.datasource.scan import DataSourceScanService
@@ -96,7 +96,7 @@ def test_identity_errors_map_to_stable_status() -> None:
 
 
 def _app(tmp_path, control_repo, identity=None):
-    chat = SqliteChatStore(tmp_path / "app.sqlite")
+    chat = ChatStore(control_repo.engine)
     chat.initialize()
     control = control_repo
     control.initialize()

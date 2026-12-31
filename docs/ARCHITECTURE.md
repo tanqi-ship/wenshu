@@ -68,6 +68,8 @@ S-1.2 已将控制面切到 PG：`ControlRepository`（SQLAlchemy Core 显式事
 
 关键约束：① `OntologyGraph` 与 `MetricDef` 通过显式映射绑定，发布前必须过表达式规范化等价、物理列存在和关系一致性校验，**不一致整笔拒发，不允许静默分叉**；本体草稿的 `certified` 标记保护人工修改不被自动重生成覆盖。② 引擎 B 的 AST 重写器与 L4 校验器代码独立，L4 只接收 SQL 字符串并自行重新解析；遇到递归 CTE 等无法证明权限安全的结构直接拒绝；PG RLS 仅作未来可选增强。③ 引擎层纯函数（编译、重写、L4、Scope）不 import LangChain/LangGraph 类型；pgvector 只是按 `catalog_revision` 隔离、可从平台 PG `catalog` schema 快照重建的索引，不是权威事实源。④ 向量检索只用于概念召回，码值/机构编码值级映射仍走精确匹配与登记别名（ADR-0002）。
 
+
+S-1.3 已将 `runtime` 仓储与探针切到 PG：`ChatStore`、`AuditStore` 与 `PgSessionStore` 分别读写 `runtime.chat_thread`/`chat_message`、`runtime.query_run`/`audit_event` 与 `runtime.clarification_sessions`，连接池复用 `control.engine`；`initialize()` 只读校验 Alembic 版本。由于基线表主键不带域维度，迁移 `20261231_0003` 为运行表增加 `namespace` 列并扩大会话表主键，过渡期用 `namespace_for_locator(存储标识)` 派生稳定命名空间，使同一 `StorageLayout` 重启后命中同一命名空间、不同域/测试实例互不串数据。`summarize_query_runs` 与 `/api/control/query-runs` 按 `layout.application_store`（缺省回落 `domain.app_db`）的命名空间聚合，`/api/control/runtime-migrations` 与各运行探针在 `postgresql_readonly=True` 会话中核对 `alembic_version` 与 `to_regclass`，不建库建表也不自动自愈。平台应用/会话 SQLite 文件与 `session/sqlite_store.py` 已退役（`catalog` 语义治理与物理目录 SQLite 留待 S-1.4）。
 ---
 
 ## 运行时持久化

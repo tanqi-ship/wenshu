@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from app.engine.agent import ReActAgent
-from app.engine.audit import SqliteAuditStore
+from app.engine.audit import AuditStore
 from app.engine.clarify.session import ClarificationService
 from app.engine.clarify.session.store import MemorySessionStore
 from app.engine.query import QueryService
@@ -52,11 +52,11 @@ def tools():
     )
 
 
-async def test_demo_replays_the_same_steps_and_blocks_semantic_drift() -> None:
+async def test_demo_replays_the_same_steps_and_blocks_semantic_drift(pg_platform_url) -> None:
     before = CASSETTE.read_bytes()
     player = ReplayLLM(CASSETTE, strict=True, autosave=False)
-    first = await run(player)
-    assert first == await run(player)
+    first = await run(player, database_url=pg_platform_url)
+    assert first == await run(player, database_url=pg_platform_url)
     assert first["route"] == "agent"
     assert first["status"] == "awaiting_question"
     assert first["result"] is None
@@ -153,10 +153,10 @@ async def test_replay_miss_surfaces_to_caller(tmp_path, tools, initial_intent) -
 
 @pytest.mark.parametrize("scope_allowed", [False, True])
 async def test_scope_gates_dispatch_and_agent_clarification_uses_session(
-    tmp_path, tools, scope_allowed
+    tmp_path, pg_platform_engine, tools, scope_allowed
 ) -> None:
     llm = FakeLLM([json.dumps(INITIAL), action("request_clarification", topic="dimension")])
-    audit = SqliteAuditStore(tmp_path / "audit.sqlite")
+    audit = AuditStore(pg_platform_engine)
     service = QueryService(
         ClarificationService(store=MemorySessionStore(), llm=llm),
         tools.catalogs.semantic,
@@ -186,14 +186,16 @@ async def test_scope_gates_dispatch_and_agent_clarification_uses_session(
     tools.executor.execute.assert_not_called()
 
 
-async def test_agent_cannot_execute_an_intent_with_changed_business_meaning(tmp_path, tools) -> None:
+async def test_agent_cannot_execute_an_intent_with_changed_business_meaning(
+    tmp_path, pg_platform_engine, tools
+) -> None:
     changed = {
         "metrics": ["贷款余额"],
         "time": {"grain": "month_end", "points": ["2026-01-31"]},
         "unresolved": [],
     }
     llm = FakeLLM([json.dumps(INITIAL), action("execute_intent", intent=changed)])
-    audit = SqliteAuditStore(tmp_path / "audit.sqlite")
+    audit = AuditStore(pg_platform_engine)
     tools.executor.execute.side_effect = AssertionError("改写后的 Intent 不得进入执行器")
     service = QueryService(
         ClarificationService(store=MemorySessionStore(), llm=llm),

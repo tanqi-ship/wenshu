@@ -12,9 +12,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.api import create_app
-from app.engine.audit import SqliteAuditStore
-from app.engine.chat import SqliteChatStore
-from app.engine.clarify.session import ClarificationService, SQLiteSessionStore
+from app.engine.audit import AuditStore
+from app.engine.chat import ChatStore
+from app.engine.clarify.session import ClarificationService, PgSessionStore
 from app.engine.execution import SQLiteExecutor
 from app.engine.principals import demo_principals
 from app.engine.query import QueryService
@@ -36,7 +36,7 @@ V2 = "bank-mini-v2"
 
 
 @pytest.fixture
-def env(tmp_path):
+def env(tmp_path, pg_platform_engine):
     business = tmp_path / "business.db"
     seed_business(business)
     catalog_db = tmp_path / "catalog.sqlite"
@@ -47,14 +47,13 @@ def env(tmp_path):
         SqlitePhysicalRepository(catalog_db),
         source_id="demo-domain",
     )
-    app_db = tmp_path / "app.sqlite"
-    chat = SqliteChatStore(app_db)
+    chat = ChatStore(pg_platform_engine, namespace="api-gov-test")
     chat.initialize()
-    audit = SqliteAuditStore(app_db)
+    audit = AuditStore(pg_platform_engine, namespace="api-gov-test")
     audit.initialize()
     service = QueryService(
         ClarificationService(
-            store=SQLiteSessionStore(tmp_path / "session.sqlite"),
+            store=PgSessionStore(pg_platform_engine, namespace="api-gov-test"),
             llm=CassetteChain(DEFAULT_CASSETTES),
             max_rounds=2,
         ),

@@ -15,6 +15,7 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine, make_url
+from sqlalchemy.exc import ArgumentError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ALEMBIC_INI_PATH = REPO_ROOT / "alembic.ini"
@@ -92,3 +93,25 @@ def check_platform_schema_ready(engine: Engine) -> str:
             "请执行 uv run alembic upgrade head（或核对是否连错平台库）。"
         )
     return actual[0]
+
+
+def open_platform_engine(target: Engine | str | None = None) -> tuple[Engine, bool]:
+    """统一打开/接管平台 PG Engine，返回 ``(engine, owns_engine)``。
+
+    接受已有 PG ``Engine``（调用方拥有，不重复建池）或 PostgreSQL URL/None；
+    SQLite URL、``Path``、``:memory:`` 或非 PG Engine 一律抛 ``ValueError``。
+    """
+    if isinstance(target, Engine):
+        if target.dialect.name != "postgresql":
+            raise ValueError(f"平台库 Engine 必须是 PostgreSQL，当前为 {target.dialect.name!r}。")
+        return target, False
+    if isinstance(target, Path):
+        raise ValueError("平台库只接受 PostgreSQL URL 或 Engine，不接受文件 Path。")
+    raw = target.strip() if isinstance(target, str) else ""
+    if raw.startswith(("sqlite:", "file:")) or raw == ":memory:":
+        raise ValueError(f"平台库只支持 PostgreSQL（postgresql+psycopg://），当前为 {raw!r}。")
+    try:
+        engine = make_platform_engine(raw or None)
+    except (ArgumentError, ValueError) as exc:
+        raise ValueError(f"平台库 URL 无效：{exc}") from exc
+    return engine, True

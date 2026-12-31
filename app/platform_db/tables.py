@@ -496,9 +496,15 @@ chat_thread = sa.Table(
     sa.Column("title", sa.Text(), nullable=False),
     sa.Column("created_at", sa.String(), nullable=False),
     sa.Column("updated_at", sa.String(), nullable=False),
+    sa.Column("namespace", sa.String(), nullable=False, server_default="default"),
     schema=RUNTIME_SCHEMA,
 )
-sa.Index("ix_chat_thread_owner", chat_thread.c.owner_key, chat_thread.c.updated_at)
+sa.Index(
+    "ix_chat_thread_namespace_owner",
+    chat_thread.c.namespace,
+    chat_thread.c.owner_key,
+    chat_thread.c.updated_at,
+)
 
 chat_message = sa.Table(
     "chat_message",
@@ -533,9 +539,11 @@ query_run = sa.Table(
     sa.Column("truncated", sa.Boolean(), nullable=False, server_default=sa.false()),
     sa.Column("elapsed_ms", sa.Integer(), nullable=False, server_default="0"),
     sa.Column("note", sa.Text(), nullable=False, server_default=""),
+    sa.Column("namespace", sa.String(), nullable=False, server_default="default"),
     schema=RUNTIME_SCHEMA,
 )
 sa.Index("query_run_session", query_run.c.session_id)
+sa.Index("ix_query_run_namespace_run", query_run.c.namespace, query_run.c.run_id)
 
 audit_event = sa.Table(
     "audit_event",
@@ -551,10 +559,11 @@ audit_event = sa.Table(
 clarification_sessions = sa.Table(
     "clarification_sessions",
     metadata,
+    sa.Column("namespace", sa.String(), nullable=False, server_default="default"),
     sa.Column("owner_key", sa.String(), nullable=False),
     sa.Column("session_id", sa.String(), nullable=False),
     sa.Column("version", sa.Integer(), nullable=False),
     sa.Column("payload", sa.Text(), nullable=False),
-    sa.PrimaryKeyConstraint("owner_key", "session_id", name="pk_clarification_sessions"),
+    sa.PrimaryKeyConstraint("namespace", "owner_key", "session_id", name="pk_clarification_sessions"),
     schema=RUNTIME_SCHEMA,
 )

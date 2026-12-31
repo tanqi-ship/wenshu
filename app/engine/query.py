@@ -8,7 +8,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Literal
 
 from app.engine.agent import ReActAgent
-from app.engine.audit import QueryRun, SqliteAuditStore, scope_digest, sql_digest
+from app.engine.audit import AuditStore, QueryRun, scope_digest, sql_digest
 from app.engine.compiler import compile_sql
 from app.engine.compiler.errors import CompileError
 from app.engine.coverage import route_compile_failure
@@ -71,7 +71,7 @@ class QueryService:
     executor: ReadOnlyExecutor
     #: 可选审计存储。不传则行为与以前完全一致；传了则每次运行都留痕，
     #: 包括被拒绝和校验失败的——只记成功的审计等于没有审计。
-    audit: SqliteAuditStore | None = None
+    audit: AuditStore | None = None
     agent: ReActAgent | None = None
     #: 当次业务域的 SQL 方言与校验/时间策略；不依赖“默认像银行”的隐式行为。
     dialect: str = "sqlite"

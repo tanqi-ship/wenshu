@@ -25,9 +25,9 @@ from app.api import create_app
 from app.api.explore import register_exploration
 from app.config import Settings
 from app.engine.agent import ReActAgent
-from app.engine.audit import SqliteAuditStore
-from app.engine.chat import SqliteChatStore
-from app.engine.clarify.session import ClarificationService, SQLiteSessionStore
+from app.engine.audit import AuditStore
+from app.engine.chat import ChatStore
+from app.engine.clarify.session import ClarificationService, PgSessionStore
 from app.engine.control import (
     ControlError,
     ControlRepository,
@@ -56,6 +56,7 @@ from app.engine.semantic.repository import SqliteSemanticRepository
 from app.llm.factory import build_llm
 from app.llm.protocol import Completion, LLMClient, Message
 from app.llm.replay import ReplayLLM, ReplayMiss
+from app.platform_db.namespace import namespace_for_locator
 from scripts.bootstrap_demo import DEFAULT_REVISION, SOURCE_ID, bootstrap
 from scripts.demo_agent import CASSETTE
 from scripts.demo_agent import QUESTION as AGENT_QUESTION
@@ -175,14 +176,14 @@ def build_app(
     if governance.current_revision() is None and bootstrap(catalog_db) != 0:
         raise RuntimeError("语义目录初始化失败。")
     catalogs = load_runtime_catalogs(catalog_db, source_id=SOURCE_ID)
-    chat = SqliteChatStore(app_db)
+    chat = ChatStore(control.engine, namespace=namespace_for_locator(app_db))
     chat.initialize()
-    audit = SqliteAuditStore(app_db)
+    audit = AuditStore(control.engine, namespace=namespace_for_locator(app_db))
     audit.initialize()
     llm = real_llm if real_llm is not None else CassetteChain(cassettes)
     service = QueryService(
         ClarificationService(
-            store=SQLiteSessionStore(session_db),
+            store=PgSessionStore(control.engine, namespace=namespace_for_locator(session_db)),
             llm=llm,
             max_rounds=max_rounds,
             prompt_profile=BANK_MINI_DOMAIN.prompt_profile,
@@ -265,14 +266,14 @@ def build_chinook_app(
         missing = [str(path) for path in cassettes if not path.is_file()]
         if missing:
             raise RuntimeError("Chinook 回放 cassette 不存在：" + "、".join(missing))
-    chat = SqliteChatStore(app_db)
+    chat = ChatStore(control.engine, namespace=namespace_for_locator(app_db))
     chat.initialize()
-    audit = SqliteAuditStore(app_db)
+    audit = AuditStore(control.engine, namespace=namespace_for_locator(app_db))
     audit.initialize()
     llm = real_llm if real_llm is not None else CassetteChain(cassettes)
     service = QueryService(
         ClarificationService(
-            store=SQLiteSessionStore(session_db),
+            store=PgSessionStore(control.engine, namespace=namespace_for_locator(session_db)),
             llm=llm,
             max_rounds=max_rounds,
             prompt_profile=CHINOOK_DOMAIN.prompt_profile,
@@ -408,8 +409,6 @@ def build_registered_app(
     control.initialize()
     layout = control.storage_layout(domain.domain_id, connection.dsn)
     catalog_db = Path(layout.catalog_store)
-    app_db = Path(layout.application_store)
-    session_db = Path(layout.session_store)
     business_db = Path(layout.business_store)
     governance = SemanticGovernance(
         SqliteSemanticRepository(catalog_db),
@@ -429,14 +428,14 @@ def build_registered_app(
             executor.execute("SELECT 1 AS ok")
         except ExecutionError as exc:
             raise RuntimeError(f"数据源 {connection.source_id} 不可用（{exc.code}）。") from exc
-    chat = SqliteChatStore(app_db)
+    chat = ChatStore(control.engine, namespace=namespace_for_locator(layout.application_store))
     chat.initialize()
-    audit = SqliteAuditStore(app_db)
+    audit = AuditStore(control.engine, namespace=namespace_for_locator(layout.application_store))
     audit.initialize()
     llm = real_llm if real_llm is not None else CassetteChain(cassettes)
     service = QueryService(
         ClarificationService(
-            store=SQLiteSessionStore(session_db),
+            store=PgSessionStore(control.engine, namespace=namespace_for_locator(layout.session_store)),
             llm=llm,
             max_rounds=max_rounds,
             prompt_profile=spec.prompt_profile,

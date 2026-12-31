@@ -11,8 +11,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.api.explore import register_exploration
-from app.engine.audit import SqliteAuditStore
-from app.engine.chat import SqliteChatStore
+from app.engine.audit import AuditStore
+from app.engine.chat import ChatStore
 from app.engine.execution import QueryRows
 from app.engine.explore_sql import ExploreDenied, validate_candidate
 from app.engine.identity import LocalIdentityProvider
@@ -135,13 +135,13 @@ def test_sales_cannot_fan_out_invoice(semantic, physical):
     assert (denied.value.scope_index, denied.value.join_index) == (1, 1)
 
 
-def test_exploration_chat_boundary(tmp_path, semantic, physical, keys, caplog):
+def test_exploration_chat_boundary(tmp_path, pg_platform_engine, semantic, physical, keys, caplog):
     repo = SimpleNamespace(load=lambda revision: semantic)
     store = SimpleNamespace(load_tables=lambda source: physical, load_keys=lambda source: keys)
     governance = SimpleNamespace(repository=repo, physical=store, source_id=SOURCE)
-    chat = SqliteChatStore(tmp_path / "app.sqlite")
+    chat = ChatStore(pg_platform_engine, namespace="explore-test")
     chat.initialize()
-    audit = SqliteAuditStore(tmp_path / "app.sqlite")
+    audit = AuditStore(pg_platform_engine, namespace="explore-test")
     audit.initialize()
     calls = []
 
@@ -355,14 +355,21 @@ def test_rank_filter_in_join_on_is_rejected(semantic, physical):
 )
 @pytest.mark.parametrize("retry_with_valid_sql", [True, False])
 def test_join_validation_gets_one_bounded_repair_attempt(
-    invalid_on_predicate, expected_reason, retry_with_valid_sql, tmp_path, semantic, physical, keys
+    invalid_on_predicate,
+    expected_reason,
+    retry_with_valid_sql,
+    tmp_path,
+    pg_platform_engine,
+    semantic,
+    physical,
+    keys,
 ):
     repo = SimpleNamespace(load=lambda revision: semantic)
     store = SimpleNamespace(load_tables=lambda source: physical, load_keys=lambda source: keys)
     governance = SimpleNamespace(repository=repo, physical=store, source_id=SOURCE)
-    chat = SqliteChatStore(tmp_path / "app.sqlite")
+    chat = ChatStore(pg_platform_engine, namespace="explore-test")
     chat.initialize()
-    audit = SqliteAuditStore(tmp_path / "app.sqlite")
+    audit = AuditStore(pg_platform_engine, namespace="explore-test")
     audit.initialize()
     invalid_sql = COMPLEX.replace(
         "SELECT * FROM artist_ranks WHERE artist_rank<=3",

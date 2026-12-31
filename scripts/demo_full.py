@@ -11,10 +11,11 @@ from tempfile import TemporaryDirectory
 
 from httpx import ASGITransport, AsyncClient
 
-from app.engine.audit import SqliteAuditStore
+from app.engine.audit import AuditStore
 from app.engine.principals import Principal, PrincipalRegistry
 from app.engine.scope import Scope
 from app.engine.semantic.bank_mini import ORG_TABLE, TABLE
+from app.platform_db.namespace import namespace_for_locator
 from scripts.demo_agent import CASSETTE as RANKING_CASSETTE
 from scripts.demo_agent import QUESTION as AGENT_QUESTION
 from scripts.demo_mcp import INTENT as MCP_INTENT
@@ -86,7 +87,7 @@ async def _query_mcp(catalog_db: Path, business_db: Path) -> dict:
     return response.structuredContent
 
 
-async def run() -> dict:
+async def run(*, database_url: str | None = None) -> dict:
     with TemporaryDirectory(prefix="wenshu-full-demo-") as temporary:
         directory = Path(temporary)
         catalog_db = directory / "catalog.sqlite"
@@ -103,6 +104,7 @@ async def run() -> dict:
                 business_db=business_db,
                 cassettes=(RANKING_CASSETTE, ROOT / AQ_001_CASSETTE),
                 principals=principals,
+                control_url=database_url,
             )
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://demo", headers={"X-Principal": PRINCIPAL}
@@ -119,7 +121,7 @@ async def run() -> dict:
         if (mcp["catalog_revision"], mcp["result"]) != (updated["catalog_revision"], updated["result"]):
             raise RuntimeError("发布后聊天和 MCP 的查询版本或结果不一致。")
 
-        audit = SqliteAuditStore(app_db)
+        audit = AuditStore(database_url, namespace=namespace_for_locator(app_db))
         queries = []
         for answer, route, status in (
             (compiler, "compiler", "answered"),

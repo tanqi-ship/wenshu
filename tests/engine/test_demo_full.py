@@ -1,8 +1,8 @@
 from scripts.demo_full import run
 
 
-async def test_full_demo_covers_governance_chat_routes_audit_and_mcp():
-    result = await run()
+async def test_full_demo_covers_governance_chat_routes_audit_and_mcp(pg_platform_url):
+    result = await run(database_url=pg_platform_url)
 
     assert result["mode"] == "replay"
     assert result["catalog"]["initial_revision"] == "bank-mini-v1"

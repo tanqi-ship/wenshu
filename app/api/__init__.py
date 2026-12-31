@@ -28,7 +28,7 @@ from app.api.governance import register_governance_routes
 from app.api.health import register_health_routes
 from app.api.scans import register_scan_routes
 from app.engine.audit import AuditRecord
-from app.engine.chat import ChatError, ChatThread, SqliteChatStore, title_from
+from app.engine.chat import ChatError, ChatStore, ChatThread, title_from
 from app.engine.clarify.session import SessionResult
 from app.engine.clarify.session.errors import SessionError
 from app.engine.compiler.errors import CompileError
@@ -138,7 +138,7 @@ class AskResponse(BaseModel):
 def create_app(
     *,
     service: QueryService,
-    chat: SqliteChatStore,
+    chat: ChatStore,
     principals: PrincipalRegistry,
     catalog_revision: str,
     governance: SemanticGovernance | None = None,

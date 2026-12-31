@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlalchemy as sa
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
@@ -14,6 +15,7 @@ from app.engine.migration import MigrationError
 from app.engine.principals import PrincipalError
 from app.engine.query_run_status import empty_status_counts, summarize_query_runs
 from app.engine.runtime_migrations import inspect_runtime_stores
+from app.platform_db.namespace import namespace_for_locator
 
 
 def register_control_plane_routes(
@@ -271,34 +273,21 @@ def register_control_plane_routes(
 
     @app.get("/api/control/runtime-migrations")
     def runtime_migrations(request: Request):
-        """按目标域的 StorageLayout 只读查看目录/应用/会话库迁移状态（不触发建表）。"""
+        """只读查看平台 PG 上各逻辑组件的 Alembic 版本与核心表状态（不触发建表）。"""
         govern(request)
         domain_id = request.query_params.get("domain_id", "").strip()
         if not domain_id:
             raise ControlError("INPUT_INVALID", "domain_id 不能为空。")
-        item = control.domain(domain_id)
-        layout = control.stored_storage_layout(domain_id)
-        catalog_store = layout.catalog_store if layout is not None else item.catalog_db
-        app_store = layout.application_store if layout is not None else item.app_db
-        session_store = layout.session_store if layout is not None else item.session_db
+        control.domain(domain_id)
         try:
-            stores = inspect_runtime_stores(
-                catalog_store=catalog_store,
-                application_store=app_store,
-                session_store=session_store,
-            )
-        except MigrationError as exc:
-            code = (
-                "SCHEMA_VERSION_UNSUPPORTED"
-                if exc.code == "SCHEMA_VERSION_UNSUPPORTED"
-                else "CONTROL_STORAGE_ERROR"
-            )
-            raise ControlError(code, str(exc)) from exc
+            stores = inspect_runtime_stores(control.engine)
+        except (MigrationError, sa.exc.SQLAlchemyError) as exc:
+            raise ControlError("CONTROL_STORAGE_ERROR", "平台存储状态检查失败。") from exc
         return {"domain_id": domain_id, "stores": stores}
 
     @app.get("/api/control/query-runs")
     def query_runs(request: Request):
-        """跨域查询运行状态只读索引：按 StorageLayout 读各域 app.sqlite，不在问数热路径双写。"""
+        """跨域查询运行状态只读索引：按 StorageLayout 的逻辑标识读平台 PG 对应命名空间。"""
         govern(request)
         domain_id = request.query_params.get("domain_id", "").strip()
         raw_limit = request.query_params.get("limit", "20")
@@ -316,7 +305,9 @@ def register_control_plane_routes(
         for item in targets:
             layout = control.stored_storage_layout(item.domain_id)
             app_store = layout.application_store if layout is not None else item.app_db
-            summary = summarize_query_runs(app_store, limit=limit)
+            summary = summarize_query_runs(
+                control.engine, namespace=namespace_for_locator(app_store), limit=limit
+            )
             total_runs += summary["total_runs"]
             for status, count in summary["by_status"].items():
                 by_status[status] = by_status.get(status, 0) + count

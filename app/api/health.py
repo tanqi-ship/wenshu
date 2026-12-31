@@ -4,16 +4,13 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
-from pathlib import Path
-from typing import Any
 
+import sqlalchemy as sa
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
-from sqlalchemy import text
+from sqlalchemy.engine import Engine
 
-from app.engine.audit import AUDIT_MIGRATION_SPEC
-from app.engine.chat import CHAT_MIGRATION_SPEC, SqliteChatStore
-from app.engine.clarify.session.sqlite_store import SESSION_MIGRATION_SPEC
+from app.engine.chat import ChatStore
 from app.engine.control.repository import ControlRepository
 from app.engine.migration import inspect_component
 from app.engine.semantic.governance import SemanticGovernance
@@ -22,20 +19,22 @@ from app.engine.semantic.repository import SEMANTIC_MIGRATION_SPEC
 from app.platform_db.engine import check_platform_schema_ready
 
 
-def _component_ready(path: str | Path, spec: Any) -> bool:
-    info = inspect_component(path, spec)
-    return info["state"] == "initialized" and info["up_to_date"] is True
+def _pg_tables_ready(engine: Engine, tables: tuple[str, ...]) -> bool:
+    """在只读会话里核对 Alembic 版本与指定表存在；任何异常都返回 False。"""
+    try:
+        check_platform_schema_ready(engine)
+        with engine.connect().execution_options(postgresql_readonly=True) as conn:
+            for full_name in tables:
+                found = conn.execute(sa.text("SELECT to_regclass(:tbl)"), {"tbl": full_name}).scalar()
+                if found is None:
+                    return False
+        return True
+    except Exception:
+        return False
 
 
 def _control_ready(control: ControlRepository) -> bool:
-    try:
-        check_platform_schema_ready(control.engine)
-        with control.engine.connect().execution_options(postgresql_readonly=True) as conn:
-            return bool(
-                conn.execute(text("SELECT to_regclass('control.control_audit_log') IS NOT NULL")).scalar()
-            )
-    except Exception:
-        return False
+    return _pg_tables_ready(control.engine, ("control.control_audit_log",))
 
 
 def _catalog_pointer_ready(governance: SemanticGovernance, active_revision: str) -> bool:
@@ -51,21 +50,11 @@ def evaluate_readiness(
     app: FastAPI,
     *,
     control: ControlRepository | None,
-    chat: SqliteChatStore,
+    chat: ChatStore,
     governance: SemanticGovernance | None,
 ) -> dict[str, bool]:
     """逐项只读检查运行依赖；任一异常只把该项标为 False，绝不向探针响应泄露路径或异常文本。"""
-
     active_service, active_revision = app.state.active_query
-    session_path: Path | None = None
-    audit_path: Path | None = None
-    store = getattr(getattr(active_service, "clarification", None), "store", None)
-    raw_session_path = getattr(store, "path", None)
-    if isinstance(raw_session_path, Path):
-        session_path = raw_session_path
-    raw_audit_path = getattr(getattr(active_service, "audit", None), "path", None)
-    if isinstance(raw_audit_path, Path):
-        audit_path = raw_audit_path
 
     checks: dict[str, bool] = {}
     try:
@@ -83,29 +72,37 @@ def evaluate_readiness(
             checks["catalog_store"] = True
         else:
             checks["catalog_store"] = (
-                _component_ready(governance.path, SEMANTIC_MIGRATION_SPEC)
-                and _component_ready(governance.path, PHYSICAL_MIGRATION_SPEC)
+                inspect_component(governance.path, SEMANTIC_MIGRATION_SPEC)["up_to_date"] is True
+                and inspect_component(governance.path, PHYSICAL_MIGRATION_SPEC)["up_to_date"] is True
                 and _catalog_pointer_ready(governance, active_revision)
             )
     except Exception:
         checks["catalog_store"] = False
 
     try:
-        checks["chat_store"] = _component_ready(chat.path, CHAT_MIGRATION_SPEC)
+        checks["chat_store"] = _pg_tables_ready(chat.engine, ("runtime.chat_thread", "runtime.chat_message"))
     except Exception:
         checks["chat_store"] = False
 
     try:
-        checks["audit_store"] = (
-            True if audit_path is None else _component_ready(audit_path, AUDIT_MIGRATION_SPEC)
-        )
+        audit = getattr(active_service, "audit", None)
+        audit_engine = getattr(audit, "engine", None)
+        if audit is None or not isinstance(audit_engine, Engine):
+            checks["audit_store"] = True
+        else:
+            checks["audit_store"] = _pg_tables_ready(
+                audit_engine, ("runtime.query_run", "runtime.audit_event")
+            )
     except Exception:
         checks["audit_store"] = False
 
     try:
-        checks["session_store"] = (
-            True if session_path is None else _component_ready(session_path, SESSION_MIGRATION_SPEC)
-        )
+        store = getattr(getattr(active_service, "clarification", None), "store", None)
+        session_engine = getattr(store, "engine", None)
+        if store is None or not isinstance(session_engine, Engine):
+            checks["session_store"] = True
+        else:
+            checks["session_store"] = _pg_tables_ready(session_engine, ("runtime.clarification_sessions",))
     except Exception:
         checks["session_store"] = False
     return checks
@@ -115,12 +112,12 @@ def register_health_routes(
     app: FastAPI,
     *,
     control: ControlRepository | None,
-    chat: SqliteChatStore,
+    chat: ChatStore,
     governance: SemanticGovernance | None,
 ) -> None:
     @app.get("/api/health")
     def health() -> dict[str, str]:
-        # 存活探针只证明进程能响应 HTTP；不因数据库短暂忙锁触发重启循环。
+        # 存活探针只证明进程能响应 HTTP；不因数据库短暂故障触发重启。
         return {"status": "ok"}
 
     @app.get("/api/ready")

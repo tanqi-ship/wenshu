@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from app.engine.clarify.session import ClarificationService, SessionError, SQLiteSessionStore
+from app.engine.clarify.session import ClarificationService, PgSessionStore, SessionError
 from app.engine.compiler import CompileError, compile_sql
 from app.engine.scope import RowPolicy, Scope
 from app.engine.semantic.bank_mini import TABLE, semantic_catalog, validation_catalog
@@ -20,21 +20,20 @@ CASES = yaml.safe_load(Path("tests/fixtures/clarification_session/cases.yaml").r
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c["id"])
-async def test_independent_fixed_replay(case, tmp_path, monkeypatch):
+async def test_independent_fixed_replay(case, tmp_path, monkeypatch, pg_platform_engine):
     def forbidden(*args, **kwargs):
         pytest.fail("只允许离线固定回放")
 
     monkeypatch.setattr("app.llm.real.OpenAICompatLLM.__init__", forbidden)
     assert case["provenance"] == "handwritten_fixture" and case["why_hard"]
-    path = tmp_path / "sessions.db"
     llm = ReplayLLM(case["start_cassette"], inner=None, strict=True)
-    s = ClarificationService(store=SQLiteSessionStore(path), llm=llm)
+    s = ClarificationService(store=PgSessionStore(pg_platform_engine), llm=llm)
     result = await s.start(case["question"], semantic_catalog(), owner_key="alice", catalog_revision="v1")
     assert result.status == case["expected_start"]
     assert (llm.hits, llm.misses) == (1, 0)
     for step in case["replies"]:
         llm = ReplayLLM(step["cassette"], inner=None, strict=True)
-        s = ClarificationService(store=SQLiteSessionStore(path), llm=llm)
+        s = ClarificationService(store=PgSessionStore(pg_platform_engine), llm=llm)
         result = await s.reply(
             result.session_id,
             step["answer"],

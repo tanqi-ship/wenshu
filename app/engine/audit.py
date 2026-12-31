@@ -1,91 +1,39 @@
-"""查询运行与审计事件的应用库存储（``app.sqlite``）。
+"""查询运行与审计事件存储（ADR-0020 第 4 条；S-1.3 起落平台 PostgreSQL ``runtime`` schema）。
 
-ADR-0020 第 4 条：每个查询运行绑定 ``catalog_revision``、当次 ``Scope`` 摘要、
-路由和校验结果；**权限原文和敏感结果遵循最小留存原则**。
+每个查询运行绑定 ``catalog_revision``、当次 ``Scope`` 摘要、路由和校验结果，遵循最小留存：
 
-因此这里刻意不存三样东西：
-
-* **Scope 原文**——它含机构编码等权限值，只存 sha256 摘要
-* **SQL 原文**——``WHERE`` 里带权限谓词，存它等于把权限原文抄进审计库，只存摘要
+* **Scope 原文**——只存 sha256 摘要
+* **SQL 原文**——只存摘要
 * **结果数据行**——只存 ``row_count`` 与 ``truncated``
 
-摘要不可逆，所以审计能回答"这次查询用的是哪个版本、哪份权限、结果多少行"，
-但不能反推出权限值或业务数据。需要复查 SQL 原文时由受控环境另行记录，不在本轮。
-
-与目录库分开：``catalog.sqlite`` 存语义与物理目录，``app.sqlite`` 存运行轨迹。
-两者不共用文件，避免审计写入与语义发布互相阻塞。
+S-1 起平台审计数据统一存入平台 PG ``runtime.query_run`` / ``runtime.audit_event``，
+按 ``namespace``（逻辑存储命名空间）隔离；DDL 只由 Alembic 管理。
 """
 
 from __future__ import annotations
 
 import json
-import sqlite3
-from contextlib import closing
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from hashlib import sha256
-from pathlib import Path
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
-from app.engine.migration import (
-    ComponentSpec,
-    MigrationError,
-    MigrationStep,
-    meta_version_reader,
-    run_migrations,
+import sqlalchemy as sa
+from sqlalchemy.engine import Engine
+
+from app.platform_db import tables as pt
+from app.platform_db.engine import (
+    PlatformDatabaseUnavailableError,
+    PlatformSchemaNotReadyError,
+    check_platform_schema_ready,
+    open_platform_engine,
 )
+from app.platform_db.namespace import DEFAULT_NAMESPACE
 
 if TYPE_CHECKING:
     from app.engine.scope import Scope
 
-SCHEMA_VERSION = 1
-# 共用 app.sqlite 时 meta 表也共用，版本 key 必须带模块前缀，否则与聊天存储互相误判。
-_META_KEY = "audit_schema_version"
-
-_DDL = (
-    """
-    CREATE TABLE IF NOT EXISTS meta (
-        key   TEXT PRIMARY KEY,
-        value TEXT NOT NULL
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS query_run (
-        run_id           INTEGER PRIMARY KEY AUTOINCREMENT,
-        session_id       TEXT NOT NULL,
-        owner_key        TEXT NOT NULL,
-        catalog_revision TEXT NOT NULL,
-        scope_digest     TEXT NOT NULL,
-        route            TEXT NOT NULL,
-        status           TEXT NOT NULL,
-        validation_codes TEXT NOT NULL DEFAULT '[]',
-        sql_digest       TEXT NOT NULL DEFAULT '',
-        row_count        INTEGER NOT NULL DEFAULT 0,
-        truncated        INTEGER NOT NULL DEFAULT 0,
-        elapsed_ms       INTEGER NOT NULL DEFAULT 0,
-        note             TEXT NOT NULL DEFAULT ''
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS audit_event (
-        seq    INTEGER PRIMARY KEY AUTOINCREMENT,
-        run_id INTEGER NOT NULL REFERENCES query_run(run_id),
-        kind   TEXT NOT NULL,
-        detail TEXT NOT NULL DEFAULT ''
-    )
-    """,
-    """
-    CREATE INDEX IF NOT EXISTS query_run_session ON query_run (session_id)
-    """,
-)
-AUDIT_MIGRATION_SPEC = ComponentSpec(
-    name="app.audit",
-    target_version=SCHEMA_VERSION,
-    steps=(MigrationStep(1, "audit_tables", statements=_DDL),),
-    detect_version=meta_version_reader(_META_KEY),
-    meta_key=_META_KEY,
-)
-
-#: 本轮只有路由 A（确定性编译器）。路由 B 属 M8，届时在此登记新值。
 ROUTES = frozenset({"compiler", "agent", "explore"})
 STATUSES = frozenset(
     {"answered", "rejected", "clarified", "validation_failed", "compile_failed", "execution_failed"}
@@ -103,11 +51,7 @@ def _fail(code: str, message: str) -> NoReturn:
 
 
 def scope_digest(scope: Scope) -> str:
-    """权限摘要。覆盖表、列与行级策略**含取值**，但只输出不可逆哈希。
-
-    排序后再哈希：同一份权限不论登记顺序如何都得到同一摘要，否则审计里
-    会出现"看起来换了权限、其实没换"的假变化。
-    """
+    """权限摘要。覆盖表、列与行级策略**含取值**，但只输出不可逆哈希。"""
     payload = {
         "tables": sorted(scope.tables),
         "columns": {key: sorted(value) for key, value in sorted(scope.columns.items())},
@@ -142,7 +86,6 @@ class QueryRun:
     sql_digest: str = ""
     row_count: int = 0
     truncated: bool = False
-    #: 只读执行的耗时（毫秒）。不含模型与编译时间，也不敏感。
     elapsed_ms: int = 0
     note: str = ""
 
@@ -154,28 +97,57 @@ class AuditRecord:
     events: tuple[dict[str, object], ...] = field(default_factory=tuple)
 
 
-class SqliteAuditStore:
-    """``app.sqlite`` 的查询运行与审计事件仓储。"""
+class AuditStore:
+    """平台 PostgreSQL ``runtime`` schema 的查询运行与审计事件仓储。"""
 
-    def __init__(self, path: Path | str) -> None:
-        self.path = Path(path)
+    def __init__(
+        self,
+        target: Engine | str | None = None,
+        *,
+        namespace: str = DEFAULT_NAMESPACE,
+    ) -> None:
+        try:
+            self._engine, self._owns_engine = open_platform_engine(target)
+        except ValueError as exc:
+            _fail("INPUT_INVALID", str(exc))
+        if not namespace.strip():
+            _fail("INPUT_INVALID", "namespace 不能为空。")
+        self.namespace = namespace
+        self.database_url = self._engine.url.render_as_string(hide_password=True)
 
-    def _connect(self) -> sqlite3.Connection:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(self.path, timeout=5.0)
-        connection.execute("PRAGMA foreign_keys = ON")
-        connection.row_factory = sqlite3.Row
-        return connection
+    @property
+    def engine(self) -> Engine:
+        return self._engine
+
+    def close(self) -> None:
+        if self._owns_engine:
+            self._engine.dispose()
+
+    @contextmanager
+    def _connection(self, *, write: bool = False) -> Iterator[sa.Connection]:
+        try:
+            if write:
+                with self._engine.begin() as conn:
+                    yield conn
+            else:
+                with self._engine.connect() as conn:
+                    yield conn
+        except AuditError:
+            raise
+        except sa.exc.SQLAlchemyError as exc:
+            raise AuditError("AUDIT_STORAGE_ERROR", "查询审计读写失败。") from exc
 
     def initialize(self) -> None:
-        with closing(self._connect()) as db:
-            try:
-                run_migrations(db, AUDIT_MIGRATION_SPEC)
-            except MigrationError as exc:
-                _fail(exc.code, str(exc))
+        """只读校验平台 Alembic 版本；绝不建表或写元数据。"""
+        try:
+            check_platform_schema_ready(self._engine)
+        except PlatformDatabaseUnavailableError as exc:
+            raise AuditError("AUDIT_STORAGE_ERROR", "平台库连接或只读检查失败。") from exc
+        except PlatformSchemaNotReadyError as exc:
+            raise AuditError("SCHEMA_VERSION_UNSUPPORTED", str(exc)) from exc
 
     def record(self, run: QueryRun, *, events: tuple[tuple[str, str], ...] = ()) -> int:
-        """写入一次运行，返回 ``run_id``。校验失败也要留痕，否则审计只看得到成功。"""
+        """写入一次运行与当次事件，返回 ``run_id``。校验失败也要留痕。"""
         if run.route not in ROUTES:
             _fail("RUN_INVALID", f"未知路由：{run.route!r}。")
         if run.status not in STATUSES:
@@ -187,69 +159,86 @@ class SqliteAuditStore:
             _fail("RUN_INVALID", "行数不能为负。")
         if run.elapsed_ms < 0:
             _fail("RUN_INVALID", "耗时不能为负。")
-        self.initialize()
-        with closing(self._connect()) as db, db:
-            cursor = db.execute(
-                "INSERT INTO query_run (session_id, owner_key, catalog_revision, scope_digest,"
-                " route, status, validation_codes, sql_digest, row_count, truncated, elapsed_ms, note)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    run.session_id,
-                    run.owner_key,
-                    run.catalog_revision,
-                    run.scope_digest,
-                    run.route,
-                    run.status,
-                    json.dumps(list(run.validation_codes), ensure_ascii=False),
-                    run.sql_digest,
-                    run.row_count,
-                    int(run.truncated),
-                    run.elapsed_ms,
-                    run.note,
-                ),
+        values = {
+            "session_id": run.session_id,
+            "owner_key": run.owner_key,
+            "catalog_revision": run.catalog_revision,
+            "scope_digest": run.scope_digest,
+            "route": run.route,
+            "status": run.status,
+            "validation_codes": json.dumps(list(run.validation_codes), ensure_ascii=False),
+            "sql_digest": run.sql_digest,
+            "row_count": run.row_count,
+            "truncated": bool(run.truncated),
+            "elapsed_ms": run.elapsed_ms,
+            "note": run.note,
+            "namespace": self.namespace,
+        }
+        with self._connection(write=True) as conn:
+            run_id = int(
+                conn.execute(
+                    pt.query_run.insert().values(**values).returning(pt.query_run.c.run_id)
+                ).scalar_one()
             )
-            run_id = int(cursor.lastrowid)
-            db.executemany(
-                "INSERT INTO audit_event (run_id, kind, detail) VALUES (?, ?, ?)",
-                ((run_id, kind, detail) for kind, detail in events),
-            )
+            if events:
+                conn.execute(
+                    pt.audit_event.insert(),
+                    [{"run_id": run_id, "kind": kind, "detail": detail} for kind, detail in events],
+                )
             return run_id
 
     def event(self, run_id: int, kind: str, detail: str = "") -> None:
         """追加一条审计事件。``detail`` 不得写入权限原文或结果数据。"""
         if not kind.strip():
             _fail("EVENT_INVALID", "事件类型不能为空。")
-        self.initialize()
-        with closing(self._connect()) as db, db:
-            db.execute(
-                "INSERT INTO audit_event (run_id, kind, detail) VALUES (?, ?, ?)",
-                (run_id, kind, detail),
-            )
+        with self._connection(write=True) as conn:
+            conn.execute(pt.audit_event.insert().values(run_id=run_id, kind=kind, detail=detail))
 
     def runs(self, session_id: str | None = None) -> tuple[AuditRecord, ...]:
-        self.initialize()
-        with closing(self._connect()) as db:
-            if session_id is None:
-                rows = db.execute("SELECT * FROM query_run ORDER BY run_id").fetchall()
-            else:
-                rows = db.execute(
-                    "SELECT * FROM query_run WHERE session_id = ? ORDER BY run_id", (session_id,)
-                ).fetchall()
-            return tuple(self._read(db, row) for row in rows)
+        stmt = sa.select(pt.query_run).where(pt.query_run.c.namespace == self.namespace)
+        if session_id is not None:
+            stmt = stmt.where(pt.query_run.c.session_id == session_id)
+        stmt = stmt.order_by(pt.query_run.c.run_id)
+        with self._connection() as conn:
+            rows = list(conn.execute(stmt).mappings().all())
+            run_ids: list[int] = []
+            for row in rows:
+                run_ids.append(int(row["run_id"]))
+            ev_rows: list[Mapping[str, Any]] = []
+            if run_ids:
+                ev_stmt = (
+                    sa.select(
+                        pt.audit_event.c.run_id,
+                        pt.audit_event.c.seq,
+                        pt.audit_event.c.kind,
+                        pt.audit_event.c.detail,
+                    )
+                    .where(pt.audit_event.c.run_id.in_(run_ids))
+                    .order_by(pt.audit_event.c.seq)
+                )
+                ev_rows = list(conn.execute(ev_stmt).mappings().all())
 
-    def _read(self, db: sqlite3.Connection, row: sqlite3.Row) -> AuditRecord:
+        events_by_run: dict[int, list[dict[str, object]]] = {}
+        for run_id in run_ids:
+            events_by_run[run_id] = []
+        for ev in ev_rows:
+            rid = int(ev["run_id"])
+            events_by_run[rid].append(
+                {"seq": int(ev["seq"]), "kind": str(ev["kind"]), "detail": str(ev["detail"])}
+            )
+        result: list[AuditRecord] = []
+        for row in rows:
+            rid = int(row["run_id"])
+            result.append(self._record_from_row(row, tuple(events_by_run[rid])))
+        return tuple(result)
+
+    @staticmethod
+    def _record_from_row(row: Mapping[str, Any], events: tuple[dict[str, object], ...]) -> AuditRecord:
         codes = json.loads(row["validation_codes"])
         if not isinstance(codes, list) or not all(isinstance(code, str) for code in codes):
             _fail("RUN_INVALID", f"运行 {row['run_id']} 的校验码存储不是字符串列表。")
-        events = tuple(
-            dict(event)
-            for event in db.execute(
-                "SELECT seq, kind, detail FROM audit_event WHERE run_id = ? ORDER BY seq",
-                (row["run_id"],),
-            )
-        )
         return AuditRecord(
-            run_id=row["run_id"],
+            run_id=int(row["run_id"]),
             run=QueryRun(
                 session_id=row["session_id"],
                 owner_key=row["owner_key"],
@@ -259,9 +248,9 @@ class SqliteAuditStore:
                 route=row["route"],
                 validation_codes=tuple(codes),
                 sql_digest=row["sql_digest"],
-                row_count=row["row_count"],
+                row_count=int(row["row_count"]),
                 truncated=bool(row["truncated"]),
-                elapsed_ms=row["elapsed_ms"],
+                elapsed_ms=int(row["elapsed_ms"]),
                 note=row["note"],
             ),
             events=events,

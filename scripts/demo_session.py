@@ -1,8 +1,11 @@
-"""M3.3严格离线会话演示；应用SQLite状态不是业务查询执行。
+"""严格离线会话演示（S-1.3 起会话状态存平台 PostgreSQL，不执行业务查询）。
 
 python -m scripts.demo_session start --case SS-001
 python -m scripts.demo_session reply --case SS-001 --session-id <ID> --expected-version 1
 python -m scripts.demo_session show --session-id <ID>
+
+``--db`` 保留为逻辑存储标识（映射到 PG 命名空间），不再创建本地 SQLite 文件；
+平台库连接取 ``WENSHU_DATABASE_URL``（或本地默认 5435 容器）。
 """
 
 from __future__ import annotations
@@ -14,13 +17,14 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from app.engine.clarify.session import ClarificationService, SessionError, SQLiteSessionStore
+from app.engine.clarify.session import ClarificationService, PgSessionStore, SessionError
 from app.engine.domain import BANK_MINI_DOMAIN
 from app.engine.semantic.bank_mini import semantic_catalog
 from app.engine.understanding import ExtractionError
 from app.llm.fake import FakeLLM
 from app.llm.protocol import LLMError
 from app.llm.replay import ReplayLLM
+from app.platform_db.namespace import namespace_for_locator
 from scripts.record_cassette import find_case
 
 DEFAULT_CASES_DIR = Path("tests/fixtures/clarification_session")
@@ -28,12 +32,7 @@ DEMO_OWNER = "local-demo"
 
 
 async def run(args):
-    path = Path(args.db)
-    if args.command != "start" and not path.is_file():
-        raise SessionError("SESSION_NOT_FOUND", "本地会话数据库不存在。")
-    if args.command == "start":
-        path.parent.mkdir(parents=True, exist_ok=True)
-    store = SQLiteSessionStore(path)
+    store = PgSessionStore(None, namespace=namespace_for_locator(args.db))
     if args.command == "show":
         # 不构造回放客户端；Fake只是满足注入接口，show不会访问它。
         service = ClarificationService(
@@ -72,7 +71,9 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     for command in ("start", "reply", "show"):
         part = sub.add_parser(command)
-        part.add_argument("--db", default="build/clarification_sessions.db")
+        part.add_argument(
+            "--db", default="demo-session-store", help="逻辑会话存储标识（映射到平台 PG 命名空间）"
+        )
         if command != "start":
             part.add_argument("--session-id", required=True)
         if command != "show":

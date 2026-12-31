@@ -11,15 +11,15 @@ ADR-0020 第 4 条要求每个运行绑定 ``catalog_revision``、Scope 摘要�
 from __future__ import annotations
 
 import asyncio
-import sqlite3
 from dataclasses import replace
 
 import pytest
+from sqlalchemy import text
 
 from app.engine.audit import (
     AuditError,
+    AuditStore,
     QueryRun,
-    SqliteAuditStore,
     scope_digest,
     sql_digest,
 )
@@ -35,8 +35,24 @@ from scripts.seed_sqlite_business import seed_business
 
 
 @pytest.fixture
-def store(tmp_path) -> SqliteAuditStore:
-    return SqliteAuditStore(tmp_path / "app.sqlite")
+def store(pg_platform_url):
+    audit = AuditStore(pg_platform_url, namespace="audit-test")
+    yield audit
+    audit.close()
+
+
+def _stored_text(store: AuditStore) -> str:
+    with store.engine.connect() as conn:
+        runs = (
+            conn.execute(
+                text("SELECT * FROM runtime.query_run WHERE namespace = :ns"),
+                {"ns": store.namespace},
+            )
+            .mappings()
+            .all()
+        )
+        events = conn.execute(text("SELECT * FROM runtime.audit_event")).mappings().all()
+    return repr([list(r.values()) for r in runs] + [list(e.values()) for e in events])
 
 
 def policy_scope() -> Scope:
@@ -160,8 +176,8 @@ def test_elapsed_ms_round_trips_and_negative_is_rejected(store) -> None:
 
 def test_schema_version_mismatch_is_rejected(store) -> None:
     store.initialize()
-    with sqlite3.connect(store.path) as db:
-        db.execute("UPDATE meta SET value = '99' WHERE key = 'audit_schema_version'")
+    with store.engine.begin() as conn:
+        conn.execute(text("UPDATE public.alembic_version SET version_num = '99'"))
     with pytest.raises(AuditError) as error:
         store.initialize()
     assert error.value.code == "SCHEMA_VERSION_UNSUPPORTED"
@@ -170,8 +186,9 @@ def test_schema_version_mismatch_is_rejected(store) -> None:
 def test_event_requires_run_and_kind(store) -> None:
     with pytest.raises(AuditError):
         store.event(1, "  ")
-    with pytest.raises(sqlite3.IntegrityError):
-        store.event(999, "compiled")
+    with pytest.raises(AuditError) as error:
+        store.event(999999, "compiled")
+    assert error.value.code == "AUDIT_STORAGE_ERROR"
 
 
 # ---------------------------------------------------------------------------
@@ -193,26 +210,26 @@ def test_audit_file_contains_no_permission_plaintext_or_sql(store) -> None:
             row_count=2,
         )
     )
-    raw = store.path.read_bytes()
-    # 权限值、SQL 原文、业务列名都不该落进审计库。
-    assert b"B001" not in raw
-    assert b"B002" not in raw
-    assert b"current_balnc_cny" not in raw
-    assert b"IN ('B001'" not in raw
+    raw = _stored_text(store)
+    # 权限值、SQL 原文、业务列名都不该落进审计表。
+    assert "B001" not in raw
+    assert "B002" not in raw
+    assert "current_balnc_cny" not in raw
+    assert "IN ('B001'" not in raw
 
 
-def test_audit_file_contains_no_result_data(tmp_path) -> None:
+def test_audit_store_contains_no_result_data(tmp_path, pg_platform_url) -> None:
     business = tmp_path / "business.db"
     seed_business(business)
-    audit = SqliteAuditStore(tmp_path / "app.sqlite")
+    audit = AuditStore(pg_platform_url, namespace="audit-minimal")
     service = build_service(business, audit)
     result = asyncio.run(
         service.start(AQ_001_QUESTION, owner_key="test-owner", catalog_revision="v1", scope=Scope.of([TABLE]))
     )
     assert isinstance(result, QueryAnswer)
-    raw = audit.path.read_bytes()
-    # 结果里的机构名与金额都不能出现在审计库中，只有行数可以。
-    assert "渝北".encode() not in raw
+    raw = _stored_text(audit)
+    # 结果里的机构名与金额都不能出现在审计记录中，只有行数可以。
+    assert "渝北" not in raw
     assert audit.runs()[0].run.row_count == len(result.result.rows)
 
 
@@ -231,10 +248,10 @@ def build_service(business, audit=None, *, physical=None) -> QueryService:
     )
 
 
-async def test_answered_run_records_revision_and_row_count(tmp_path) -> None:
+async def test_answered_run_records_revision_and_row_count(tmp_path, pg_platform_url) -> None:
     business = tmp_path / "business.db"
     seed_business(business)
-    audit = SqliteAuditStore(tmp_path / "app.sqlite")
+    audit = AuditStore(pg_platform_url, namespace="run-answered")
     service = build_service(business, audit)
     scope = policy_scope()
     result = await service.start(
@@ -251,10 +268,10 @@ async def test_answered_run_records_revision_and_row_count(tmp_path) -> None:
     assert record.elapsed_ms >= 0
 
 
-async def test_rejected_run_is_recorded(tmp_path) -> None:
+async def test_rejected_run_is_recorded(tmp_path, pg_platform_url) -> None:
     business = tmp_path / "business.db"
     seed_business(business)
-    audit = SqliteAuditStore(tmp_path / "app.sqlite")
+    audit = AuditStore(pg_platform_url, namespace="run-rejected")
     service = build_service(business, audit)
     result = await service.start(
         AQ_001_QUESTION,
@@ -269,10 +286,10 @@ async def test_rejected_run_is_recorded(tmp_path) -> None:
     assert record.row_count == 0
 
 
-async def test_validation_failure_is_recorded_with_codes(tmp_path) -> None:
+async def test_validation_failure_is_recorded_with_codes(tmp_path, pg_platform_url) -> None:
     business = tmp_path / "business.db"
     seed_business(business)
-    audit = SqliteAuditStore(tmp_path / "app.sqlite")
+    audit = AuditStore(pg_platform_url, namespace="run-validation-failed")
     # 名字目录缺列：编译能过，L4 必须拦下，而且这次失败要留痕。
     service = build_service(business, audit, physical=Catalog.from_mapping({"main": {TABLE: ("etl_dt",)}}))
     with pytest.raises(QueryValidationError):

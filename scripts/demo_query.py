@@ -7,8 +7,8 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from app.engine.audit import SqliteAuditStore
-from app.engine.clarify.session import ClarificationService, SessionError, SQLiteSessionStore
+from app.engine.audit import AuditStore
+from app.engine.clarify.session import ClarificationService, PgSessionStore, SessionError
 from app.engine.compiler import CompileError
 from app.engine.domain import BANK_MINI_DOMAIN
 from app.engine.execution import ExecutionError, SQLiteExecutor
@@ -19,6 +19,7 @@ from app.engine.semantic.loading import LoadingError, load_runtime_catalogs
 from app.engine.understanding import ExtractionError
 from app.llm.protocol import LLMError
 from app.llm.replay import ReplayLLM
+from app.platform_db.namespace import namespace_for_locator
 from scripts.demo_session import DEFAULT_CASES_DIR
 from scripts.record_cassette import find_case
 from scripts.seed_sqlite_business import DEFAULT_DB
@@ -39,10 +40,8 @@ def demo_scope(value: str) -> Scope:
 async def run(args: argparse.Namespace):
     business = args.business_db.resolve()
     session = args.session_db.resolve()
-    if business == session or (session.exists() and business.exists() and session.samefile(business)):
-        raise ExecutionError("EXECUTION_INVALID_CONFIG", "业务库和会话库必须使用不同的文件。")
-    if args.command == "reply" and not session.is_file():
-        raise SessionError("SESSION_NOT_FOUND", "本地会话数据库不存在。")
+    if business == session:
+        raise ExecutionError("EXECUTION_INVALID_CONFIG", "业务库和会话存储标识不能相同。")
     if args.case == "AQ-001":
         text, cassette = AQ_001_QUESTION, AQ_001_CASSETTE
     elif args.case == "EX-009":
@@ -57,14 +56,16 @@ async def run(args: argparse.Namespace):
             text, cassette = step["answer"], step["cassette"]
 
     executor = SQLiteExecutor(business, max_rows=args.max_rows)
-    session.parent.mkdir(parents=True, exist_ok=True)
+    session_namespace = namespace_for_locator(args.session_db)
     llm = ReplayLLM(cassette, inner=None, strict=True)
     # 目录与版本号一次取齐，不再手写第三份物理目录、也不再硬编码 revision。
     catalogs = load_runtime_catalogs(args.catalog_db)
-    audit = SqliteAuditStore(args.audit_db)
+    audit = AuditStore(None, namespace=namespace_for_locator(args.audit_db))
     service = QueryService(
         ClarificationService(
-            store=SQLiteSessionStore(session), llm=llm, prompt_profile=BANK_MINI_DOMAIN.prompt_profile
+            store=PgSessionStore(None, namespace=session_namespace),
+            llm=llm,
+            prompt_profile=BANK_MINI_DOMAIN.prompt_profile,
         ),
         catalogs.semantic,
         catalogs.physical,
