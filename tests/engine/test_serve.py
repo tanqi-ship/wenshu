@@ -87,7 +87,10 @@ def test_cassettes_are_not_written_to(env) -> None:
 
 def test_business_db_is_seeded_when_missing(env) -> None:
     assert env.business_db.is_file()
-    assert env.catalog_db.is_file()
+    # catalog/app/session 均已收进平台 PG，只把路径当逻辑命名空间定位符，不落 SQLite 文件。
+    assert not env.catalog_db.exists()
+    assert not env.app_db.exists()
+    assert not env.session_db.exists()
     body = env.client.get("/api/demo").json()
     assert body["mode"] == "replay"
     assert body["catalog_revision"] == "bank-mini-v1"

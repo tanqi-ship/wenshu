@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
-from contextlib import closing
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -276,16 +274,37 @@ def test_readiness_fails_closed_with_503_on_store_failures_and_recovers_without_
         pg_engine.dispose()
     assert client.get("/api/ready").status_code == 200
 
-    # 2) 目录库 current_revision 指针被外部改动（S-1.3 目录仍在 SQLite）：catalog_store False 且不改回。
-    with closing(sqlite3.connect(paths["catalog_db"])) as db, db:
-        db.execute("UPDATE semantic_state SET value = 'external-switch' WHERE key = 'current_revision'")
-    resp = client.get("/api/ready")
-    assert resp.status_code == 503 and resp.json()["checks"]["catalog_store"] is False
-    with closing(sqlite3.connect(paths["catalog_db"])) as db:
-        current = db.execute("SELECT value FROM semantic_state WHERE key = 'current_revision'").fetchone()[0]
-    assert current == "external-switch", "就绪探针绝不能替调用方改写目录版本指针"
-    with closing(sqlite3.connect(paths["catalog_db"])) as db, db:
-        db.execute("UPDATE semantic_state SET value = 'bank-mini-v1' WHERE key = 'current_revision'")
+    # 2) PG catalog.semantic_state 的 current_revision 指针被外部改动：catalog_store False 且不改回。
+    from app.platform_db.tables import semantic_state as ss_table
+
+    cat_ns = namespace_for_locator(paths["catalog_db"])
+    pointer_engine = make_platform_engine(pg_platform_url, poolclass=NullPool)
+    try:
+        with pointer_engine.begin() as conn:
+            conn.execute(
+                ss_table.update()
+                .where((ss_table.c.namespace == cat_ns) & (ss_table.c.key == "current_revision"))
+                .values(value="external-switch")
+            )
+        resp = client.get("/api/ready")
+        assert resp.status_code == 503 and resp.json()["checks"]["catalog_store"] is False
+        with pointer_engine.connect() as conn:
+            current = conn.execute(
+                text(
+                    "SELECT value FROM catalog.semantic_state"
+                    " WHERE namespace = :ns AND key = 'current_revision'"
+                ),
+                {"ns": cat_ns},
+            ).scalar_one()
+        assert current == "external-switch", "就绪探针绝不能替调用方改写目录版本指针"
+        with pointer_engine.begin() as conn:
+            conn.execute(
+                ss_table.update()
+                .where((ss_table.c.namespace == cat_ns) & (ss_table.c.key == "current_revision"))
+                .values(value="bank-mini-v1")
+            )
+    finally:
+        pointer_engine.dispose()
     assert client.get("/api/ready").status_code == 200
 
     # 3) runtime 表缺失（模拟会话表不可用）：session_store False，chat_store 不受影响。

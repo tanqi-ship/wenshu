@@ -32,7 +32,9 @@
 
 S-1.1 已落地底座：`platform-db` 默认 Compose 服务（端口 5435）、`alembic==1.20.1` 依赖、`app/platform_db/tables.py`（33 张基线表 Core 定义，含 `catalog`→`control.domain` 跨 schema 外键）、Alembic 基线 `20261231_0001`（迁移脚本自包含不引用运行时 metadata，SQLite 的 `meta`/`schema_migration`/`component_migration` 账本不迁入 PG，由 `public.alembic_version` 统一接管）以及 `check_platform_schema_ready`（`postgresql_readonly=True` 只读会话核对 `public.alembic_version` 与代码 heads 一致，缺失或不符一律抛 `PlatformSchemaNotReadyError`，绝不自动 DDL）。时间戳列在过渡期保留 ISO-8601 文本类型以维持既有排序/比较语义；布尔列改用 PG `BOOLEAN`（仓储迁移时转换旧 0/1）。
 
-S-1.2 已将控制面切到 PG：`ControlRepository`（SQLAlchemy Core 显式事务 + PG upsert，业务错误整体回滚）接管 `control` 五表与 `catalog` 下的数据源连接、扫描任务和扫描差异（含控制审计同事务提交），退役平台控制库的 `meta`/`schema_migration`/`component_migration` 账本；默认工作区 `default` 由独立数据迁移 `20261231_0002` 播种（当前 Alembic head）。装配入口改收 `control_url` / `control: ControlRepository`，启动仅做只读 Alembic 版本校验（`CONTROL_STORAGE_ERROR` / `SCHEMA_VERSION_UNSUPPORTED` fail-closed）；`/api/ready` 的 `control_store` 探针也改查 PG `alembic_version`。过渡期物理目录落库、runtime（聊天/审计/会话/query_run）与 `catalog` 语义治理仓储仍在 SQLite，分别在 S-1.4 与 S-1.3 切换。
+S-1.2 已将控制面切到 PG：`ControlRepository`（SQLAlchemy Core 显式事务 + PG upsert，业务错误整体回滚）接管 `control` 五表与 `catalog` 下的数据源连接、扫描任务和扫描差异（含控制审计同事务提交），退役平台控制库的 `meta`/`schema_migration`/`component_migration` 账本；默认工作区 `default` 由独立数据迁移 `20261231_0002` 播种。装配入口改收 `control_url` / `control: ControlRepository`，启动仅做只读 Alembic 版本校验（`CONTROL_STORAGE_ERROR` / `SCHEMA_VERSION_UNSUPPORTED` fail-closed）；`/api/ready` 的 `control_store` 探针也改查 PG `alembic_version`。
+
+S-1.3 与 S-1.4 已完成 `runtime` 与 `catalog` 切换，**S-1 平台存储统一全部落地**（当前 Alembic head 为 `20261231_0004`）：聊天/审计/澄清会话/`query_run` 仓储（S-1.3）与 `PgSemanticRepository`/`PgPhysicalRepository`/`SemanticGovernance`（S-1.4）均用 SQLAlchemy Core 读写平台 PG 并共享 `control.engine` 连接池。`runtime` 的 `chat_thread`/`query_run`/`clarification_sessions` 与 `catalog` 的 20 张语义/物理表均带 `namespace` 列（复合主外键含 `namespace`），由 `namespace_for_locator`（`ns_<sha256[:24]>`）把过渡期路径/存储标识映射为稳定逻辑命名空间——`catalog_db`/`--catalog-db` 自此只是逻辑定位符，不再创建或打开目录 SQLite 文件。治理 `publish_draft`（快照+发布记录+`semantic_state.current_revision` 指针）与 `rollback`（回滚日志+指针）、以及扫描 `apply`（物理快照+`mark_scan_applied`）都在单个 PG 事务内提交。`/api/ready` 的六个检查项全部查 PG；MCP（`serve_mcp --url`）从 PG 加载运行时目录。平台侧 `app/engine/migration.py`、`component_migration`/`meta`/`schema_migration` 账本退役，统一由 `public.alembic_version` 接管；旧 SQLite 平台数据通过一次性脚本 `scripts/import_legacy_sqlite.py`（只读源、单事务幂等插入、重置 Identity 序列、失败整体回滚）导入。
 
 ---
 
@@ -490,7 +492,7 @@ L2 对外使用固定文案。内部审计记录编译失败原因以及同次�
 
 `scripts.serve_mcp` 以 stdio 运行。可信本地启动配置用 `--principal` 选择演示调用方，服务端从 `demo_principals` 取得 `Scope`，并加载当前已发布的目录快照。工具参数只接收语义查找条件或结构化 Intent。发布后重启 MCP 进程即可加载新版本。这个入口面向同一受信本地环境，信任边界是启动进程的配置。
 
-客户端以项目根目录为工作目录，启动 `uv run python -m scripts.serve_mcp --principal branch-b001`。默认读取 `build/catalog.sqlite` 和 `build/business.sqlite`，可用 `--catalog-db` 和 `--business-db` 指定已初始化的文件。`uv run python -m scripts.demo_mcp` 会用临时演示库运行独立客户端。
+客户端以项目根目录为工作目录，启动 `uv run python -m scripts.serve_mcp --principal branch-b001`。默认以 `build/catalog.sqlite` 作为逻辑目录定位符（映射 PG `catalog` namespace，需已用引导脚本向平台 PG 发布版本）并读取业务库 `build/business.sqlite`；可用 `--catalog-db`（逻辑定位符）、`--business-db`（真实业务 SQLite 文件）和 `--url`（平台 PG URL，或设环境变量 `WENSHU_DATABASE_URL`）指定目标。`uv run python -m scripts.demo_mcp` 与 `demo_full` 会向 stdio MCP 子进程传入 `WENSHU_DATABASE_URL` 运行独立客户端。
 
 ### M4.3 / M4.4 离线评测与失败归因（已实现）
 
@@ -777,10 +779,10 @@ B-5 失败恢复边界：控制库的初始化与版本迁移在单个显式写�
 
 控制面审计与成员启停权限（ADR-0050/0051）：`member-state` 要求目标工作区实时 `owner` 成员角色（非 owner 403、非成员/跨工作区拒绝，middleware 先拦参数校验），与 `save_member` 的 owner 边界对齐（C-8 首次成员引导仅限 `save_member` 且仍受 `govern`/`can_govern` 门禁限制）。控制面 HTTP 变更（工作区保存、成员保存、成员启停、数据源保存/删除）在控制库 `control_audit_log` 中留摘要，资源写入与审计行共用同一事务；摘要只含服务端 `actor_subject_id`、动作、资源/工作区标识与白名单内的非敏感字段，不写 DSN、Scope 或 SQL。
 
-运行库统一迁移账本（ADR-0052）：不合并 `catalog`/`app`/`session` 文件，每个运行库内以 `component_migration(component, version, name, applied_at)` 记录各逻辑组件迁移（catalog：semantic/physical/governance；application：chat/audit；session：store），由 `app/engine/migration.py` 统一在 `BEGIN IMMEDIATE` 单事务内执行并兼容旧库回填；原有 `meta` 版本键继续保留。控制面 `GET /api/control/runtime-migrations?domain_id=...` 按 `StorageLayout` 以只读连接汇总状态，GET 不建库建表、不自动物化 layout 快照。
+运行库版本账本（ADR-0052 已被 ADR-0057 取代）：原 SQLite 时代的 `component_migration` 账本与 `app/engine/migration.py` 在 S-1.4 已退役，平台四组存储统一由 `public.alembic_version` 记录版本。控制面 `GET /api/control/runtime-migrations?domain_id=...` 只读返回 Alembic 当前版本与 `control`/`catalog`/`runtime` 各组件表在 PG 中的存在性（`to_regclass`），GET 不建库建表、不自动迁移。
 
-跨域运行状态只读契约（B-4 收尾）：`GET /api/control/query-runs`（`domain_id` 可选，`limit` 1..200，需 `govern` 且 middleware 先拦）按已保存的 `StorageLayout.application_store` 以 `mode=ro` 只读聚合各域 `app.sqlite` 的 `query_run` 状态、路由、版本计数与最近运行摘要，不创建缺失文件/表，不输出 `owner_key`、`scope_digest` 或 SQL/哈希原文，也不把运行记录双写进控制库，保证问数热路径无额外写放大。
+跨域运行状态只读契约（B-4 收尾，S-1.3 起改读 PG）：`GET /api/control/query-runs`（`domain_id` 可选，`limit` 1..200，需 `govern` 且 middleware 先拦）按已保存的 `StorageLayout.application_store`（未保存时回落 `domain.app_db`）映射 `namespace_for_locator`，以 `postgresql_readonly=True` 只读聚合平台 PG `runtime.query_run` 对应命名空间的状态、路由、版本计数与最近运行摘要，不创建表，不输出 `owner_key`、`scope_digest` 或 SQL/哈希原文，也不把运行记录双写进控制审计表。
 
-健康与就绪探针（G 阶段起步）：`GET /api/health` 是进程存活探针（不查库，返回 `{"status": "ok"}`，避免短暂锁库触发重启）；`GET /api/ready` 是就绪探针（匿名可读、不泄露路径/版本号/异常文本，只返回各检查项布尔值），以 `mode=ro` 检查控制库 schema v5、目录库组件账本与 `current_revision` 是否等于进程内 `active_query` 版本，以及聊天/审计/会话库组件迁移是否最新；任一检查失败返回 HTTP 503 `not_ready`，探针绝不调用 `initialize()`、不自动迁移也不修改目录指针。Dockerfile `HEALTHCHECK` 与 `docker-compose.yml` 健康检查均以 `/api/ready` 为准。
+健康与就绪探针（G 阶段起步，S-1.4 起全部查 PG）：`GET /api/health` 是进程存活探针（不查库，返回 `{"status": "ok"}`，避免短暂锁库触发重启）；`GET /api/ready` 是就绪探针（匿名可读、不泄露路径/版本号/异常文本，只返回各检查项布尔值），检查 Alembic 版本与 PG `control`/`catalog`/`runtime` 表存在性，并核对 `catalog.semantic_state` 的 `current_revision` 指针等于进程内 `active_query` 版本；任一检查失败返回 HTTP 503 `not_ready`，探针绝不调用 `initialize()`、不自动迁移也不修改目录指针。Dockerfile `HEALTHCHECK` 与 `docker-compose.yml` 健康检查均以 `/api/ready` 为准。
 
 B 阶段先完成装配边界，再定义资源模型和迁移器；不在没有 ADR 和失败恢复测试的情况下把现有 catalog/app/session 表合并。

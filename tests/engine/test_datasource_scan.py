@@ -9,7 +9,8 @@ from app.engine.control.errors import ControlError
 from app.engine.control.models import DataSourceConnection, DomainRecord
 from app.engine.control.repository import ControlRepository
 from app.engine.datasource.scan import DataSourceScanService
-from app.engine.semantic.physical import SqlitePhysicalRepository
+from app.engine.semantic.physical import PgPhysicalRepository
+from app.platform_db.namespace import namespace_for_locator
 from scripts.serve import build_app
 
 
@@ -53,10 +54,14 @@ def test_scan_records_diff_without_changing_physical_catalog(tmp_path, pg_platfo
     assert job.status == "succeeded"
     assert job.applied_at == ""
     assert [item.kind for item in control.scan_diffs(job_id)] == ["table_added"]
-    assert not SqlitePhysicalRepository(tmp_path / "catalog.sqlite").sources()
+    assert not PgPhysicalRepository(
+        control.engine, namespace=namespace_for_locator(tmp_path / "catalog.sqlite")
+    ).sources()
 
     service.apply(job_id)
-    physical = SqlitePhysicalRepository(tmp_path / "catalog.sqlite")
+    physical = PgPhysicalRepository(
+        control.engine, namespace=namespace_for_locator(tmp_path / "catalog.sqlite")
+    )
     assert physical.load_tables(source_id)[0].name == "sample"
     with pytest.raises(ControlError, match="应用过"):
         service.apply(job_id)

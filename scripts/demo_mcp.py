@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from contextlib import asynccontextmanager, redirect_stdout
 from pathlib import Path
@@ -12,6 +13,7 @@ from tempfile import TemporaryDirectory
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from app.platform_db.engine import resolve_platform_database_url
 from scripts.bootstrap_demo import bootstrap
 from scripts.seed_sqlite_business import seed_business
 
@@ -23,7 +25,15 @@ INTENT = {
 
 
 @asynccontextmanager
-async def connect(catalog_db: Path, business_db: Path, principal: str):
+async def connect(
+    catalog_db: Path | str,
+    business_db: Path,
+    principal: str,
+    *,
+    database_url: str | None = None,
+):
+    env = dict(os.environ)
+    env["WENSHU_DATABASE_URL"] = resolve_platform_database_url(database_url)
     params = StdioServerParameters(
         command=sys.executable,
         args=[
@@ -37,19 +47,20 @@ async def connect(catalog_db: Path, business_db: Path, principal: str):
             principal,
         ],
         cwd=Path(__file__).resolve().parents[1],
+        env=env,
     )
     async with stdio_client(params) as (reader, writer), ClientSession(reader, writer) as session:
         await session.initialize()
         yield session
 
 
-async def run(catalog_db: Path, business_db: Path) -> dict:
+async def run(catalog_db: Path | str, business_db: Path, *, database_url: str | None = None) -> dict:
     async with asyncio.timeout(30):
-        async with connect(catalog_db, business_db, "branch-b001") as session:
+        async with connect(catalog_db, business_db, "branch-b001", database_url=database_url) as session:
             tools = await session.list_tools()
             lookup = await session.call_tool("lookup_semantics", {"kind": "metric", "name": "贷款余额"})
             allowed = await session.call_tool("execute_intent", {"intent": INTENT})
-        async with connect(catalog_db, business_db, "no-access") as session:
+        async with connect(catalog_db, business_db, "no-access", database_url=database_url) as session:
             denied = await session.call_tool("execute_intent", {"intent": INTENT})
     if (
         lookup.isError

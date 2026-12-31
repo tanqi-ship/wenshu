@@ -30,7 +30,7 @@ from app.platform_db.engine import (
 from app.platform_db.schemas import CATALOG_SCHEMA, CONTROL_SCHEMA, PLATFORM_SCHEMAS, RUNTIME_SCHEMA
 from app.platform_db.tables import metadata
 
-HEAD_REVISION = "20261231_0003"
+HEAD_REVISION = "20261231_0004"
 
 
 @pytest.fixture(scope="session")

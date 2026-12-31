@@ -17,7 +17,8 @@ from scripts.serve_mcp import main
 
 
 @pytest.fixture
-def catalog_db(tmp_path):
+def catalog_db(tmp_path, pg_platform_url, monkeypatch):
+    monkeypatch.setenv("WENSHU_DATABASE_URL", pg_platform_url)
     path = tmp_path / "catalog.sqlite"
     assert bootstrap(path, revision="mcp-test-revision") == 0
     return path

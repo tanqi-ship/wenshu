@@ -153,28 +153,35 @@ control_audit_log = sa.Table(
 sa.Index("ix_control_audit_workspace", control_audit_log.c.workspace_id, control_audit_log.c.seq)
 
 # ---------------------------------------------------------------------------
-# catalog schema —— 语义快照
+# catalog schema —— 语义快照（S-1.4 起含 namespace 逻辑隔离；row_order 恢复插入顺序）
 # ---------------------------------------------------------------------------
 
 semantic_revision = sa.Table(
     "semantic_revision",
     metadata,
-    sa.Column("revision", sa.String(), primary_key=True),
+    sa.Column("revision", sa.String(), nullable=False),
     sa.Column("content_hash", sa.String(), nullable=False),
     sa.Column("schema_version", sa.Integer(), nullable=False),
     sa.Column("source", sa.String(), nullable=False, server_default=""),
     sa.Column("note", sa.Text(), nullable=False, server_default=""),
+    sa.Column("namespace", sa.String(), nullable=False, server_default="default"),
+    sa.Column("row_order", sa.Integer(), sa.Identity(), nullable=False),
+    sa.PrimaryKeyConstraint("namespace", "revision", name="pk_semantic_revision"),
     schema=CATALOG_SCHEMA,
 )
 
 exploration_snapshot = sa.Table(
     "exploration_snapshot",
     metadata,
-    sa.Column("revision", sa.String(), primary_key=True),
+    sa.Column("revision", sa.String(), nullable=False),
     sa.Column("document", sa.Text(), nullable=False),
+    sa.Column("namespace", sa.String(), nullable=False, server_default="default"),
     sa.ForeignKeyConstraint(
-        ["revision"], ["catalog.semantic_revision.revision"], name="fk_exploration_revision"
+        ["namespace", "revision"],
+        ["catalog.semantic_revision.namespace", "catalog.semantic_revision.revision"],
+        name="fk_exploration_revision",
     ),
+    sa.PrimaryKeyConstraint("namespace", "revision", name="pk_exploration_snapshot"),
     schema=CATALOG_SCHEMA,
 )
 
@@ -190,8 +197,13 @@ metric = sa.Table(
     sa.Column("domain", sa.String(), nullable=False, server_default=""),
     sa.Column("source_tables", sa.Text(), nullable=False, server_default="[]"),
     sa.Column("synonyms", sa.Text(), nullable=False, server_default="[]"),
-    sa.ForeignKeyConstraint(["revision"], ["catalog.semantic_revision.revision"], name="fk_metric_revision"),
-    sa.PrimaryKeyConstraint("revision", "code", name="pk_metric"),
+    sa.Column("namespace", sa.String(), nullable=False, server_default="default"),
+    sa.ForeignKeyConstraint(
+        ["namespace", "revision"],
+        ["catalog.semantic_revision.namespace", "catalog.semantic_revision.revision"],
+        name="fk_metric_revision",
+    ),
+    sa.PrimaryKeyConstraint("namespace", "revision", "code", name="pk_metric"),
     schema=CATALOG_SCHEMA,
 )
 
@@ -205,10 +217,13 @@ dimension = sa.Table(
     sa.Column("default_level", sa.String(), nullable=False, server_default=""),
     sa.Column("value_kind", sa.String(), nullable=False, server_default="coded"),
     sa.Column("synonyms", sa.Text(), nullable=False, server_default="[]"),
+    sa.Column("namespace", sa.String(), nullable=False, server_default="default"),
     sa.ForeignKeyConstraint(
-        ["revision"], ["catalog.semantic_revision.revision"], name="fk_dimension_revision"
+        ["namespace", "revision"],
+        ["catalog.semantic_revision.namespace", "catalog.semantic_revision.revision"],
+        name="fk_dimension_revision",
     ),
-    sa.PrimaryKeyConstraint("revision", "code", name="pk_dimension"),
+    sa.PrimaryKeyConstraint("namespace", "revision", "code", name="pk_dimension"),
     schema=CATALOG_SCHEMA,
 )
 
@@ -222,12 +237,19 @@ dimension_level = sa.Table(
     sa.Column("group_by", sa.String(), nullable=False),
     sa.Column("display", sa.String(), nullable=False, server_default=""),
     sa.Column("table_name", sa.String(), nullable=False, server_default=""),
+    sa.Column("namespace", sa.String(), nullable=False, server_default="default"),
     sa.ForeignKeyConstraint(
-        ["revision", "dimension_code"],
-        ["catalog.dimension.revision", "catalog.dimension.code"],
+        ["namespace", "revision", "dimension_code"],
+        [
+            "catalog.dimension.namespace",
+            "catalog.dimension.revision",
+            "catalog.dimension.code",
+        ],
         name="fk_level_dimension",
     ),
-    sa.PrimaryKeyConstraint("revision", "dimension_code", "level_key", name="pk_dimension_level"),
+    sa.PrimaryKeyConstraint(
+        "namespace", "revision", "dimension_code", "level_key", name="pk_dimension_level"
+    ),
     schema=CATALOG_SCHEMA,
 )
 
@@ -239,12 +261,18 @@ dimension_value = sa.Table(
     sa.Column("display", sa.String(), nullable=False),
     sa.Column("stored", sa.String(), nullable=False),
     sa.Column("seq", sa.Integer(), nullable=False),
+    sa.Column("namespace", sa.String(), nullable=False, server_default="default"),
+    sa.Column("row_order", sa.Integer(), sa.Identity(), nullable=False),
     sa.ForeignKeyConstraint(
-        ["revision", "dimension_code"],
-        ["catalog.dimension.revision", "catalog.dimension.code"],
+        ["namespace", "revision", "dimension_code"],
+        [
+            "catalog.dimension.namespace",
+            "catalog.dimension.revision",
+            "catalog.dimension.code",
+        ],
         name="fk_value_dimension",
     ),
-    sa.PrimaryKeyConstraint("revision", "dimension_code", "display", name="pk_dimension_value"),
+    sa.PrimaryKeyConstraint("namespace", "revision", "dimension_code", "display", name="pk_dimension_value"),
     schema=CATALOG_SCHEMA,
 )
 
@@ -259,10 +287,13 @@ relation = sa.Table(
     sa.Column("right_column", sa.String(), nullable=False),
     sa.Column("join_type", sa.String(), nullable=False, server_default="INNER"),
     sa.Column("cardinality", sa.String(), nullable=False, server_default="unknown"),
+    sa.Column("namespace", sa.String(), nullable=False, server_default="default"),
     sa.ForeignKeyConstraint(
-        ["revision"], ["catalog.semantic_revision.revision"], name="fk_relation_revision"
+        ["namespace", "revision"],
+        ["catalog.semantic_revision.namespace", "catalog.semantic_revision.revision"],
+        name="fk_relation_revision",
     ),
-    sa.PrimaryKeyConstraint("revision", "seq", name="pk_relation"),
+    sa.PrimaryKeyConstraint("namespace", "revision", "seq", name="pk_relation"),
     schema=CATALOG_SCHEMA,
 )
 
@@ -274,8 +305,13 @@ report = sa.Table(
     sa.Column("seq", sa.Integer(), nullable=False),
     sa.Column("value_column", sa.String(), nullable=False),
     sa.Column("month_column", sa.String(), nullable=False, server_default="stat_month"),
-    sa.ForeignKeyConstraint(["revision"], ["catalog.semantic_revision.revision"], name="fk_report_revision"),
-    sa.PrimaryKeyConstraint("revision", "metric_code", name="pk_report"),
+    sa.Column("namespace", sa.String(), nullable=False, server_default="default"),
+    sa.ForeignKeyConstraint(
+        ["namespace", "revision"],
+        ["catalog.semantic_revision.namespace", "catalog.semantic_revision.revision"],
+        name="fk_report_revision",
+    ),
+    sa.PrimaryKeyConstraint("namespace", "revision", "metric_code", name="pk_report"),
     schema=CATALOG_SCHEMA,
 )
 
@@ -288,17 +324,28 @@ report_dimension = sa.Table(
     sa.Column("seq", sa.Integer(), nullable=False),
     sa.Column("group_by", sa.String(), nullable=False),
     sa.Column("display", sa.String(), nullable=False, server_default=""),
+    sa.Column("namespace", sa.String(), nullable=False, server_default="default"),
     sa.ForeignKeyConstraint(
-        ["revision", "metric_code"],
-        ["catalog.report.revision", "catalog.report.metric_code"],
+        ["namespace", "revision", "metric_code"],
+        [
+            "catalog.report.namespace",
+            "catalog.report.revision",
+            "catalog.report.metric_code",
+        ],
         name="fk_report_dim_report",
     ),
     sa.ForeignKeyConstraint(
-        ["revision", "dimension_code"],
-        ["catalog.dimension.revision", "catalog.dimension.code"],
+        ["namespace", "revision", "dimension_code"],
+        [
+            "catalog.dimension.namespace",
+            "catalog.dimension.revision",
+            "catalog.dimension.code",
+        ],
         name="fk_report_dim_dimension",
     ),
-    sa.PrimaryKeyConstraint("revision", "metric_code", "dimension_code", name="pk_report_dimension"),
+    sa.PrimaryKeyConstraint(
+        "namespace", "revision", "metric_code", "dimension_code", name="pk_report_dimension"
+    ),
     schema=CATALOG_SCHEMA,
 )
 
@@ -310,12 +357,17 @@ report_partition = sa.Table(
     sa.Column("month", sa.String(), nullable=False),
     sa.Column("seq", sa.Integer(), nullable=False),
     sa.Column("table_name", sa.String(), nullable=False),
+    sa.Column("namespace", sa.String(), nullable=False, server_default="default"),
     sa.ForeignKeyConstraint(
-        ["revision", "metric_code"],
-        ["catalog.report.revision", "catalog.report.metric_code"],
+        ["namespace", "revision", "metric_code"],
+        [
+            "catalog.report.namespace",
+            "catalog.report.revision",
+            "catalog.report.metric_code",
+        ],
         name="fk_partition_report",
     ),
-    sa.PrimaryKeyConstraint("revision", "metric_code", "month", name="pk_report_partition"),
+    sa.PrimaryKeyConstraint("namespace", "revision", "metric_code", "month", name="pk_report_partition"),
     schema=CATALOG_SCHEMA,
 )
 
@@ -326,10 +378,12 @@ report_partition = sa.Table(
 semantic_draft = sa.Table(
     "semantic_draft",
     metadata,
-    sa.Column("draft_id", sa.String(), primary_key=True),
+    sa.Column("draft_id", sa.String(), nullable=False),
     sa.Column("document", sa.Text(), nullable=False),
     sa.Column("content_hash", sa.String(), nullable=False),
     sa.Column("note", sa.Text(), nullable=False, server_default=""),
+    sa.Column("namespace", sa.String(), nullable=False, server_default="default"),
+    sa.PrimaryKeyConstraint("namespace", "draft_id", name="pk_semantic_draft"),
     schema=CATALOG_SCHEMA,
 )
 
@@ -341,7 +395,12 @@ semantic_validation_run = sa.Table(
     sa.Column("content_hash", sa.String(), nullable=False),
     sa.Column("ok", sa.Boolean(), nullable=False),
     sa.Column("issues", sa.Text(), nullable=False, server_default="[]"),
-    sa.ForeignKeyConstraint(["draft_id"], ["catalog.semantic_draft.draft_id"], name="fk_validation_draft"),
+    sa.Column("namespace", sa.String(), nullable=False, server_default="default"),
+    sa.ForeignKeyConstraint(
+        ["namespace", "draft_id"],
+        ["catalog.semantic_draft.namespace", "catalog.semantic_draft.draft_id"],
+        name="fk_validation_draft",
+    ),
     schema=CATALOG_SCHEMA,
 )
 
@@ -353,8 +412,11 @@ semantic_publication = sa.Table(
     sa.Column("draft_id", sa.String(), nullable=False),
     sa.Column("run_id", sa.Integer(), nullable=False),
     sa.Column("note", sa.Text(), nullable=False, server_default=""),
+    sa.Column("namespace", sa.String(), nullable=False, server_default="default"),
     sa.ForeignKeyConstraint(
-        ["revision"], ["catalog.semantic_revision.revision"], name="fk_publication_revision"
+        ["namespace", "revision"],
+        ["catalog.semantic_revision.namespace", "catalog.semantic_revision.revision"],
+        name="fk_publication_revision",
     ),
     sa.ForeignKeyConstraint(
         ["run_id"], ["catalog.semantic_validation_run.run_id"], name="fk_publication_validation"
@@ -369,8 +431,11 @@ semantic_rollback = sa.Table(
     sa.Column("from_revision", sa.String(), nullable=False),
     sa.Column("to_revision", sa.String(), nullable=False),
     sa.Column("reason", sa.Text(), nullable=False, server_default=""),
+    sa.Column("namespace", sa.String(), nullable=False, server_default="default"),
     sa.ForeignKeyConstraint(
-        ["to_revision"], ["catalog.semantic_revision.revision"], name="fk_rollback_revision"
+        ["namespace", "to_revision"],
+        ["catalog.semantic_revision.namespace", "catalog.semantic_revision.revision"],
+        name="fk_rollback_revision",
     ),
     schema=CATALOG_SCHEMA,
 )
@@ -378,8 +443,10 @@ semantic_rollback = sa.Table(
 semantic_state = sa.Table(
     "semantic_state",
     metadata,
-    sa.Column("key", sa.String(), primary_key=True),
+    sa.Column("key", sa.String(), nullable=False),
     sa.Column("value", sa.Text(), nullable=False),
+    sa.Column("namespace", sa.String(), nullable=False, server_default="default"),
+    sa.PrimaryKeyConstraint("namespace", "key", name="pk_semantic_state"),
     schema=CATALOG_SCHEMA,
 )
 
@@ -390,12 +457,14 @@ semantic_state = sa.Table(
 data_source = sa.Table(
     "data_source",
     metadata,
-    sa.Column("source_id", sa.String(), primary_key=True),
+    sa.Column("source_id", sa.String(), nullable=False),
     sa.Column("name", sa.String(), nullable=False),
     sa.Column("kind", sa.String(), nullable=False),
     sa.Column("dialect", sa.String(), nullable=False),
     sa.Column("default_schema", sa.String(), nullable=False, server_default=""),
     sa.Column("readonly", sa.Boolean(), nullable=False, server_default=sa.true()),
+    sa.Column("namespace", sa.String(), nullable=False, server_default="default"),
+    sa.PrimaryKeyConstraint("namespace", "source_id", name="pk_data_source"),
     schema=CATALOG_SCHEMA,
 )
 
@@ -405,8 +474,13 @@ physical_table = sa.Table(
     sa.Column("source_id", sa.String(), nullable=False),
     sa.Column("schema_name", sa.String(), nullable=False),
     sa.Column("table_name", sa.String(), nullable=False),
-    sa.ForeignKeyConstraint(["source_id"], ["catalog.data_source.source_id"], name="fk_ptable_source"),
-    sa.PrimaryKeyConstraint("source_id", "schema_name", "table_name", name="pk_physical_table"),
+    sa.Column("namespace", sa.String(), nullable=False, server_default="default"),
+    sa.ForeignKeyConstraint(
+        ["namespace", "source_id"],
+        ["catalog.data_source.namespace", "catalog.data_source.source_id"],
+        name="fk_ptable_source",
+    ),
+    sa.PrimaryKeyConstraint("namespace", "source_id", "schema_name", "table_name", name="pk_physical_table"),
     schema=CATALOG_SCHEMA,
 )
 
@@ -420,9 +494,11 @@ physical_column = sa.Table(
     sa.Column("ordinal", sa.Integer(), nullable=False),
     sa.Column("data_type", sa.String(), nullable=False, server_default=""),
     sa.Column("nullable", sa.Boolean(), nullable=False, server_default=sa.true()),
+    sa.Column("namespace", sa.String(), nullable=False, server_default="default"),
     sa.ForeignKeyConstraint(
-        ["source_id", "schema_name", "table_name"],
+        ["namespace", "source_id", "schema_name", "table_name"],
         [
+            "catalog.physical_table.namespace",
             "catalog.physical_table.source_id",
             "catalog.physical_table.schema_name",
             "catalog.physical_table.table_name",
@@ -430,7 +506,12 @@ physical_column = sa.Table(
         name="fk_pcolumn_table",
     ),
     sa.PrimaryKeyConstraint(
-        "source_id", "schema_name", "table_name", "column_name", name="pk_physical_column"
+        "namespace",
+        "source_id",
+        "schema_name",
+        "table_name",
+        "column_name",
+        name="pk_physical_column",
     ),
     schema=CATALOG_SCHEMA,
 )
@@ -444,16 +525,20 @@ physical_key = sa.Table(
     sa.Column("key_name", sa.String(), nullable=False),
     sa.Column("kind", sa.String(), nullable=False),
     sa.Column("columns", sa.Text(), nullable=False),
+    sa.Column("namespace", sa.String(), nullable=False, server_default="default"),
     sa.ForeignKeyConstraint(
-        ["source_id", "schema_name", "table_name"],
+        ["namespace", "source_id", "schema_name", "table_name"],
         [
+            "catalog.physical_table.namespace",
             "catalog.physical_table.source_id",
             "catalog.physical_table.schema_name",
             "catalog.physical_table.table_name",
         ],
         name="fk_pkey_table",
     ),
-    sa.PrimaryKeyConstraint("source_id", "schema_name", "table_name", "key_name", name="pk_physical_key"),
+    sa.PrimaryKeyConstraint(
+        "namespace", "source_id", "schema_name", "table_name", "key_name", name="pk_physical_key"
+    ),
     schema=CATALOG_SCHEMA,
 )
 
@@ -470,8 +555,14 @@ relation_evidence = sa.Table(
     sa.Column("right_unique", sa.Boolean(), nullable=False),
     sa.Column("scanned_rows", sa.Integer(), nullable=False, server_default="0"),
     sa.Column("note", sa.Text(), nullable=False, server_default=""),
-    sa.ForeignKeyConstraint(["source_id"], ["catalog.data_source.source_id"], name="fk_revid_source"),
+    sa.Column("namespace", sa.String(), nullable=False, server_default="default"),
+    sa.ForeignKeyConstraint(
+        ["namespace", "source_id"],
+        ["catalog.data_source.namespace", "catalog.data_source.source_id"],
+        name="fk_revid_source",
+    ),
     sa.PrimaryKeyConstraint(
+        "namespace",
         "source_id",
         "left_schema",
         "left_table",

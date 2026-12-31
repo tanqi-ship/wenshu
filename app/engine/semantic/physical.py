@@ -1,4 +1,4 @@
-"""物理目录：业务库的表、列、键与关系证据。
+"""物理目录：业务库的表、列、键与关系证据（持久化在平台 PG ``catalog`` schema）。
 
 与语义资产刻意分开，且**不绑 revision**：物理目录描述业务库当前的客观结构，
 语义 revision 描述对它的解释。回滚回到的是旧口径，不是旧物理世界——业务库删了列，
@@ -9,107 +9,37 @@
 * 这里产出的是**名字**（schema / table / column），校验器只问"这个名字存在吗"
 * 指标公式、维度口径、码值属于 ``SemanticCatalog``，编译器读那一份
 
-``physical_key`` 与 ``relation_evidence`` 本轮只建表与存取，**没有消费方**：
-它们服务于批次 4 的发布门禁（ADR-0019 要求发布前验证连接方向、基数和扩行风险）。
-``RelationDef.cardinality`` 现在只是声明，``models.py`` 自己写着"声明不代替实际
-数据的唯一约束"——这两张表就是将来兑现那句话的地方。
+``scan_sqlite`` / ``scan_uniqueness`` 只读采集**业务库**（SQLite fixture 文件），
+而 ``PgPhysicalRepository`` 把采集结果与物理目录写入平台 PG（按 ``namespace`` 隔离逻辑目录库）。
+S-1.4 起不再创建平台 ``catalog.sqlite`` 文件，也不维护 ``meta`` / ``component_migration`` 账本。
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterable
-from contextlib import closing
+from collections.abc import Iterable, Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
-from app.engine.migration import (
-    ComponentSpec,
-    MigrationError,
-    MigrationStep,
-    meta_version_reader,
-    run_migrations,
-    split_statements,
-)
+import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.engine import Engine
+
 from app.engine.validation.catalog import Catalog
-
-#: 物理目录的表结构版本。与语义资产的 ``SCHEMA_VERSION`` 独立演进。
-#: 2：关系证据增加左右 schema，主键含 schema；标识符不再强制小写。
-SCHEMA_VERSION = 2
-
-_DDL = """
-CREATE TABLE IF NOT EXISTS meta (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS data_source (
-    source_id      TEXT PRIMARY KEY,
-    name           TEXT NOT NULL,
-    kind           TEXT NOT NULL,
-    dialect        TEXT NOT NULL,
-    default_schema TEXT NOT NULL DEFAULT '',
-    readonly       INTEGER NOT NULL DEFAULT 1
-);
-CREATE TABLE IF NOT EXISTS physical_table (
-    source_id   TEXT NOT NULL REFERENCES data_source(source_id),
-    schema_name TEXT NOT NULL,
-    table_name  TEXT NOT NULL,
-    PRIMARY KEY (source_id, schema_name, table_name)
-);
-CREATE TABLE IF NOT EXISTS physical_column (
-    source_id   TEXT NOT NULL,
-    schema_name TEXT NOT NULL,
-    table_name  TEXT NOT NULL,
-    column_name TEXT NOT NULL,
-    ordinal     INTEGER NOT NULL,
-    data_type   TEXT NOT NULL DEFAULT '',
-    nullable    INTEGER NOT NULL DEFAULT 1,
-    PRIMARY KEY (source_id, schema_name, table_name, column_name),
-    FOREIGN KEY (source_id, schema_name, table_name)
-        REFERENCES physical_table(source_id, schema_name, table_name)
-);
-CREATE TABLE IF NOT EXISTS physical_key (
-    source_id   TEXT NOT NULL,
-    schema_name TEXT NOT NULL,
-    table_name  TEXT NOT NULL,
-    key_name    TEXT NOT NULL,
-    kind        TEXT NOT NULL,
-    columns     TEXT NOT NULL,
-    PRIMARY KEY (source_id, schema_name, table_name, key_name),
-    FOREIGN KEY (source_id, schema_name, table_name)
-        REFERENCES physical_table(source_id, schema_name, table_name)
-);
-CREATE TABLE IF NOT EXISTS relation_evidence (
-    source_id     TEXT NOT NULL REFERENCES data_source(source_id),
-    left_schema   TEXT NOT NULL DEFAULT '',
-    left_table    TEXT NOT NULL,
-    left_column   TEXT NOT NULL,
-    right_schema  TEXT NOT NULL DEFAULT '',
-    right_table   TEXT NOT NULL,
-    right_column  TEXT NOT NULL,
-    right_unique  INTEGER NOT NULL,
-    scanned_rows  INTEGER NOT NULL DEFAULT 0,
-    note          TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (source_id, left_schema, left_table, left_column,
-                 right_schema, right_table, right_column)
-);
-"""
-PHYSICAL_MIGRATION_SPEC = ComponentSpec(
-    name="catalog.physical",
-    target_version=SCHEMA_VERSION,
-    steps=(
-        MigrationStep(1, "physical_catalog_tables", statements=split_statements(_DDL)),
-        MigrationStep(
-            2,
-            "relation_evidence_schema",
-            apply=lambda db: SqlitePhysicalRepository._migrate_v1_to_v2(db),
-        ),
-    ),
-    detect_version=meta_version_reader("schema_version"),
-    meta_key="schema_version",
+from app.platform_db import tables as pt
+from app.platform_db.engine import (
+    PlatformDatabaseUnavailableError,
+    PlatformSchemaNotReadyError,
+    check_platform_schema_ready,
+    open_platform_engine,
 )
+from app.platform_db.namespace import DEFAULT_NAMESPACE
+
+#: 物理目录逻辑结构版本（历史版本号保留用于文档/导出说明；DDL 由 Alembic 统一管理）。
+SCHEMA_VERSION = 2
 
 _KINDS = frozenset({"sqlite", "postgresql", "fixture"})
 _DIALECTS = frozenset({"sqlite", "postgresql"})
@@ -280,103 +210,122 @@ def scan_uniqueness(path: Path | str, table: str, column: str) -> tuple[bool, in
     return row[0] == row[1], row[0]
 
 
-class SqlitePhysicalRepository:
-    """物理目录的 SQLite 仓储。整份替换一个数据源的表清单，事务内完成。"""
+class PgPhysicalRepository:
+    """物理目录的平台 PG 仓储。整份替换一个数据源的表清单，事务内完成。"""
 
-    def __init__(self, path: Path | str) -> None:
-        self.path = Path(path)
+    def __init__(
+        self,
+        target: Engine | str | None = None,
+        *,
+        namespace: str = DEFAULT_NAMESPACE,
+    ) -> None:
+        try:
+            self._engine, self._owns_engine = open_platform_engine(target)
+        except ValueError as exc:
+            raise PhysicalCatalogError("INPUT_INVALID", str(exc)) from exc
+        if not namespace.strip():
+            raise PhysicalCatalogError("INPUT_INVALID", "namespace 不能为空。")
+        self.namespace = namespace
+        self.database_url = self._engine.url.render_as_string(hide_password=True)
 
-    # -- 连接与初始化 ------------------------------------------------------
-    def _connect(self) -> sqlite3.Connection:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(self.path, timeout=5.0)
-        connection.execute("PRAGMA foreign_keys = ON")
-        connection.row_factory = sqlite3.Row
-        return connection
+    @property
+    def engine(self) -> Engine:
+        return self._engine
+
+    def close(self) -> None:
+        if self._owns_engine:
+            self._engine.dispose()
 
     def initialize(self) -> None:
-        """建表，可重复执行。旧版结构就地升级，未知版本拒绝。"""
-        with closing(self._connect()) as db:
-            try:
-                run_migrations(db, PHYSICAL_MIGRATION_SPEC)
-            except MigrationError as exc:
-                _fail(exc.code, str(exc))
+        """只读校验 Alembic 版本；绝不建表或执行 DDL。"""
+        try:
+            check_platform_schema_ready(self._engine)
+        except PlatformDatabaseUnavailableError as exc:
+            raise PhysicalCatalogError("MIGRATION_STORAGE_ERROR", "平台库连接失败。") from exc
+        except PlatformSchemaNotReadyError as exc:
+            raise PhysicalCatalogError("SCHEMA_VERSION_UNSUPPORTED", str(exc)) from exc
 
-    @staticmethod
-    def _migrate_v1_to_v2(db: sqlite3.Connection) -> None:
-        """v1 关系证据没有 schema 列，主键也不含 schema；重建并把旧行 schema 留空。"""
-        exists = db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'relation_evidence'"
-        ).fetchone()
-        if exists is None:
-            return
-        columns = {row["name"] for row in db.execute("PRAGMA table_info(relation_evidence)")}
-        if {"left_schema", "right_schema"} <= columns:
-            return
-        db.execute("ALTER TABLE relation_evidence RENAME TO relation_evidence_v1")
-        db.execute(
-            """
-            CREATE TABLE relation_evidence (
-                source_id     TEXT NOT NULL REFERENCES data_source(source_id),
-                left_schema   TEXT NOT NULL DEFAULT '',
-                left_table    TEXT NOT NULL,
-                left_column   TEXT NOT NULL,
-                right_schema  TEXT NOT NULL DEFAULT '',
-                right_table   TEXT NOT NULL,
-                right_column  TEXT NOT NULL,
-                right_unique  INTEGER NOT NULL,
-                scanned_rows  INTEGER NOT NULL DEFAULT 0,
-                note          TEXT NOT NULL DEFAULT '',
-                PRIMARY KEY (source_id, left_schema, left_table, left_column,
-                             right_schema, right_table, right_column)
-            )
-            """
-        )
-        db.execute(
-            "INSERT INTO relation_evidence (source_id, left_schema, left_table, left_column,"
-            " right_schema, right_table, right_column, right_unique, scanned_rows, note)"
-            " SELECT source_id, '', left_table, left_column, '', right_table, right_column,"
-            " right_unique, scanned_rows, note FROM relation_evidence_v1"
-        )
-        db.execute("DROP TABLE relation_evidence_v1")
+    @contextmanager
+    def _connection(self, *, write: bool = False) -> Iterator[sa.Connection]:
+        try:
+            if write:
+                with self._engine.begin() as conn:
+                    yield conn
+            else:
+                with self._engine.connect() as conn:
+                    yield conn
+        except PhysicalCatalogError:
+            raise
+        except sa.exc.IntegrityError as exc:
+            raise PhysicalCatalogError("PHYSICAL_REJECTED", "物理目录写入违反主外键约束。") from exc
+        except sa.exc.SQLAlchemyError as exc:
+            raise PhysicalCatalogError("MIGRATION_STORAGE_ERROR", "物理目录读写失败。") from exc
 
     # -- 数据源 ------------------------------------------------------------
     def register_source(self, source: DataSource) -> None:
         """登记或更新数据源描述。元信息可以改，它不是不可变版本。"""
+        self._validate_source(source)
         self.initialize()
+        with self._connection(write=True) as conn:
+            self._register_source(conn, source)
+
+    def _validate_source(self, source: DataSource) -> None:
         _required(source.source_id, "source_id")
         _required(source.name, "source.name")
         if source.kind not in _KINDS:
             _fail("SOURCE_INVALID", f"非法 kind：{source.kind!r}。")
         if source.dialect not in _DIALECTS:
             _fail("SOURCE_INVALID", f"非法 dialect：{source.dialect!r}。")
-        with closing(self._connect()) as db, db:
-            db.execute(
-                "INSERT INTO data_source (source_id, name, kind, dialect, default_schema, readonly)"
-                " VALUES (?, ?, ?, ?, ?, ?)"
-                " ON CONFLICT(source_id) DO UPDATE SET name = excluded.name, kind = excluded.kind,"
-                " dialect = excluded.dialect, default_schema = excluded.default_schema,"
-                " readonly = excluded.readonly",
-                (
-                    source.source_id,
-                    source.name,
-                    source.kind,
-                    source.dialect,
-                    source.default_schema,
-                    int(source.readonly),
-                ),
+
+    def _register_source(self, conn: sa.Connection, source: DataSource) -> None:
+        """在调用方事务里 upsert 数据源描述（供扫描应用与标记已应用同事务提交）。"""
+        self._validate_source(source)
+        stmt = pg_insert(pt.data_source).values(
+            namespace=self.namespace,
+            source_id=source.source_id,
+            name=source.name,
+            kind=source.kind,
+            dialect=source.dialect,
+            default_schema=source.default_schema,
+            readonly=bool(source.readonly),
+        )
+        conn.execute(
+            stmt.on_conflict_do_update(
+                index_elements=["namespace", "source_id"],
+                set_={
+                    "name": stmt.excluded.name,
+                    "kind": stmt.excluded.kind,
+                    "dialect": stmt.excluded.dialect,
+                    "default_schema": stmt.excluded.default_schema,
+                    "readonly": stmt.excluded.readonly,
+                },
             )
+        )
 
     def sources(self) -> tuple[str, ...]:
         self.initialize()
-        with closing(self._connect()) as db:
-            return tuple(row[0] for row in db.execute("SELECT source_id FROM data_source ORDER BY source_id"))
+        with self._connection() as conn:
+            return tuple(
+                conn.execute(
+                    sa.select(pt.data_source.c.source_id)
+                    .where(pt.data_source.c.namespace == self.namespace)
+                    .order_by(pt.data_source.c.source_id)
+                ).scalars()
+            )
 
-    def _source(self, db: sqlite3.Connection, source_id: str) -> sqlite3.Row:
-        row = db.execute("SELECT * FROM data_source WHERE source_id = ?", (source_id,)).fetchone()
+    def _source(self, conn: sa.Connection, source_id: str) -> dict[str, Any]:
+        row = (
+            conn.execute(
+                sa.select(pt.data_source).where(
+                    (pt.data_source.c.namespace == self.namespace) & (pt.data_source.c.source_id == source_id)
+                )
+            )
+            .mappings()
+            .first()
+        )
         if row is None:
             _fail("SOURCE_NOT_FOUND", f"没有登记数据源：{source_id}。")
-        return row
+        return dict(row)
 
     # -- 表与列 ------------------------------------------------------------
     def save_tables(
@@ -386,19 +335,21 @@ class SqlitePhysicalRepository:
         *,
         keys: Iterable[PhysicalKey] = (),
     ) -> None:
-        """整份替换一个数据源的表清单。
-
-        物理目录是当前事实，可以更新；但更新必须原子——中途失败不能留下
-        "删了旧表、新表没写完"的半份目录，那会让校验器放过不存在的名字。
-
-        标识符按数据源方言保留：PostgreSQL 区分带引号的大小写，SQLite 不区分。
-        存储保留原始写法；重复判定按方言规则，对 PostgreSQL 不把 quoted
-        ``"Foo"`` 与 ``foo`` 折叠成同一资产。
-        """
+        """整份替换一个数据源的表清单（原子提交，中途失败保留旧清单）。"""
         self.initialize()
-        with closing(self._connect()) as db, db:
-            source = self._source(db, source_id)
-            self._replace_tables(db, source, source_id, list(tables), list(keys))
+        with self._connection(write=True) as conn:
+            self._save_tables(conn, source_id, tables, keys=keys)
+
+    def _save_tables(
+        self,
+        conn: sa.Connection,
+        source_id: str,
+        tables: Iterable[PhysicalTable],
+        *,
+        keys: Iterable[PhysicalKey] = (),
+    ) -> None:
+        source = self._source(conn, source_id)
+        self._replace_tables(conn, source, source_id, list(tables), list(keys))
 
     def save_scan(
         self,
@@ -410,19 +361,31 @@ class SqlitePhysicalRepository:
     ) -> None:
         """一次扫描的原子写入：表、键、证据同事务，失败不留半份目录。"""
         self.initialize()
-        with closing(self._connect()) as db, db:
-            source = self._source(db, source_id)
-            self._replace_tables(db, source, source_id, list(tables), list(keys))
-            self._replace_evidence(db, source, source_id, list(evidence))
+        with self._connection(write=True) as conn:
+            self._save_scan(conn, source_id, tables, keys=keys, evidence=evidence)
 
-    @staticmethod
+    def _save_scan(
+        self,
+        conn: sa.Connection,
+        source_id: str,
+        tables: Iterable[PhysicalTable],
+        *,
+        keys: Iterable[PhysicalKey] = (),
+        evidence: Iterable[RelationEvidence] = (),
+    ) -> None:
+        source = self._source(conn, source_id)
+        self._replace_tables(conn, source, source_id, list(tables), list(keys))
+        self._replace_evidence(conn, source, source_id, list(evidence))
+
     def _replace_tables(
-        db: sqlite3.Connection,
-        source: sqlite3.Row,
+        self,
+        conn: sa.Connection,
+        source: dict[str, Any],
         source_id: str,
         items: list[PhysicalTable],
         key_items: list[PhysicalKey],
     ) -> None:
+        ns = self.namespace
         sensitive = source["dialect"] == "postgresql"
 
         def norm(value: str) -> str:
@@ -455,8 +418,6 @@ class SqlitePhysicalRepository:
             column_rows[identity] = rows
         resolved_keys: list[tuple[str, str, str, str, tuple[str, ...]]] = []
         for key in key_items:
-            # schema 为空时拒绝而不是猜：canonical 是 dict，迭代顺序虽然稳定，
-            # 但“取第一个 schema”仍然是隐式约定，不如要求显式写全。
             schema = _required(key.schema_name, "table.schema_name")
             key_name = key.key_name.strip()
             if not key_name:
@@ -479,41 +440,90 @@ class SqlitePhysicalRepository:
                 key_columns.append(raw_column)
             canonical_schema, canonical_table = canonical[owner]
             resolved_keys.append((canonical_schema, canonical_table, key_name, key.kind, tuple(key_columns)))
-        # 外键不用级联删除，所以按引用方向手动清：先列与键，再表。
-        db.execute("DELETE FROM physical_column WHERE source_id = ?", (source_id,))
-        db.execute("DELETE FROM physical_key WHERE source_id = ?", (source_id,))
-        db.execute("DELETE FROM physical_table WHERE source_id = ?", (source_id,))
+        scope = (pt.physical_table.c.namespace == ns) & (pt.physical_table.c.source_id == source_id)
+        conn.execute(
+            pt.physical_column.delete().where(
+                (pt.physical_column.c.namespace == ns) & (pt.physical_column.c.source_id == source_id)
+            )
+        )
+        conn.execute(
+            pt.physical_key.delete().where(
+                (pt.physical_key.c.namespace == ns) & (pt.physical_key.c.source_id == source_id)
+            )
+        )
+        conn.execute(pt.physical_table.delete().where(scope))
+
+        table_rows = []
+        column_insert_rows = []
         for identity, (schema, name) in canonical.items():
-            db.execute(
-                "INSERT INTO physical_table (source_id, schema_name, table_name) VALUES (?, ?, ?)",
-                (source_id, schema, name),
+            table_rows.append(
+                {"namespace": ns, "source_id": source_id, "schema_name": schema, "table_name": name}
             )
             for ordinal, (column_name, data_type, nullable) in enumerate(column_rows[identity]):
-                db.execute(
-                    "INSERT INTO physical_column (source_id, schema_name, table_name,"
-                    " column_name, ordinal, data_type, nullable) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (source_id, schema, name, column_name, ordinal, data_type, int(nullable)),
+                column_insert_rows.append(
+                    {
+                        "namespace": ns,
+                        "source_id": source_id,
+                        "schema_name": schema,
+                        "table_name": name,
+                        "column_name": column_name,
+                        "ordinal": ordinal,
+                        "data_type": data_type,
+                        "nullable": bool(nullable),
+                    }
                 )
-        for schema, table, key_name, kind, columns in resolved_keys:
-            db.execute(
-                "INSERT INTO physical_key (source_id, schema_name, table_name,"
-                " key_name, kind, columns) VALUES (?, ?, ?, ?, ?, ?)",
-                (source_id, schema, table, key_name, kind, json.dumps(list(columns))),
-            )
+        key_rows = [
+            {
+                "namespace": ns,
+                "source_id": source_id,
+                "schema_name": schema,
+                "table_name": table,
+                "key_name": key_name,
+                "kind": kind,
+                "columns": json.dumps(list(columns)),
+            }
+            for schema, table, key_name, kind, columns in resolved_keys
+        ]
+        if table_rows:
+            conn.execute(pt.physical_table.insert(), table_rows)
+        if column_insert_rows:
+            conn.execute(pt.physical_column.insert(), column_insert_rows)
+        if key_rows:
+            conn.execute(pt.physical_key.insert(), key_rows)
 
     def load_keys(self, source_id: str) -> tuple[PhysicalKey, ...]:
         """读回键。``columns`` 的顺序就是键的列顺序，复合键靠它区分。"""
         self.initialize()
-        with closing(self._connect()) as db:
-            self._source(db, source_id)
-            rows = db.execute(
-                "SELECT schema_name, table_name, key_name, kind, columns FROM physical_key"
-                " WHERE source_id = ? ORDER BY schema_name, table_name, key_name",
-                (source_id,),
-            ).fetchall()
+        with self._connection() as conn:
+            self._source(conn, source_id)
+            rows = (
+                conn.execute(
+                    sa.select(
+                        pt.physical_key.c.schema_name,
+                        pt.physical_key.c.table_name,
+                        pt.physical_key.c.key_name,
+                        pt.physical_key.c.kind,
+                        pt.physical_key.c.columns,
+                    )
+                    .where(
+                        (pt.physical_key.c.namespace == self.namespace)
+                        & (pt.physical_key.c.source_id == source_id)
+                    )
+                    .order_by(
+                        pt.physical_key.c.schema_name,
+                        pt.physical_key.c.table_name,
+                        pt.physical_key.c.key_name,
+                    )
+                )
+                .mappings()
+                .all()
+            )
         result: list[PhysicalKey] = []
         for row in rows:
-            columns = json.loads(row["columns"])
+            try:
+                columns = json.loads(row["columns"])
+            except ValueError:
+                _fail("KEY_INVALID", f"键 {row['key_name']} 的列存储不是合法 JSON。")
             if not isinstance(columns, list) or not all(isinstance(c, str) for c in columns):
                 _fail("KEY_INVALID", f"键 {row['key_name']} 的列存储不是字符串列表。")
             result.append(
@@ -531,14 +541,22 @@ class SqlitePhysicalRepository:
     def save_evidence(self, source_id: str, evidence: Iterable[RelationEvidence]) -> None:
         """整份替换关系证据。两端表与连接列必须已登记，否则证据指向空名字。"""
         self.initialize()
-        with closing(self._connect()) as db, db:
-            source = self._source(db, source_id)
-            self._replace_evidence(db, source, source_id, list(evidence))
+        with self._connection(write=True) as conn:
+            self._save_evidence(conn, source_id, evidence)
 
-    @staticmethod
+    def _save_evidence(
+        self,
+        conn: sa.Connection,
+        source_id: str,
+        evidence: Iterable[RelationEvidence],
+    ) -> None:
+        source = self._source(conn, source_id)
+        self._replace_evidence(conn, source, source_id, list(evidence))
+
     def _replace_evidence(
-        db: sqlite3.Connection,
-        source: sqlite3.Row,
+        self,
+        conn: sa.Connection,
+        source: dict[str, Any],
         source_id: str,
         items: list[RelationEvidence],
     ) -> None:
@@ -547,7 +565,7 @@ class SqlitePhysicalRepository:
         def norm(value: str) -> str:
             return value if sensitive else value.lower()
 
-        tables = SqlitePhysicalRepository._read_tables(db, source_id)
+        tables = self._read_tables(conn, source_id)
         owners: dict[str, list[tuple[str, str]]] = {}
         columns: dict[tuple[str, str], dict[str, str]] = {}
         for table in tables:
@@ -601,36 +619,64 @@ class SqlitePhysicalRepository:
                 _fail("EVIDENCE_INVALID", "同一对连接列重复登记。")
             seen.add(duplicate)
             prepared.append(item)
-        db.execute("DELETE FROM relation_evidence WHERE source_id = ?", (source_id,))
-        for item in prepared:
-            db.execute(
-                "INSERT INTO relation_evidence (source_id, left_schema, left_table, left_column,"
-                " right_schema, right_table, right_column, right_unique, scanned_rows, note)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    source_id,
-                    item.left_schema.strip(),
-                    item.left_table.strip(),
-                    item.left_column.strip(),
-                    item.right_schema.strip(),
-                    item.right_table.strip(),
-                    item.right_column.strip(),
-                    int(item.right_unique),
-                    item.scanned_rows,
-                    item.note,
-                ),
+        conn.execute(
+            pt.relation_evidence.delete().where(
+                (pt.relation_evidence.c.namespace == self.namespace)
+                & (pt.relation_evidence.c.source_id == source_id)
             )
+        )
+        rows = [
+            {
+                "namespace": self.namespace,
+                "source_id": source_id,
+                "left_schema": item.left_schema.strip(),
+                "left_table": item.left_table.strip(),
+                "left_column": item.left_column.strip(),
+                "right_schema": item.right_schema.strip(),
+                "right_table": item.right_table.strip(),
+                "right_column": item.right_column.strip(),
+                "right_unique": bool(item.right_unique),
+                "scanned_rows": item.scanned_rows,
+                "note": item.note,
+            }
+            for item in prepared
+        ]
+        if rows:
+            conn.execute(pt.relation_evidence.insert(), rows)
 
     def load_evidence(self, source_id: str) -> tuple[RelationEvidence, ...]:
         self.initialize()
-        with closing(self._connect()) as db:
-            self._source(db, source_id)
-            rows = db.execute(
-                "SELECT left_schema, left_table, left_column, right_schema, right_table, right_column,"
-                " right_unique, scanned_rows, note FROM relation_evidence"
-                " WHERE source_id = ? ORDER BY left_schema, left_table, right_schema, right_table",
-                (source_id,),
-            ).fetchall()
+        with self._connection() as conn:
+            self._source(conn, source_id)
+            rows = (
+                conn.execute(
+                    sa.select(
+                        pt.relation_evidence.c.left_schema,
+                        pt.relation_evidence.c.left_table,
+                        pt.relation_evidence.c.left_column,
+                        pt.relation_evidence.c.right_schema,
+                        pt.relation_evidence.c.right_table,
+                        pt.relation_evidence.c.right_column,
+                        pt.relation_evidence.c.right_unique,
+                        pt.relation_evidence.c.scanned_rows,
+                        pt.relation_evidence.c.note,
+                    )
+                    .where(
+                        (pt.relation_evidence.c.namespace == self.namespace)
+                        & (pt.relation_evidence.c.source_id == source_id)
+                    )
+                    .order_by(
+                        pt.relation_evidence.c.left_schema,
+                        pt.relation_evidence.c.left_table,
+                        pt.relation_evidence.c.right_schema,
+                        pt.relation_evidence.c.right_table,
+                        pt.relation_evidence.c.left_column,
+                        pt.relation_evidence.c.right_column,
+                    )
+                )
+                .mappings()
+                .all()
+            )
         return tuple(
             RelationEvidence(
                 left_table=row["left_table"],
@@ -649,26 +695,42 @@ class SqlitePhysicalRepository:
     def load_tables(self, source_id: str) -> tuple[PhysicalTable, ...]:
         """读回表清单，列按登记顺序（ordinal）排。"""
         self.initialize()
-        with closing(self._connect()) as db:
-            self._source(db, source_id)
-            return self._read_tables(db, source_id)
+        with self._connection() as conn:
+            self._source(conn, source_id)
+            return self._read_tables(conn, source_id)
 
-    @staticmethod
-    def _read_tables(db: sqlite3.Connection, source_id: str) -> tuple[PhysicalTable, ...]:
+    def _read_tables(self, conn: sa.Connection, source_id: str) -> tuple[PhysicalTable, ...]:
         """在已打开的连接上读表。不再开第二个连接，也不重复 initialize。"""
-        tables = db.execute(
-            "SELECT schema_name, table_name FROM physical_table"
-            " WHERE source_id = ? ORDER BY schema_name, table_name",
-            (source_id,),
-        ).fetchall()
+        ns = self.namespace
+        tables = (
+            conn.execute(
+                sa.select(pt.physical_table.c.schema_name, pt.physical_table.c.table_name)
+                .where((pt.physical_table.c.namespace == ns) & (pt.physical_table.c.source_id == source_id))
+                .order_by(pt.physical_table.c.schema_name, pt.physical_table.c.table_name)
+            )
+            .mappings()
+            .all()
+        )
         result: list[PhysicalTable] = []
         for table in tables:
-            columns = db.execute(
-                "SELECT column_name, data_type, nullable FROM physical_column"
-                " WHERE source_id = ? AND schema_name = ? AND table_name = ?"
-                " ORDER BY ordinal",
-                (source_id, table["schema_name"], table["table_name"]),
-            ).fetchall()
+            columns = (
+                conn.execute(
+                    sa.select(
+                        pt.physical_column.c.column_name,
+                        pt.physical_column.c.data_type,
+                        pt.physical_column.c.nullable,
+                    )
+                    .where(
+                        (pt.physical_column.c.namespace == ns)
+                        & (pt.physical_column.c.source_id == source_id)
+                        & (pt.physical_column.c.schema_name == table["schema_name"])
+                        & (pt.physical_column.c.table_name == table["table_name"])
+                    )
+                    .order_by(pt.physical_column.c.ordinal)
+                )
+                .mappings()
+                .all()
+            )
             result.append(
                 PhysicalTable(
                     schema_name=table["schema_name"],
@@ -686,17 +748,11 @@ class SqlitePhysicalRepository:
         return tuple(result)
 
     def load_catalog(self, source_id: str) -> Catalog:
-        """构建校验用的名字目录。
-
-        直接构造 ``Catalog`` 而不走 ``from_mapping``：默认 schema 必须来自
-        数据源登记，而不是"第一个出现的 schema"——后者会随表清单顺序漂移。
-
-        PostgreSQL 目录按存储的原始标识符精确比较；SQLite 按方言规则折叠小写。
-        """
+        """构建校验用的名字目录（默认 schema 来自数据源登记，大小写规则按方言）。"""
         self.initialize()
-        with closing(self._connect()) as db:
-            source = self._source(db, source_id)
-            tables = self._read_tables(db, source_id)
+        with self._connection() as conn:
+            source = self._source(conn, source_id)
+            tables = self._read_tables(conn, source_id)
         schemas: dict[str, dict[str, set[str]]] = {}
         for table in tables:
             schemas.setdefault(table.schema_name, {})[table.name] = {column.name for column in table.columns}

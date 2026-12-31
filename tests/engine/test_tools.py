@@ -26,7 +26,8 @@ CANDIDATE = json.dumps({"intent": INTENT})
 
 
 @pytest.fixture
-def tools(tmp_path):
+def tools(tmp_path, pg_platform_url, monkeypatch):
+    monkeypatch.setenv("WENSHU_DATABASE_URL", pg_platform_url)
     catalog_db = tmp_path / "catalog.sqlite"
     business_db = tmp_path / "business.sqlite"
     assert bootstrap(catalog_db) == 0

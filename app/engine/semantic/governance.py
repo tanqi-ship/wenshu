@@ -1,4 +1,4 @@
-"""语义治理：草稿、确定性校验、发布与回滚。
+"""语义治理：草稿、确定性校验、发布与回滚（平台 PG ``catalog`` schema 版）。
 
 ADR-0020 的验收要求决定了这一层的形状：
 
@@ -11,98 +11,51 @@ ADR-0020 的验收要求决定了这一层的形状：
 1. **校验是纯函数。** ``validate_catalog`` 只收目录、名字目录、键和证据，不碰数据库，
    因此可以脱离存储单测，也能被将来的配置页面直接复用。
 2. **公式解析复用编译器。** 用 ``parse_metric_formula`` 展开后再核对列，保证治理层
-   与编译器对同一份公式的理解一致。这不违反 ADR-0005：``metrics.py`` 说的是
-   *编译器*不查列存在性（那属于 L4），治理层不是编译器。
+   与编译器对同一份公式的理解一致（ADR-0005 约束的是编译器查列存在性，不是治理门禁）。
 3. **基数核对 fail-closed。** 优先用 ``relation_evidence`` 的真实观测；没有观测时用
    ``physical_key`` 的 unique/primary 覆盖作为结构保证；两者都没有就拒绝发布——
    "未验证"不等于"安全"。
+
+存储边界（ADR-0057 S-1.4）：治理仓储运行在平台 PostgreSQL ``catalog`` schema 上，
+按 ``namespace`` 隔离逻辑目录库；**不可变 revision 快照写入 + ``semantic_publication``
+发布记录 + ``semantic_state.current_revision`` 指针切换在同一个数据库事务里提交**，
+回滚日志与指针切换同理——任一步失败整体回滚，不再出现孤儿快照或跨库补偿。
+DDL 由 Alembic 统一管理，``initialize()`` 只做只读版本校验。
 """
 
 from __future__ import annotations
 
 import json
-import sqlite3
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path
 from typing import NoReturn
 
+import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlglot import exp
 
 from app.engine.compiler.errors import CompileError
 from app.engine.compiler.metrics import parse_metric_formula
-from app.engine.migration import (
-    ComponentSpec,
-    MigrationError,
-    MigrationStep,
-    run_migrations,
-    table_version_reader,
-)
 from app.engine.semantic.catalog import SemanticCatalog
 from app.engine.semantic.catalog_document import from_document, to_document
 from app.engine.semantic.models import MetricDef, RelationDef
-from app.engine.semantic.physical import (
-    PhysicalKey,
-    RelationEvidence,
-    SqlitePhysicalRepository,
-)
+from app.engine.semantic.physical import PgPhysicalRepository, PhysicalKey, RelationEvidence
 from app.engine.semantic.repository import (
-    SqliteSemanticRepository,
+    PgSemanticRepository,
+    RepositoryError,
     catalog_content_hash,
 )
 from app.engine.validation.catalog import Catalog
+from app.platform_db import tables as pt
+from app.platform_db.engine import (
+    PlatformDatabaseUnavailableError,
+    PlatformSchemaNotReadyError,
+    check_platform_schema_ready,
+)
 
 #: 探针别名。公式里的 ``{tbl}`` 会被替换成它，据此区分"绑定主表"与"显式引用别的表"。
 _PROBE_ALIAS = "__governance_probe__"
-
-_DDL = (
-    """
-    CREATE TABLE IF NOT EXISTS semantic_draft (
-        draft_id     TEXT PRIMARY KEY,
-        document     TEXT NOT NULL,
-        content_hash TEXT NOT NULL,
-        note         TEXT NOT NULL DEFAULT ''
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS semantic_validation_run (
-        run_id       INTEGER PRIMARY KEY AUTOINCREMENT,
-        draft_id     TEXT NOT NULL REFERENCES semantic_draft(draft_id),
-        content_hash TEXT NOT NULL,
-        ok           INTEGER NOT NULL,
-        issues       TEXT NOT NULL DEFAULT '[]'
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS semantic_publication (
-        seq      INTEGER PRIMARY KEY AUTOINCREMENT,
-        revision TEXT NOT NULL REFERENCES semantic_revision(revision),
-        draft_id TEXT NOT NULL,
-        run_id   INTEGER NOT NULL REFERENCES semantic_validation_run(run_id),
-        note     TEXT NOT NULL DEFAULT ''
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS semantic_rollback (
-        seq           INTEGER PRIMARY KEY AUTOINCREMENT,
-        from_revision TEXT NOT NULL,
-        to_revision   TEXT NOT NULL REFERENCES semantic_revision(revision),
-        reason        TEXT NOT NULL DEFAULT ''
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS semantic_state (
-        key   TEXT PRIMARY KEY,
-        value TEXT NOT NULL
-    )
-    """,
-)
-GOVERNANCE_MIGRATION_SPEC = ComponentSpec(
-    name="catalog.governance",
-    target_version=1,
-    steps=(MigrationStep(1, "governance_tables", statements=_DDL),),
-    detect_version=table_version_reader("semantic_draft"),
-)
 
 
 class GovernanceError(Exception):
@@ -377,48 +330,61 @@ def _resolve_uniqueness(
 
 
 class SemanticGovernance:
-    """语义治理的存储与状态切换。
+    """语义治理的存储与状态切换（PG 单事务发布与回滚）。
 
-    发布分两步且**顺序就是安全保证**：先写不可变 revision（写了也不影响
-    当前版本），再在一个事务里写发布记录并切指针。第二步失败时旧版本仍是
-    当前版本，只是多了一个没人读的 revision；重试时同内容 publish 是 no-op。
-    反过来（先切指针再写 revision）就会造出"当前版本指向不存在目录"的事故。
+    旧 SQLite 版把"先写不可变 revision、再切指针"拆成两个事务，靠顺序避免悬挂指针；
+    平台统一进 PG 后，快照写入、发布记录与指针切换放进**同一个事务**，失败整体回滚，
+    重试时同内容 publish 是 no-op，语义更简单且不留孤儿版本。
     """
 
     def __init__(
         self,
-        repository: SqliteSemanticRepository,
-        physical: SqlitePhysicalRepository,
+        repository: PgSemanticRepository,
+        physical: PgPhysicalRepository,
         *,
         source_id: str = "demo-domain",
     ) -> None:
         self.repository = repository
         self.physical = physical
         self.source_id = source_id
+        self.namespace = repository.namespace
+        self._engine = repository.engine
 
     @property
-    def path(self) -> Path:
-        return self.repository.path
+    def engine(self) -> sa.Engine:
+        return self._engine
 
-    def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.path, timeout=5.0)
-        connection.execute("PRAGMA foreign_keys = ON")
-        connection.row_factory = sqlite3.Row
-        return connection
+    def _check_ready(self) -> None:
+        try:
+            check_platform_schema_ready(self._engine)
+        except PlatformDatabaseUnavailableError:
+            _fail("GOVERNANCE_STORAGE_ERROR", "平台库连接失败。")
+        except PlatformSchemaNotReadyError as exc:
+            _fail("SCHEMA_VERSION_UNSUPPORTED", str(exc))
 
     def initialize(self) -> None:
-        # semantic_publication 引用 semantic_revision，那张表由语义仓储建。
-        self.repository.initialize()
-        self.physical.initialize()
-        with closing(self._connect()) as db:
-            try:
-                run_migrations(db, GOVERNANCE_MIGRATION_SPEC)
-            except MigrationError as exc:
-                _fail(exc.code, str(exc))
+        """只读校验平台 Alembic 版本；绝不执行 DDL。"""
+        self._check_ready()
+
+    @contextmanager
+    def _connection(self, *, write: bool = False) -> Iterator[sa.Connection]:
+        try:
+            if write:
+                with self._engine.begin() as conn:
+                    yield conn
+            else:
+                with self._engine.connect() as conn:
+                    yield conn
+        except (GovernanceError, RepositoryError):
+            raise
+        except sa.exc.IntegrityError as exc:
+            raise RepositoryError("ASSET_REJECTED", "治理记录违反主外键约束。") from exc
+        except sa.exc.SQLAlchemyError:
+            _fail("GOVERNANCE_STORAGE_ERROR", "治理存储读写失败。")
 
     # -- 草稿 --------------------------------------------------------------
     def save_draft(self, draft_id: str, catalog: SemanticCatalog, *, note: str = "") -> str:
-        """整份保存草稿。草稿复用批次 2 的文档格式，不另建一套资产表。"""
+        """整份保存草稿。草稿复用文档格式，不另建一套资产表。"""
         if not draft_id.strip():
             _fail("DRAFT_INVALID", "草稿标识不能为空。")
         if not catalog:
@@ -427,38 +393,58 @@ class SemanticGovernance:
         document = to_document(catalog, revision=draft_id.strip(), source="draft", note=note)
         text = json.dumps(document, ensure_ascii=False, sort_keys=True)
         digest = catalog_content_hash(catalog)
-        with closing(self._connect()) as db, db:
-            db.execute(
-                "INSERT INTO semantic_draft (draft_id, document, content_hash, note)"
-                " VALUES (?, ?, ?, ?)"
-                " ON CONFLICT(draft_id) DO UPDATE SET document = excluded.document,"
-                " content_hash = excluded.content_hash, note = excluded.note",
-                (draft_id.strip(), text, digest, note),
+        stmt = pg_insert(pt.semantic_draft).values(
+            namespace=self.namespace,
+            draft_id=draft_id.strip(),
+            document=text,
+            content_hash=digest,
+            note=note,
+        )
+        with self._connection(write=True) as conn:
+            conn.execute(
+                stmt.on_conflict_do_update(
+                    index_elements=["namespace", "draft_id"],
+                    set_={
+                        "document": stmt.excluded.document,
+                        "content_hash": stmt.excluded.content_hash,
+                        "note": stmt.excluded.note,
+                    },
+                )
             )
         return digest
 
-    def load_draft(self, draft_id: str) -> SemanticCatalog:
-        self.initialize()
-        with closing(self._connect()) as db:
-            row = db.execute("SELECT document FROM semantic_draft WHERE draft_id = ?", (draft_id,)).fetchone()
+    def _draft_row(self, conn: sa.Connection, draft_id: str):
+        row = conn.execute(
+            sa.select(pt.semantic_draft.c.document).where(
+                (pt.semantic_draft.c.namespace == self.namespace) & (pt.semantic_draft.c.draft_id == draft_id)
+            )
+        ).first()
         if row is None:
             _fail("DRAFT_NOT_FOUND", f"没有这份草稿：{draft_id}。")
-        return from_document(json.loads(row["document"])).catalog
+        return row
+
+    def load_draft(self, draft_id: str) -> SemanticCatalog:
+        self.initialize()
+        with self._connection() as conn:
+            row = self._draft_row(conn, draft_id)
+        return from_document(json.loads(row[0])).catalog
 
     def load_draft_document(self, draft_id: str) -> dict[str, object]:
         """读回草稿的原始文档（含备注）。配置页要看到提交时的样子，而不是重建一份。"""
         self.initialize()
-        with closing(self._connect()) as db:
-            row = db.execute("SELECT document FROM semantic_draft WHERE draft_id = ?", (draft_id,)).fetchone()
-        if row is None:
-            _fail("DRAFT_NOT_FOUND", f"没有这份草稿：{draft_id}。")
-        return json.loads(row["document"])
+        with self._connection() as conn:
+            row = self._draft_row(conn, draft_id)
+        return json.loads(row[0])
 
     def drafts(self) -> tuple[str, ...]:
         self.initialize()
-        with closing(self._connect()) as db:
+        with self._connection() as conn:
             return tuple(
-                row[0] for row in db.execute("SELECT draft_id FROM semantic_draft ORDER BY draft_id")
+                conn.execute(
+                    sa.select(pt.semantic_draft.c.draft_id)
+                    .where(pt.semantic_draft.c.namespace == self.namespace)
+                    .order_by(pt.semantic_draft.c.draft_id)
+                ).scalars()
             )
 
     # -- 校验 --------------------------------------------------------------
@@ -489,28 +475,34 @@ class SemanticGovernance:
             )
             + exploration_issues,
         )
-        with closing(self._connect()) as db, db:
-            db.execute(
-                "INSERT INTO semantic_validation_run (draft_id, content_hash, ok, issues)"
-                " VALUES (?, ?, ?, ?)",
-                (
-                    draft_id,
-                    report.content_hash,
-                    int(report.ok),
-                    json.dumps(
+        with self._connection(write=True) as conn:
+            self._insert_validation_run(conn, draft_id, report)
+        return report
+
+    def _insert_validation_run(self, conn: sa.Connection, draft_id: str, report: ValidationReport) -> int:
+        return int(
+            conn.execute(
+                pt.semantic_validation_run.insert()
+                .values(
+                    namespace=self.namespace,
+                    draft_id=draft_id,
+                    content_hash=report.content_hash,
+                    ok=bool(report.ok),
+                    issues=json.dumps(
                         [{"code": i.code, "message": i.message, "path": i.path} for i in report.issues],
                         ensure_ascii=False,
                     ),
-                ),
-            )
-        return report
+                )
+                .returning(pt.semantic_validation_run.c.run_id)
+            ).scalar_one()
+        )
 
     # -- 发布 --------------------------------------------------------------
     def publish_draft(self, draft_id: str, revision: str, *, note: str = "") -> str:
-        """校验通过才发布，并切当前版本。
+        """校验通过才发布，并在**同一个事务**里写快照、发布记录与当前版本指针。
 
-        **重新跑校验**而不复用旧的运行记录：草稿可能已经改过，拿过期结果
-        放行等于把门禁拆了。校验失败时不写 revision、不写发布记录、不改指针。
+        **重新跑校验**而不复用旧的运行记录：草稿可能已经改过，拿过期结果放行等于把门禁拆了。
+        校验失败时不写 revision、不写发布记录、不改指针。
         """
         catalog = self.load_draft(draft_id)
         report = self.validate_draft(draft_id)
@@ -521,57 +513,96 @@ class SemanticGovernance:
                 "VALIDATION_FAILED",
                 "草稿未通过发布门禁：" + "；".join(i.render() for i in report.issues),
             )
-        digest = self.repository.publish(revision, catalog, source=f"draft:{draft_id}", note=note)
-        with closing(self._connect()) as db, db:
-            run_id = db.execute(
-                "SELECT run_id FROM semantic_validation_run"
-                " WHERE draft_id = ? AND content_hash = ? AND ok = 1"
-                " ORDER BY run_id DESC LIMIT 1",
-                (draft_id, report.content_hash),
-            ).fetchone()
+        digest = self.repository._validate_publish_payload(revision, catalog)
+        self.initialize()
+        with self._connection(write=True) as conn:
+            run_id = conn.execute(
+                sa.select(pt.semantic_validation_run.c.run_id)
+                .where(
+                    (pt.semantic_validation_run.c.namespace == self.namespace)
+                    & (pt.semantic_validation_run.c.draft_id == draft_id)
+                    & (pt.semantic_validation_run.c.content_hash == report.content_hash)
+                    & (pt.semantic_validation_run.c.ok.is_(True))
+                )
+                .order_by(pt.semantic_validation_run.c.run_id.desc())
+                .limit(1)
+            ).scalar_one_or_none()
             if run_id is None:
                 _fail("VALIDATION_RUN_MISSING", "找不到本次校验通过的运行记录。")
-            db.execute(
-                "INSERT INTO semantic_publication (revision, draft_id, run_id, note) VALUES (?, ?, ?, ?)",
-                (revision, draft_id, run_id[0], note),
+            self.repository._publish_in(
+                conn, revision, catalog, digest, source=f"draft:{draft_id}", note=note
             )
-            db.execute(
-                "INSERT INTO semantic_state (key, value) VALUES ('current_revision', ?)"
-                " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (revision,),
+            conn.execute(
+                pt.semantic_publication.insert().values(
+                    namespace=self.namespace,
+                    revision=revision,
+                    draft_id=draft_id,
+                    run_id=int(run_id),
+                    note=note,
+                )
+            )
+            stmt = pg_insert(pt.semantic_state).values(
+                namespace=self.namespace, key="current_revision", value=revision
+            )
+            conn.execute(
+                stmt.on_conflict_do_update(
+                    index_elements=["namespace", "key"],
+                    set_={"value": stmt.excluded.value},
+                )
             )
         return digest
 
     # -- 回滚 --------------------------------------------------------------
     def rollback(self, to_revision: str, *, reason: str = "") -> None:
-        """切回一个**曾经发布过**的版本。不删任何数据（ADR-0025 第 2 条）。"""
+        """切回一个**曾经发布过**的版本。不删任何数据（ADR-0025 第 2 条）。
+
+        回滚记录与 ``current_revision`` 指针更新在同一事务内提交。
+        """
         self.initialize()
         current = self.current_revision()
         if current is None:
             _fail("NO_CURRENT_REVISION", "还没有当前发布版本，无法回滚。")
         if to_revision == current:
             _fail("ROLLBACK_NO_OP", f"目标版本就是当前版本：{to_revision}。")
-        with closing(self._connect()) as db, db:
-            published = db.execute(
-                "SELECT 1 FROM semantic_publication WHERE revision = ? LIMIT 1", (to_revision,)
-            ).fetchone()
+        with self._connection(write=True) as conn:
+            published = conn.execute(
+                sa.select(sa.literal(1)).where(
+                    (pt.semantic_publication.c.namespace == self.namespace)
+                    & (pt.semantic_publication.c.revision == to_revision)
+                )
+            ).first()
             if published is None:
                 _fail("REVISION_NOT_PUBLISHED", f"版本从未发布过，不能回滚到它：{to_revision}。")
-            db.execute(
-                "INSERT INTO semantic_rollback (from_revision, to_revision, reason) VALUES (?, ?, ?)",
-                (current, to_revision, reason),
+            conn.execute(
+                pt.semantic_rollback.insert().values(
+                    namespace=self.namespace,
+                    from_revision=current,
+                    to_revision=to_revision,
+                    reason=reason,
+                )
             )
-            db.execute(
-                "UPDATE semantic_state SET value = ? WHERE key = 'current_revision'",
-                (to_revision,),
+            updated = conn.execute(
+                pt.semantic_state.update()
+                .where(
+                    (pt.semantic_state.c.namespace == self.namespace)
+                    & (pt.semantic_state.c.key == "current_revision")
+                )
+                .values(value=to_revision)
             )
+            if updated.rowcount != 1:
+                _fail("NO_CURRENT_REVISION", "当前版本指针不存在，拒绝回滚。")
 
     # -- 只读状态 ----------------------------------------------------------
     def current_revision(self) -> str | None:
         self.initialize()
-        with closing(self._connect()) as db:
-            row = db.execute("SELECT value FROM semantic_state WHERE key = 'current_revision'").fetchone()
-        return row[0] if row else None
+        with self._connection() as conn:
+            row = conn.execute(
+                sa.select(pt.semantic_state.c.value).where(
+                    (pt.semantic_state.c.namespace == self.namespace)
+                    & (pt.semantic_state.c.key == "current_revision")
+                )
+            ).first()
+        return str(row[0]) if row else None
 
     def current_catalog(self) -> SemanticCatalog:
         """读当前版本的目录。没有当前版本时报错，不静默返回空目录。"""
@@ -582,20 +613,39 @@ class SemanticGovernance:
 
     def publications(self) -> tuple[dict[str, object], ...]:
         self.initialize()
-        with closing(self._connect()) as db:
-            return tuple(
-                dict(row)
-                for row in db.execute(
-                    "SELECT seq, revision, draft_id, run_id, note FROM semantic_publication ORDER BY seq"
+        with self._connection() as conn:
+            rows = (
+                conn.execute(
+                    sa.select(
+                        pt.semantic_publication.c.seq,
+                        pt.semantic_publication.c.revision,
+                        pt.semantic_publication.c.draft_id,
+                        pt.semantic_publication.c.run_id,
+                        pt.semantic_publication.c.note,
+                    )
+                    .where(pt.semantic_publication.c.namespace == self.namespace)
+                    .order_by(pt.semantic_publication.c.seq)
                 )
+                .mappings()
+                .all()
             )
+        return tuple(dict(row) for row in rows)
 
     def rollbacks(self) -> tuple[dict[str, object], ...]:
         self.initialize()
-        with closing(self._connect()) as db:
-            return tuple(
-                dict(row)
-                for row in db.execute(
-                    "SELECT seq, from_revision, to_revision, reason FROM semantic_rollback ORDER BY seq"
+        with self._connection() as conn:
+            rows = (
+                conn.execute(
+                    sa.select(
+                        pt.semantic_rollback.c.seq,
+                        pt.semantic_rollback.c.from_revision,
+                        pt.semantic_rollback.c.to_revision,
+                        pt.semantic_rollback.c.reason,
+                    )
+                    .where(pt.semantic_rollback.c.namespace == self.namespace)
+                    .order_by(pt.semantic_rollback.c.seq)
                 )
+                .mappings()
+                .all()
             )
+        return tuple(dict(row) for row in rows)

@@ -23,16 +23,17 @@ from app.engine.semantic.bank_mini import TABLE, TABLE_COLUMNS, semantic_catalog
 from app.engine.semantic.models import Intent
 from app.engine.semantic.physical import (
     DataSource,
+    PgPhysicalRepository,
     PhysicalCatalogError,
     PhysicalColumn,
     PhysicalKey,
     PhysicalTable,
     RelationEvidence,
-    SqlitePhysicalRepository,
     scan_sqlite,
     scan_uniqueness,
 )
 from app.engine.validation import validate_sql
+from app.platform_db.namespace import namespace_for_locator
 from scripts.build_physical_catalog import SCHEMA, SOURCE_ID, demo_tables
 from scripts.seed_sqlite_business import seed_business
 
@@ -41,8 +42,10 @@ SOURCE = SOURCE_ID
 
 
 @pytest.fixture
-def repo(tmp_path) -> SqlitePhysicalRepository:
-    repository = SqlitePhysicalRepository(tmp_path / "catalog.sqlite")
+def repo(tmp_path, pg_platform_url) -> PgPhysicalRepository:
+    repository = PgPhysicalRepository(
+        pg_platform_url, namespace=namespace_for_locator(tmp_path / "catalog.sqlite")
+    )
     repository.initialize()
     repository.register_source(
         DataSource(
@@ -56,7 +59,7 @@ def repo(tmp_path) -> SqlitePhysicalRepository:
     return repository
 
 
-def loaded(repo: SqlitePhysicalRepository):
+def loaded(repo: PgPhysicalRepository):
     repo.save_tables(SOURCE, demo_tables())
     return repo.load_catalog(SOURCE)
 
@@ -221,35 +224,42 @@ def test_invalid_kind_and_dialect_are_rejected(repo) -> None:
     assert error.value.code == "SOURCE_INVALID"
 
 
-def test_schema_version_mismatch_is_rejected(repo, tmp_path) -> None:
-    with sqlite3.connect(repo.path) as db:
-        db.execute("UPDATE meta SET value = '99' WHERE key = 'schema_version'")
+def test_schema_version_mismatch_is_rejected(repo) -> None:
+    import sqlalchemy as sa
+
+    with repo.engine.begin() as conn:
+        conn.execute(sa.text("UPDATE public.alembic_version SET version_num = '99'"))
     with pytest.raises(PhysicalCatalogError) as error:
         repo.initialize()
     assert error.value.code == "SCHEMA_VERSION_UNSUPPORTED"
 
 
 def test_orphan_column_bypassing_save_is_rejected(repo) -> None:
-    """外键不用级联删除：绕过 save_tables 直接插一条挂空表的列必须失败。"""
-    with sqlite3.connect(repo.path) as db:
-        db.execute("PRAGMA foreign_keys = ON")
-        with pytest.raises(sqlite3.IntegrityError):
-            db.execute(
-                "INSERT INTO physical_column (source_id, schema_name, table_name,"
-                " column_name, ordinal) VALUES (?, ?, ?, ?, ?)",
-                (SOURCE, SCHEMA, "ghost_table", "a", 0),
-            )
+    """绕过 save_tables 直接插一条挂空表的列必须被 PG 外键拒绝。"""
+    import sqlalchemy as sa
+
+    with pytest.raises(sa.exc.IntegrityError), repo.engine.begin() as conn:
+        conn.execute(
+            sa.text(
+                "INSERT INTO catalog.physical_column (namespace, source_id, schema_name,"
+                " table_name, column_name, ordinal) VALUES (:ns, :sid, :sch, :tbl, 'a', 0)"
+            ),
+            {"ns": repo.namespace, "sid": SOURCE, "sch": SCHEMA, "tbl": "ghost_table"},
+        )
 
 
 def test_referenced_table_cannot_be_deleted(repo) -> None:
+    import sqlalchemy as sa
+
     repo.save_tables(SOURCE, demo_tables())
-    with sqlite3.connect(repo.path) as db:
-        db.execute("PRAGMA foreign_keys = ON")
-        with pytest.raises(sqlite3.IntegrityError):
-            db.execute(
-                "DELETE FROM physical_table WHERE source_id = ? AND table_name = ?",
-                (SOURCE, TABLE),
-            )
+    with pytest.raises(sa.exc.IntegrityError), repo.engine.begin() as conn:
+        conn.execute(
+            sa.text(
+                "DELETE FROM catalog.physical_table"
+                " WHERE namespace = :ns AND source_id = :sid AND table_name = :tbl"
+            ),
+            {"ns": repo.namespace, "sid": SOURCE, "tbl": TABLE},
+        )
 
 
 # ---------------------------------------------------------------------------

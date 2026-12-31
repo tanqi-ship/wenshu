@@ -37,7 +37,7 @@ B001 = {"X-Principal": "branch-b001"}
 def _register_bank(tmp_path: Path, control_url: str, *, cassettes=DEFAULT_CASSETTES) -> SimpleNamespace:
     """在临时平台 PG 库里注册一个完整的 bank-mini 域，返回可拼装配的参数。"""
     catalog_db = tmp_path / "catalog.sqlite"
-    assert bootstrap_bank(catalog_db) == 0
+    assert bootstrap_bank(catalog_db, target=control_url) == 0
     business_db = tmp_path / "business.sqlite"
     seed_business(business_db)
     control = ControlRepository(control_url)

@@ -49,8 +49,8 @@ def env(tmp_path, pg_platform_engine):
     business = tmp_path / "business.db"
     seed_business(business)
     catalog_db = tmp_path / "catalog.sqlite"
-    assert bootstrap(catalog_db) == 0
-    catalogs = load_runtime_catalogs(catalog_db)
+    assert bootstrap(catalog_db, target=pg_platform_engine) == 0
+    catalogs = load_runtime_catalogs(catalog_db, target=pg_platform_engine)
     chat = ChatStore(pg_platform_engine, namespace="api-test")
     chat.initialize()
     audit = AuditStore(pg_platform_engine, namespace="api-test")

@@ -2,7 +2,7 @@
 
 批次 1 的验收方式是**等价**，不是"能跑通"：
 
-    bank_mini.semantic_catalog()  ==  SqliteSemanticRepository.load(revision)
+    bank_mini.semantic_catalog()  ==  PgSemanticRepository.load(revision)
 
 比较分两层。整体 ``==`` 只比内容（Python 字典的相等不看顺序），所以还要逐个
 命名空间比 key 顺序——别名命中哪一条取决于遍历顺序，这一层单独钉。
@@ -18,13 +18,15 @@
 from __future__ import annotations
 
 import argparse
-import sqlite3
 import sys
 from pathlib import Path
 
+import sqlalchemy as sa
+
 from app.engine.semantic.bank_mini import semantic_catalog
 from app.engine.semantic.catalog import SemanticCatalog
-from app.engine.semantic.repository import RepositoryError, SqliteSemanticRepository
+from app.engine.semantic.repository import PgSemanticRepository, RepositoryError
+from app.platform_db.namespace import namespace_for_locator
 
 DEFAULT_DB = Path("build/catalog.sqlite")
 DEFAULT_REVISION = "bank-mini-v1"
@@ -61,21 +63,24 @@ def _compare(reference: SemanticCatalog, loaded: SemanticCatalog, revision: str)
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="catalog.sqlite 路径。")
+    parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="逻辑目录定位符。")
+    parser.add_argument("--url", default=None, help="平台 PostgreSQL URL。")
     parser.add_argument("--revision", default=DEFAULT_REVISION, help="写入并校验的语义版本。")
     parser.add_argument("--check-only", action="store_true", help="只校验已存在的库，不写入。")
     args = parser.parse_args(argv)
 
     reference = semantic_catalog()
-    repository = SqliteSemanticRepository(args.db)
+    repository = PgSemanticRepository(args.url, namespace=namespace_for_locator(args.db))
     try:
         if not args.check_only:
             digest = repository.publish(args.revision, reference, source="app.engine.semantic.bank_mini")
             print(f"已写入 {args.db}  revision={args.revision}  content_hash={digest[:16]}")
         loaded = repository.load(args.revision)
-    except (RepositoryError, sqlite3.Error, OSError) as exc:
+    except (RepositoryError, sa.exc.SQLAlchemyError, OSError) as exc:
         print(f"目录库操作失败：{exc}", file=sys.stderr)
         return 1
+    finally:
+        repository.close()
 
     problems = _compare(reference, loaded, args.revision)
     for problem in problems:

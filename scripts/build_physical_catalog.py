@@ -17,6 +17,8 @@ import argparse
 import sys
 from pathlib import Path
 
+from sqlalchemy.engine import Engine
+
 from app.engine.semantic.bank_mini import (
     ORG_COLUMNS,
     ORG_TABLE,
@@ -28,12 +30,13 @@ from app.engine.semantic.bank_mini import (
 )
 from app.engine.semantic.physical import (
     DataSource,
+    PgPhysicalRepository,
     PhysicalCatalogError,
     PhysicalColumn,
     PhysicalKey,
     PhysicalTable,
-    SqlitePhysicalRepository,
 )
+from app.platform_db.namespace import namespace_for_locator
 
 DEFAULT_DB = Path("build/catalog.sqlite")
 SOURCE_ID = "demo-domain"
@@ -76,21 +79,31 @@ def demo_keys() -> tuple[PhysicalKey, ...]:
     )
 
 
-def build(db: Path, *, check_only: bool = False) -> int:
-    repository = SqlitePhysicalRepository(db)
-    repository.initialize()
-    if not check_only:
-        repository.register_source(
-            DataSource(
-                source_id=SOURCE_ID,
-                name="演示域物理目录（fixture，非真实采集）",
-                kind="fixture",
-                dialect="sqlite",
-                default_schema=SCHEMA,
+def build(
+    db: Path | str = DEFAULT_DB,
+    *,
+    check_only: bool = False,
+    target: Engine | str | None = None,
+    namespace: str | None = None,
+) -> int:
+    ns = namespace if namespace is not None else namespace_for_locator(db)
+    repository = PgPhysicalRepository(target, namespace=ns)
+    try:
+        repository.initialize()
+        if not check_only:
+            repository.register_source(
+                DataSource(
+                    source_id=SOURCE_ID,
+                    name="演示域物理目录（fixture，非真实采集）",
+                    kind="fixture",
+                    dialect="sqlite",
+                    default_schema=SCHEMA,
+                )
             )
-        )
-        repository.save_tables(SOURCE_ID, demo_tables(), keys=demo_keys())
-    produced = repository.load_catalog(SOURCE_ID)
+            repository.save_tables(SOURCE_ID, demo_tables(), keys=demo_keys())
+        produced = repository.load_catalog(SOURCE_ID)
+    finally:
+        repository.close()
     reference = validation_catalog()
     if produced != reference:
         print("物理目录与 validation_catalog() 不等价，停止。", file=sys.stderr)
@@ -121,11 +134,12 @@ def _report_difference(produced: dict, reference: dict) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", type=Path, default=DEFAULT_DB)
+    parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="逻辑目录定位符")
+    parser.add_argument("--url", default=None, help="平台 PostgreSQL URL")
     parser.add_argument("--check-only", action="store_true", help="只校验等价，不写入。")
     args = parser.parse_args(argv)
     try:
-        return build(args.db, check_only=args.check_only)
+        return build(args.db, check_only=args.check_only, target=args.url)
     except PhysicalCatalogError as exc:
         print(f"物理目录操作失败：{exc}", file=sys.stderr)
         return 1

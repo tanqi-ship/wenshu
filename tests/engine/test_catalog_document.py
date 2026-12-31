@@ -281,12 +281,13 @@ def test_invalid_value_kind_is_rejected() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_export_import_through_database_preserves_content_hash(tmp_path) -> None:
-    from app.engine.semantic.repository import SqliteSemanticRepository, catalog_content_hash
+def test_export_import_through_database_preserves_content_hash(tmp_path, pg_platform_url) -> None:
+    from app.engine.semantic.repository import PgSemanticRepository, catalog_content_hash
+    from app.platform_db.namespace import namespace_for_locator
 
     source_db = tmp_path / "catalog.sqlite"
     target_db = tmp_path / "imported.sqlite"
-    source = SqliteSemanticRepository(source_db)
+    source = PgSemanticRepository(pg_platform_url, namespace=namespace_for_locator(source_db))
     source.publish(REVISION, semantic_catalog(), source="test")
 
     text = yaml.safe_dump(
@@ -296,7 +297,7 @@ def test_export_import_through_database_preserves_content_hash(tmp_path) -> None
     artifact.write_text(text, encoding="utf-8")
 
     imported = from_document(yaml.safe_load(artifact.read_text(encoding="utf-8")))
-    target = SqliteSemanticRepository(target_db)
+    target = PgSemanticRepository(pg_platform_url, namespace=namespace_for_locator(target_db))
     digest = target.publish(imported.revision, imported.catalog, source=imported.source)
     # 哈希是内容的函数：同内容必然同哈希，YAML 往返没有引入任何差异。
     assert digest == catalog_content_hash(semantic_catalog())

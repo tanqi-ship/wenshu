@@ -26,8 +26,8 @@ from pathlib import Path
 from app.engine.datasource.structure import fingerprint, snapshot_from_postgres
 from app.engine.semantic.physical import (
     DataSource,
+    PgPhysicalRepository,
     PhysicalCatalogError,
-    SqlitePhysicalRepository,
 )
 from app.engine.semantic.postgres_physical import (
     DatabaseIdentity,
@@ -35,6 +35,7 @@ from app.engine.semantic.postgres_physical import (
     probe_database,
     scan_postgres,
 )
+from app.platform_db.namespace import namespace_for_locator
 
 DEFAULT_DB = Path("build/chinook/catalog.sqlite")
 DEFAULT_REPORT = Path("build/chinook/scan_report.json")
@@ -115,7 +116,7 @@ def run(args: argparse.Namespace, dsn: str) -> int:
     tables = tuple(_parse_table(value) for value in args.table) if args.table else None
     result = scan_postgres(dsn, schemas=schemas, tables=tables, timeout_ms=args.timeout_ms)
 
-    repository = SqlitePhysicalRepository(args.db)
+    repository = PgPhysicalRepository(getattr(args, "url", None), namespace=namespace_for_locator(args.db))
     repository.register_source(
         DataSource(
             source_id=args.source_id,
@@ -125,7 +126,10 @@ def run(args: argparse.Namespace, dsn: str) -> int:
             default_schema=schemas[0],
         )
     )
-    repository.save_scan(args.source_id, result.tables, keys=result.keys, evidence=result.evidence)
+    try:
+        repository.save_scan(args.source_id, result.tables, keys=result.keys, evidence=result.evidence)
+    finally:
+        repository.close()
 
     report = _build_report(source_id=args.source_id, identity=identity, schemas=schemas, result=result)
     args.report.parent.mkdir(parents=True, exist_ok=True)
@@ -143,7 +147,8 @@ def run(args: argparse.Namespace, dsn: str) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", type=Path, default=DEFAULT_DB)
+    parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="逻辑目录定位符")
+    parser.add_argument("--url", default=None, help="平台 PostgreSQL URL（默认读 WENSHU_DATABASE_URL）")
     parser.add_argument("--report", type=Path, default=DEFAULT_REPORT)
     parser.add_argument("--source-id", default=DEFAULT_SOURCE_ID)
     parser.add_argument(

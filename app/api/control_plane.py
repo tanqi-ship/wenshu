@@ -11,7 +11,6 @@ from app.engine.control.errors import ControlError
 from app.engine.control.models import NewControlAudit
 from app.engine.control.repository import ControlRepository
 from app.engine.identity import Identity, IdentityError, IdentityProvider, IdentityRequest
-from app.engine.migration import MigrationError
 from app.engine.principals import PrincipalError
 from app.engine.query_run_status import empty_status_counts, summarize_query_runs
 from app.engine.runtime_migrations import inspect_runtime_stores
@@ -281,7 +280,7 @@ def register_control_plane_routes(
         control.domain(domain_id)
         try:
             stores = inspect_runtime_stores(control.engine)
-        except (MigrationError, sa.exc.SQLAlchemyError) as exc:
+        except sa.exc.SQLAlchemyError as exc:
             raise ControlError("CONTROL_STORAGE_ERROR", "平台存储状态检查失败。") from exc
         return {"domain_id": domain_id, "stores": stores}
 

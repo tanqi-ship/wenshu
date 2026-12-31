@@ -23,8 +23,9 @@ from app.engine.datasource.structure import (
     snapshot_from_catalog,
     snapshot_from_postgres,
 )
-from app.engine.semantic.physical import SqlitePhysicalRepository
+from app.engine.semantic.physical import PgPhysicalRepository
 from app.engine.semantic.postgres_physical import probe_database, scan_postgres
+from app.platform_db.namespace import namespace_for_locator
 
 DSN_ENV = "WENSHU_CHINOOK_DATABASE_URL"
 DSN = os.environ.get(DSN_ENV, "")
@@ -99,10 +100,14 @@ def test_real_scan_apply_then_rescan_has_no_diffs(tmp_path: Path, pg_platform_ur
         if diff.kind == "table_added"
     }
     assert added == expected_tables
-    assert not SqlitePhysicalRepository(tmp_path / "catalog.sqlite").sources()
+    assert not PgPhysicalRepository(
+        control.engine, namespace=namespace_for_locator(tmp_path / "catalog.sqlite")
+    ).sources()
 
     service.apply(job_id)
-    physical = SqlitePhysicalRepository(tmp_path / "catalog.sqlite")
+    physical = PgPhysicalRepository(
+        control.engine, namespace=namespace_for_locator(tmp_path / "catalog.sqlite")
+    )
     tables = physical.load_tables(source_id)
     keys = physical.load_keys(source_id)
     evidence = physical.load_evidence(source_id)

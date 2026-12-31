@@ -20,6 +20,11 @@ from scripts.judging import judge_extraction, match_rows, match_scalar
 from tests.engine.test_chinook_catalog import document_v2, document_v3, make_physical
 
 
+@pytest.fixture(autouse=True)
+def _pg_env(pg_platform_url, monkeypatch):
+    monkeypatch.setenv("WENSHU_DATABASE_URL", pg_platform_url)
+
+
 def test_v7_is_default_and_has_unique_new_questions() -> None:
     path = CHINOOK_BLIND_V7_CASES
     assert path == CHINOOK_BLIND_CASES

@@ -24,6 +24,12 @@ from app.llm.fake import FakeLLM
 from scripts.bootstrap_chinook import SOURCE_ID
 from tests.engine.test_chinook_catalog import document_v3, make_physical
 
+
+@pytest.fixture(autouse=True)
+def _pg_env(pg_platform_url, monkeypatch):
+    monkeypatch.setenv("WENSHU_DATABASE_URL", pg_platform_url)
+
+
 POLICY = CHINOOK_DOMAIN.policy
 TIME = TimeRange(grain="range", start=date(2021, 1, 1), end=date(2021, 1, 31))
 DETAIL = Intent(metric="曲目销售额", time_range=TIME)

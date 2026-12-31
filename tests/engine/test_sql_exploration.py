@@ -22,13 +22,14 @@ from app.engine.semantic.catalog_document import from_document, to_document
 from app.engine.semantic.governance import SemanticGovernance
 from app.engine.semantic.physical import (
     DataSource,
+    PgPhysicalRepository,
     PhysicalColumn,
     PhysicalKey,
     PhysicalTable,
-    SqlitePhysicalRepository,
 )
-from app.engine.semantic.repository import SqliteSemanticRepository, catalog_content_hash
+from app.engine.semantic.repository import PgSemanticRepository, catalog_content_hash
 from app.llm.protocol import Completion
+from app.platform_db.namespace import namespace_for_locator
 from scripts.check_explore_peak_years import compare_result, expected_from_lines
 
 SOURCE = "chinook-postgresql"
@@ -63,10 +64,11 @@ def keys(semantic):
     )
 
 
-def test_exploration_snapshot_is_versioned(tmp_path, semantic, physical, keys):
+def test_exploration_snapshot_is_versioned(tmp_path, pg_platform_url, semantic, physical, keys):
     db = tmp_path / "catalog.sqlite"
-    repo = SqliteSemanticRepository(db)
-    store = SqlitePhysicalRepository(db)
+    ns = namespace_for_locator(db)
+    repo = PgSemanticRepository(pg_platform_url, namespace=ns)
+    store = PgPhysicalRepository(pg_platform_url, namespace=ns)
     store.initialize()
     store.register_source(DataSource(SOURCE, "Chinook", "postgresql", "postgresql", "public"))
     store.save_tables(SOURCE, physical, keys=keys)

@@ -51,8 +51,8 @@ from app.engine.query import QueryService
 from app.engine.semantic.bank_mini import ORG_TABLE, TABLE
 from app.engine.semantic.governance import SemanticGovernance
 from app.engine.semantic.loading import LoadingError, load_runtime_catalogs
-from app.engine.semantic.physical import SqlitePhysicalRepository
-from app.engine.semantic.repository import SqliteSemanticRepository
+from app.engine.semantic.physical import PgPhysicalRepository
+from app.engine.semantic.repository import PgSemanticRepository
 from app.llm.factory import build_llm
 from app.llm.protocol import Completion, LLMClient, Message
 from app.llm.replay import ReplayLLM, ReplayMiss
@@ -167,15 +167,18 @@ def build_app(
         raise ValueError("业务库必须与应用库、会话库、目录库分开。")
     if not business_db.is_file():
         seed_business(business_db)
-    governance = SemanticGovernance(
-        SqliteSemanticRepository(catalog_db), SqlitePhysicalRepository(catalog_db), source_id=SOURCE_ID
-    )
     control = ControlRepository(control_url)
     control.initialize()
+    cat_ns = namespace_for_locator(catalog_db)
+    governance = SemanticGovernance(
+        PgSemanticRepository(control.engine, namespace=cat_ns),
+        PgPhysicalRepository(control.engine, namespace=cat_ns),
+        source_id=SOURCE_ID,
+    )
     # 已有版本时保留发布或回滚结果，也保留用户编辑过的种子草稿。
-    if governance.current_revision() is None and bootstrap(catalog_db) != 0:
+    if governance.current_revision() is None and bootstrap(catalog_db, target=control.engine) != 0:
         raise RuntimeError("语义目录初始化失败。")
-    catalogs = load_runtime_catalogs(catalog_db, source_id=SOURCE_ID)
+    catalogs = load_runtime_catalogs(catalog_db, source_id=SOURCE_ID, target=control.engine)
     chat = ChatStore(control.engine, namespace=namespace_for_locator(app_db))
     chat.initialize()
     audit = AuditStore(control.engine, namespace=namespace_for_locator(app_db))
@@ -248,15 +251,16 @@ def build_chinook_app(
     """装配 Chinook 域：只读 PostgreSQL + 独立状态库，不触碰银行 SQLite。"""
     if len({catalog_db, app_db, session_db}) != 3:
         raise ValueError("Chinook 目录库、应用库和会话库必须使用不同文件。")
-    governance = SemanticGovernance(
-        SqliteSemanticRepository(catalog_db),
-        SqlitePhysicalRepository(catalog_db),
-        source_id=CHINOOK_SOURCE_ID,
-    )
     control = ControlRepository(control_url)
     control.initialize()
+    cat_ns = namespace_for_locator(catalog_db)
+    governance = SemanticGovernance(
+        PgSemanticRepository(control.engine, namespace=cat_ns),
+        PgPhysicalRepository(control.engine, namespace=cat_ns),
+        source_id=CHINOOK_SOURCE_ID,
+    )
     # 语义未发布时直接报错，不回退银行域。
-    catalogs = load_runtime_catalogs(catalog_db, source_id=CHINOOK_SOURCE_ID)
+    catalogs = load_runtime_catalogs(catalog_db, source_id=CHINOOK_SOURCE_ID, target=control.engine)
     executor = PostgresExecutor(dsn)
     try:
         executor.execute("SELECT 1 AS ok")
@@ -408,15 +412,18 @@ def build_registered_app(
             raise RuntimeError("回放 cassette 不存在：" + "、".join(missing))
     control.initialize()
     layout = control.storage_layout(domain.domain_id, connection.dsn)
-    catalog_db = Path(layout.catalog_store)
+    catalog_locator = layout.catalog_store
+    cat_ns = namespace_for_locator(catalog_locator)
     business_db = Path(layout.business_store)
     governance = SemanticGovernance(
-        SqliteSemanticRepository(catalog_db),
-        SqlitePhysicalRepository(catalog_db),
+        PgSemanticRepository(control.engine, namespace=cat_ns),
+        PgPhysicalRepository(control.engine, namespace=cat_ns),
         source_id=domain.source_id,
     )
     # 语义必须已发布：注册表路径不回退银行域，也不自动 bootstrap。
-    catalogs = load_runtime_catalogs(catalog_db, source_id=domain.source_id)
+    catalogs = load_runtime_catalogs(
+        catalog_locator, source_id=domain.source_id, target=control.engine, namespace=cat_ns
+    )
     # 银行演示域才自动 seed 业务库；其他域的业务数据由使用者自备。
     if connection.kind == "sqlite" and spec.code == "bank-mini" and not business_db.is_file():
         seed_business(business_db)

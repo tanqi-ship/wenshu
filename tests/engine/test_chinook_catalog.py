@@ -15,13 +15,14 @@ from app.engine.semantic.catalog_document import from_document
 from app.engine.semantic.governance import GovernanceError, SemanticGovernance, validate_catalog
 from app.engine.semantic.physical import (
     DataSource,
+    PgPhysicalRepository,
     PhysicalColumn,
     PhysicalKey,
     PhysicalTable,
     RelationEvidence,
-    SqlitePhysicalRepository,
 )
-from app.engine.semantic.repository import SqliteSemanticRepository
+from app.engine.semantic.repository import PgSemanticRepository
+from app.platform_db.namespace import namespace_for_locator
 from scripts.bootstrap_chinook import SOURCE_ID, bootstrap, main
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,6 +43,13 @@ DETAIL_COLUMNS = {
     "artist": {"artist_id": "integer", "name": "character varying"},
     "genre": {"genre_id": "integer", "name": "character varying"},
 }
+
+
+@pytest.fixture(autouse=True)
+def _pg_env(pg_platform_url, monkeypatch):
+    monkeypatch.setenv("WENSHU_DATABASE_URL", pg_platform_url)
+
+
 DETAIL_RELATIONS = [
     ("invoice_line", "invoice", "invoice_id"),
     ("invoice_line", "track", "track_id"),
@@ -147,8 +155,8 @@ def physical_evidence() -> tuple[RelationEvidence, ...]:
     )
 
 
-def make_physical(db: Path) -> SqlitePhysicalRepository:
-    repository = SqlitePhysicalRepository(db)
+def make_physical(db: Path | str, target=None) -> PgPhysicalRepository:
+    repository = PgPhysicalRepository(target, namespace=namespace_for_locator(db))
     repository.register_source(
         DataSource(
             source_id=SOURCE_ID,
@@ -256,7 +264,7 @@ def test_bootstrap_publishes_chinook_v2_next_to_v1(tmp_path) -> None:
     make_physical(db)
     assert bootstrap(db, CATALOG_FILE) == 0
     assert bootstrap(db, CATALOG_V2_FILE, "chinook-v2") == 0
-    repository = SqliteSemanticRepository(db)
+    repository = PgSemanticRepository(namespace=namespace_for_locator(db))
     assert repository.load("chinook-v1") == document().catalog
     assert repository.load("chinook-v2") == document_v2().catalog
 
@@ -265,14 +273,14 @@ def test_bootstrap_publishes_chinook_v1_and_reads_it_back(tmp_path) -> None:
     db = tmp_path / "catalog.sqlite"
     make_physical(db)
     assert bootstrap(db, CATALOG_FILE) == 0
-    assert SqliteSemanticRepository(db).load("chinook-v1") == document().catalog
+    assert PgSemanticRepository(namespace=namespace_for_locator(db)).load("chinook-v1") == document().catalog
 
 
 def test_bootstrap_without_scanned_source_does_not_publish(tmp_path) -> None:
     db = tmp_path / "empty.sqlite"
-    SqlitePhysicalRepository(db).initialize()
+    PgPhysicalRepository(namespace=namespace_for_locator(db)).initialize()
     assert bootstrap(db, CATALOG_FILE) == 2
-    assert SqliteSemanticRepository(db).revisions() == ()
+    assert PgSemanticRepository(namespace=namespace_for_locator(db)).revisions() == ()
 
 
 def test_missing_catalog_file_is_reported(tmp_path, capsys) -> None:
@@ -322,7 +330,7 @@ def test_v3_extends_v2_without_changing_invoice_metrics_or_code_map() -> None:
 def test_v3_governance_failure_recovery_and_rollback(tmp_path) -> None:
     db = tmp_path / "catalog.sqlite"
     physical = make_physical(db)
-    repository = SqliteSemanticRepository(db)
+    repository = PgSemanticRepository(namespace=namespace_for_locator(db))
     governance = SemanticGovernance(repository, physical, source_id=SOURCE_ID)
     assert bootstrap(db, CATALOG_FILE) == 0
     assert bootstrap(db, CATALOG_V2_FILE, "chinook-v2") == 0
@@ -363,6 +371,8 @@ def test_historical_golden_uses_v1_and_does_not_skip_if_missing(tmp_path) -> Non
     ]
     assert check_golden_main(args) == 2
     assert bootstrap(db, CATALOG_FILE) == 0
-    governance = SemanticGovernance(SqliteSemanticRepository(db), physical, source_id=SOURCE_ID)
+    governance = SemanticGovernance(
+        PgSemanticRepository(namespace=namespace_for_locator(db)), physical, source_id=SOURCE_ID
+    )
     governance.rollback("chinook-v3")
     assert check_golden_main(args) == 0

@@ -8,19 +8,18 @@
 from __future__ import annotations
 
 import os
-import sqlite3
 
 import pytest
 from psycopg import sql
 
 from app.engine.semantic.physical import (
     DataSource,
+    PgPhysicalRepository,
     PhysicalCatalogError,
     PhysicalColumn,
     PhysicalKey,
     PhysicalTable,
     RelationEvidence,
-    SqlitePhysicalRepository,
 )
 from app.engine.semantic.postgres_physical import (
     ForeignKey,
@@ -30,75 +29,18 @@ from app.engine.semantic.postgres_physical import (
     scan_postgres,
     tables_from_rows,
 )
+from app.platform_db.namespace import namespace_for_locator
 
 DSN_ENV = "WENSHU_CHINOOK_DATABASE_URL"
 DSN = os.environ.get(DSN_ENV, "").strip()
 SOURCE = "chinook-postgresql"
 
-#: v1 物理目录的最小结构：关系证据没有 schema 列，主键也不含 schema。
-V1_DDL = """
-CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE data_source (
-    source_id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    dialect TEXT NOT NULL,
-    default_schema TEXT NOT NULL DEFAULT '',
-    readonly INTEGER NOT NULL DEFAULT 1
-);
-CREATE TABLE physical_table (
-    source_id TEXT NOT NULL REFERENCES data_source(source_id),
-    schema_name TEXT NOT NULL,
-    table_name TEXT NOT NULL,
-    PRIMARY KEY (source_id, schema_name, table_name)
-);
-CREATE TABLE physical_column (
-    source_id TEXT NOT NULL,
-    schema_name TEXT NOT NULL,
-    table_name TEXT NOT NULL,
-    column_name TEXT NOT NULL,
-    ordinal INTEGER NOT NULL,
-    data_type TEXT NOT NULL DEFAULT '',
-    nullable INTEGER NOT NULL DEFAULT 1,
-    PRIMARY KEY (source_id, schema_name, table_name, column_name),
-    FOREIGN KEY (source_id, schema_name, table_name)
-        REFERENCES physical_table(source_id, schema_name, table_name)
-);
-CREATE TABLE physical_key (
-    source_id TEXT NOT NULL,
-    schema_name TEXT NOT NULL,
-    table_name TEXT NOT NULL,
-    key_name TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    columns TEXT NOT NULL,
-    PRIMARY KEY (source_id, schema_name, table_name, key_name),
-    FOREIGN KEY (source_id, schema_name, table_name)
-        REFERENCES physical_table(source_id, schema_name, table_name)
-);
-CREATE TABLE relation_evidence (
-    source_id TEXT NOT NULL REFERENCES data_source(source_id),
-    left_table TEXT NOT NULL,
-    left_column TEXT NOT NULL,
-    right_table TEXT NOT NULL,
-    right_column TEXT NOT NULL,
-    right_unique INTEGER NOT NULL,
-    scanned_rows INTEGER NOT NULL DEFAULT 0,
-    note TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (source_id, left_table, left_column, right_table, right_column)
-);
-INSERT INTO meta VALUES ('schema_version', '1');
-INSERT INTO data_source VALUES ('demo-domain', '演示域', 'fixture', 'sqlite', 'public', 1);
-INSERT INTO physical_table VALUES ('demo-domain', 'public', 'fact');
-INSERT INTO physical_table VALUES ('demo-domain', 'public', 'dim_org');
-INSERT INTO physical_column VALUES ('demo-domain', 'public', 'fact', 'org_no', 0, 'TEXT', 0);
-INSERT INTO physical_column VALUES ('demo-domain', 'public', 'dim_org', 'org_no', 0, 'TEXT', 0);
-INSERT INTO relation_evidence VALUES ('demo-domain', 'fact', 'org_no', 'dim_org', 'org_no', 1, 6, 'old');
-"""
-
 
 @pytest.fixture
-def pg_repo(tmp_path) -> SqlitePhysicalRepository:
-    repository = SqlitePhysicalRepository(tmp_path / "catalog.sqlite")
+def pg_repo(tmp_path, pg_platform_url) -> PgPhysicalRepository:
+    repository = PgPhysicalRepository(
+        pg_platform_url, namespace=namespace_for_locator(tmp_path / "catalog.sqlite")
+    )
     repository.initialize()
     repository.register_source(
         DataSource(
@@ -358,21 +300,10 @@ def test_save_scan_is_atomic_when_evidence_is_invalid(pg_repo) -> None:
     assert pg_repo.load_evidence(SOURCE) == ()
 
 
-def test_v1_physical_catalog_is_migrated_and_keeps_evidence(tmp_path) -> None:
-    path = tmp_path / "catalog.sqlite"
-    with sqlite3.connect(path) as db:
-        db.executescript(V1_DDL)
-    repository = SqlitePhysicalRepository(path)
-    repository.initialize()
-    with sqlite3.connect(path) as db:
-        version = db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0]
-        columns = {row[1] for row in db.execute("PRAGMA table_info(relation_evidence)")}
-    assert version == "2"
-    assert {"left_schema", "right_schema"} <= columns
-    expected = (RelationEvidence("fact", "org_no", "dim_org", "org_no", True, 6, "old"),)
-    assert repository.load_evidence("demo-domain") == expected
-    repository.initialize()
-    assert repository.load_evidence("demo-domain") == expected
+def test_pg_physical_repo_rejects_sqlite_target(tmp_path) -> None:
+    with pytest.raises(PhysicalCatalogError) as error:
+        PgPhysicalRepository(tmp_path / "legacy.sqlite")
+    assert error.value.code == "INPUT_INVALID"
 
 
 # ---------------------------------------------------------------------------

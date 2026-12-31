@@ -13,6 +13,7 @@ ADR-0020 的验收要求直接变成这里的断言：
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 import yaml
@@ -32,22 +33,29 @@ from app.engine.semantic.governance import (
 from app.engine.semantic.models import Intent, RelationDef
 from app.engine.semantic.physical import (
     DataSource,
+    PgPhysicalRepository,
     PhysicalKey,
     RelationEvidence,
-    SqlitePhysicalRepository,
 )
-from app.engine.semantic.repository import SqliteSemanticRepository
+from app.engine.semantic.repository import PgSemanticRepository
 from app.engine.validation import validate_sql
+from app.platform_db.namespace import namespace_for_locator
 from scripts.build_physical_catalog import SCHEMA, SOURCE_ID, demo_keys, demo_tables
 from scripts.catalog_yaml import main as catalog_yaml_main
 from scripts.seed_sqlite_business import seed_business
 
 
 @pytest.fixture
-def gov(tmp_path) -> SemanticGovernance:
-    path = tmp_path / "catalog.sqlite"
-    repository = SqliteSemanticRepository(path)
-    physical = SqlitePhysicalRepository(path)
+def gov_path(tmp_path) -> Path:
+    return tmp_path / "catalog.sqlite"
+
+
+@pytest.fixture
+def gov(gov_path, pg_platform_url, monkeypatch) -> SemanticGovernance:
+    monkeypatch.setenv("WENSHU_DATABASE_URL", pg_platform_url)
+    ns = namespace_for_locator(gov_path)
+    repository = PgSemanticRepository(pg_platform_url, namespace=ns)
+    physical = PgPhysicalRepository(pg_platform_url, namespace=ns)
     physical.initialize()
     physical.register_source(DataSource(SOURCE_ID, "演示域", "fixture", "sqlite", default_schema=SCHEMA))
     physical.save_tables(SOURCE_ID, demo_tables(), keys=demo_keys())
@@ -441,29 +449,31 @@ def write_artifact(tmp_path, catalog, revision: str):
     return artifact
 
 
-def test_yaml_import_publishes_through_governance(gov, tmp_path) -> None:
+def test_yaml_import_publishes_through_governance(gov, gov_path, tmp_path) -> None:
     artifact = write_artifact(tmp_path, semantic_catalog(), "v-yaml")
-    assert catalog_yaml_main(["import", "--file", str(artifact), "--db", str(gov.path)]) == 0
+    assert catalog_yaml_main(["import", "--file", str(artifact), "--db", str(gov_path)]) == 0
     assert gov.current_revision() == "v-yaml"
     assert gov.current_catalog() == semantic_catalog()
     assert [row["revision"] for row in gov.publications()] == ["v-yaml"]
 
 
-def test_yaml_import_of_invalid_catalog_keeps_current(gov, tmp_path) -> None:
+def test_yaml_import_of_invalid_catalog_keeps_current(gov, gov_path, tmp_path) -> None:
     gov.save_draft("d1", semantic_catalog())
     gov.publish_draft("d1", "v1")
     broken = with_metric(semantic_catalog(), "loan_balance", formula="SUM(ghost_column)")
     artifact = write_artifact(tmp_path, broken, "v-bad")
-    assert catalog_yaml_main(["import", "--file", str(artifact), "--db", str(gov.path)]) == 1
+    assert catalog_yaml_main(["import", "--file", str(artifact), "--db", str(gov_path)]) == 1
     assert gov.current_revision() == "v1"
     assert "v-bad" not in gov.repository.revisions()
 
 
-def test_yaml_import_without_physical_catalog_fails_closed(tmp_path) -> None:
+def test_yaml_import_without_physical_catalog_fails_closed(tmp_path, pg_platform_url, monkeypatch) -> None:
     """没有名字目录就无法核对指标来源，此时必须拒绝而不是直接发布。"""
+    monkeypatch.setenv("WENSHU_DATABASE_URL", pg_platform_url)
     path = tmp_path / "empty.sqlite"
-    repository = SqliteSemanticRepository(path)
-    physical = SqlitePhysicalRepository(path)
+    ns = namespace_for_locator(path)
+    repository = PgSemanticRepository(pg_platform_url, namespace=ns)
+    physical = PgPhysicalRepository(pg_platform_url, namespace=ns)
     physical.initialize()
     physical.register_source(DataSource(SOURCE_ID, "空目录", "fixture", "sqlite", default_schema=SCHEMA))
     governance = SemanticGovernance(repository, physical)

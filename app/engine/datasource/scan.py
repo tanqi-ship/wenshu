@@ -6,6 +6,8 @@ import json
 from datetime import UTC, datetime
 from typing import NoReturn
 
+import sqlalchemy as sa
+
 from app.engine.control.errors import ControlError
 from app.engine.control.models import DataSourceConnection, ScanDiff
 from app.engine.control.repository import ControlRepository
@@ -18,11 +20,12 @@ from app.engine.datasource.structure import (
 )
 from app.engine.semantic.physical import (
     DataSource,
+    PgPhysicalRepository,
     PhysicalCatalogError,
-    SqlitePhysicalRepository,
     scan_sqlite,
 )
 from app.engine.semantic.postgres_physical import scan_postgres
+from app.platform_db.namespace import namespace_for_locator
 
 
 def _fail(code: str, message: str) -> NoReturn:
@@ -93,19 +96,26 @@ class DataSourceScanService:
         layout = self.control.storage_layout(domain.domain_id, connection.dsn)
         snapshot = json.loads(job.structure_json)
         tables, keys, evidence = snapshot_to_catalog(snapshot)
-        physical = SqlitePhysicalRepository(layout.catalog_store)
-        physical.register_source(
-            DataSource(
-                source_id=connection.source_id,
-                name=connection.source_id,
-                kind=connection.kind,
-                dialect=connection.kind,
-                default_schema=connection.default_schema,
-                readonly=True,
-            )
+        physical = PgPhysicalRepository(
+            self.control.engine, namespace=namespace_for_locator(layout.catalog_store)
         )
-        physical.save_scan(connection.source_id, tables, keys=keys, evidence=evidence)
-        self.control.mark_scan_applied(job_id)
+        source = DataSource(
+            source_id=connection.source_id,
+            name=connection.source_id,
+            kind=connection.kind,
+            dialect=connection.kind,
+            default_schema=connection.default_schema,
+            readonly=True,
+        )
+        try:
+            with self.control.engine.begin() as conn:
+                physical._register_source(conn, source)
+                physical._save_scan(conn, connection.source_id, tables, keys=keys, evidence=evidence)
+                self.control.mark_scan_applied(job_id, _conn=conn)
+        except (ControlError, PhysicalCatalogError):
+            raise
+        except sa.exc.SQLAlchemyError as exc:
+            raise ControlError("CONTROL_STORAGE_ERROR", "物理目录应用失败，已整体回滚。") from exc
 
     def _scan_connection(self, connection: DataSourceConnection) -> dict[str, object]:
         schemas = connection.allowed_schemas or ((connection.default_schema or "main"),)
@@ -127,7 +137,9 @@ class DataSourceScanService:
     def _diffs(self, connection: DataSourceConnection, snapshot: dict[str, object]) -> tuple[ScanDiff, ...]:
         domain = self.control.domain(connection.domain_id)
         layout = self.control.storage_layout(domain.domain_id, connection.dsn)
-        physical = SqlitePhysicalRepository(layout.catalog_store)
+        physical = PgPhysicalRepository(
+            self.control.engine, namespace=namespace_for_locator(layout.catalog_store)
+        )
         try:
             current = snapshot_from_catalog(
                 physical.load_tables(connection.source_id),

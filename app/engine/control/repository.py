@@ -856,22 +856,34 @@ class ControlRepository:
             )
         return tuple(_diff_from_row(row) for row in rows)
 
-    def mark_scan_applied(self, job_id: int, applied_at: str = "") -> None:
-        """标记任务已应用到物理目录。只能成功一次，失败的扫描不能应用。"""
+    def mark_scan_applied(
+        self,
+        job_id: int,
+        applied_at: str = "",
+        *,
+        _conn: sa.Connection | None = None,
+    ) -> None:
+        """标记任务已应用到物理目录。只能成功一次，失败的扫描不能应用。
+
+        传入 ``_conn`` 时在调用方事务内执行，使物理目录写入与本标记同一事务提交。
+        """
+        if _conn is not None:
+            self._mark_scan_applied(_conn, job_id, applied_at)
+            return
         with self._connection(write=True) as conn:
-            row = conn.execute(
-                sa.select(pt.scan_job.c.status, pt.scan_job.c.applied_at).where(
-                    pt.scan_job.c.job_id == job_id
-                )
-            ).first()
-            if row is None:
-                _fail("NOT_FOUND", "扫描任务不存在。")
-            if row.status != "succeeded":
-                _fail("SCAN_JOB_NOT_APPLICABLE", "只有成功的扫描任务才能应用。")
-            if row.applied_at:
-                _fail("SCAN_JOB_APPLIED", "该扫描任务已经应用过。")
-            conn.execute(
-                pt.scan_job.update()
-                .where(pt.scan_job.c.job_id == job_id)
-                .values(applied_at=applied_at or _now())
-            )
+            self._mark_scan_applied(conn, job_id, applied_at)
+
+    @staticmethod
+    def _mark_scan_applied(conn: sa.Connection, job_id: int, applied_at: str) -> None:
+        row = conn.execute(
+            sa.select(pt.scan_job.c.status, pt.scan_job.c.applied_at).where(pt.scan_job.c.job_id == job_id)
+        ).first()
+        if row is None:
+            _fail("NOT_FOUND", "扫描任务不存在。")
+        if row.status != "succeeded":
+            _fail("SCAN_JOB_NOT_APPLICABLE", "只有成功的扫描任务才能应用。")
+        if row.applied_at:
+            _fail("SCAN_JOB_APPLIED", "该扫描任务已经应用过。")
+        conn.execute(
+            pt.scan_job.update().where(pt.scan_job.c.job_id == job_id).values(applied_at=applied_at or _now())
+        )

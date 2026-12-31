@@ -27,10 +27,13 @@ import argparse
 import sys
 from pathlib import Path
 
+from sqlalchemy.engine import Engine
+
 from app.engine.semantic.catalog_document import DocumentError, from_document, to_document
 from app.engine.semantic.governance import GovernanceError, SemanticGovernance
-from app.engine.semantic.physical import SqlitePhysicalRepository
-from app.engine.semantic.repository import RepositoryError, SqliteSemanticRepository
+from app.engine.semantic.physical import PgPhysicalRepository
+from app.engine.semantic.repository import PgSemanticRepository, RepositoryError
+from app.platform_db.namespace import namespace_for_locator
 
 DEFAULT_DB = Path("build/catalog.sqlite")
 
@@ -43,13 +46,23 @@ def _yaml():
     return yaml
 
 
-def export_catalog(db: Path, revision: str, out: Path, *, force: bool = False) -> int:
+def export_catalog(
+    db: Path | str,
+    revision: str,
+    out: Path,
+    *,
+    force: bool = False,
+    target: Engine | str | None = None,
+) -> int:
     if out.exists() and not force:
         print(f"目标已存在，未覆盖：{out}（确认后加 --force）。", file=sys.stderr)
         return 1
-    repository = SqliteSemanticRepository(db)
-    catalog = repository.load(revision)
-    described = repository.describe(revision)
+    repository = PgSemanticRepository(target, namespace=namespace_for_locator(db))
+    try:
+        catalog = repository.load(revision)
+        described = repository.describe(revision)
+    finally:
+        repository.close()
     document = to_document(
         catalog,
         revision=revision,
@@ -74,6 +87,7 @@ def import_catalog(
     revision: str | None = None,
     *,
     source_id: str = "demo-domain",
+    target_url: Engine | str | None = None,
 ) -> int:
     yaml = _yaml()
     try:
@@ -86,13 +100,19 @@ def import_catalog(
     # 走治理流程而不是直接 publish：ADR-0020 第 5 条要求 YAML 导入经过同一套
     # 确定性校验，不能绕过草稿、发布和回滚状态。物理目录未装载时校验会失败，
     # 这是想要的：没有名字目录就无法核对指标来源与关系。
-    governance = SemanticGovernance(
-        SqliteSemanticRepository(db), SqlitePhysicalRepository(db), source_id=source_id
-    )
-    draft_id = f"import:{target}"
-    governance.save_draft(draft_id, document.catalog, note=document.note)
-    digest = governance.publish_draft(draft_id, target, note=document.note)
-    loaded = governance.repository.load(target)
+    repository = PgSemanticRepository(target_url, namespace=namespace_for_locator(db))
+    try:
+        governance = SemanticGovernance(
+            repository,
+            PgPhysicalRepository(repository.engine, namespace=namespace_for_locator(db)),
+            source_id=source_id,
+        )
+        draft_id = f"import:{target}"
+        governance.save_draft(draft_id, document.catalog, note=document.note)
+        digest = governance.publish_draft(draft_id, target, note=document.note)
+        loaded = governance.repository.load(target)
+    finally:
+        repository.close()
     if loaded != document.catalog:
         print("导入后读回的目录与工件不一致，停止。", file=sys.stderr)
         return 1
@@ -110,7 +130,8 @@ def main(argv: list[str] | None = None) -> int:
     # ``--db`` 挂在子命令上而不是顶层层：否则它必须写在 ``export``/``import`` 之前，
     # 而人写命令行时习惯把目标写在动作后面。
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--db", type=Path, default=DEFAULT_DB, help="catalog.sqlite 路径。")
+    common.add_argument("--db", type=Path, default=DEFAULT_DB, help="逻辑目录定位符（映射 PG namespace）。")
+    common.add_argument("--url", default=None, help="平台 PostgreSQL URL（默认读 WENSHU_DATABASE_URL）。")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     exporter = subparsers.add_parser(
@@ -127,8 +148,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "export":
-            return export_catalog(args.db, args.revision, args.out, force=args.force)
-        return import_catalog(args.db, args.file, args.revision)
+            return export_catalog(args.db, args.revision, args.out, force=args.force, target=args.url)
+        return import_catalog(args.db, args.file, args.revision, target_url=args.url)
     except (DocumentError, RepositoryError, GovernanceError, OSError) as exc:
         print(f"操作失败：{exc}", file=sys.stderr)
         return 1

@@ -21,8 +21,9 @@ from app.engine.query import QueryService
 from app.engine.semantic.bank_mini import TABLE
 from app.engine.semantic.governance import SemanticGovernance
 from app.engine.semantic.loading import load_runtime_catalogs
-from app.engine.semantic.physical import SqlitePhysicalRepository
-from app.engine.semantic.repository import SqliteSemanticRepository
+from app.engine.semantic.physical import PgPhysicalRepository
+from app.engine.semantic.repository import PgSemanticRepository
+from app.platform_db.namespace import namespace_for_locator
 from scripts.bootstrap_demo import bootstrap
 from scripts.demo_query import AQ_001_QUESTION
 from scripts.seed_sqlite_business import seed_business
@@ -40,11 +41,12 @@ def env(tmp_path, pg_platform_engine):
     business = tmp_path / "business.db"
     seed_business(business)
     catalog_db = tmp_path / "catalog.sqlite"
-    assert bootstrap(catalog_db) == 0
-    catalogs = load_runtime_catalogs(catalog_db)
+    cat_ns = namespace_for_locator(catalog_db)
+    assert bootstrap(catalog_db, target=pg_platform_engine) == 0
+    catalogs = load_runtime_catalogs(catalog_db, target=pg_platform_engine)
     governance = SemanticGovernance(
-        SqliteSemanticRepository(catalog_db),
-        SqlitePhysicalRepository(catalog_db),
+        PgSemanticRepository(pg_platform_engine, namespace=cat_ns),
+        PgPhysicalRepository(pg_platform_engine, namespace=cat_ns),
         source_id="demo-domain",
     )
     chat = ChatStore(pg_platform_engine, namespace="api-gov-test")

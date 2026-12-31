@@ -79,8 +79,11 @@ async def _ask(client: AsyncClient, thread_id: str, question: str, *, expected_k
     return {"question": question, **answer}
 
 
-async def _query_mcp(catalog_db: Path, business_db: Path) -> dict:
-    async with asyncio.timeout(30), connect_mcp(catalog_db, business_db, PRINCIPAL) as session:
+async def _query_mcp(catalog_db: Path, business_db: Path, *, database_url: str | None = None) -> dict:
+    async with (
+        asyncio.timeout(30),
+        connect_mcp(catalog_db, business_db, PRINCIPAL, database_url=database_url) as session,
+    ):
         response = await session.call_tool("execute_intent", {"intent": MCP_INTENT})
     if response.isError or not response.structuredContent:
         raise RuntimeError("MCP 调用未成功。")
@@ -117,7 +120,7 @@ async def run(*, database_url: str | None = None) -> dict:
             updated = await _ask(client, thread_id, AQ_001_QUESTION)
             history = await _request(client, "GET", f"/api/threads/{thread_id}/messages")
 
-        mcp = await _query_mcp(catalog_db, business_db)
+        mcp = await _query_mcp(catalog_db, business_db, database_url=database_url)
         if (mcp["catalog_revision"], mcp["result"]) != (updated["catalog_revision"], updated["result"]):
             raise RuntimeError("发布后聊天和 MCP 的查询版本或结果不一致。")
 

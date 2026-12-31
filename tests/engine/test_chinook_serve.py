@@ -47,8 +47,8 @@ def chinook_v2(tmp_path, pg_platform_url):
 
 def _build(tmp_path, catalog_file: Path, revision: str = "chinook-v1", *, pg_platform_url: str):
     database = tmp_path / "catalog.sqlite"
-    make_physical(database)
-    assert bootstrap(database, catalog_file, revision) == 0
+    make_physical(database, target=pg_platform_url)
+    assert bootstrap(database, catalog_file, revision, target=pg_platform_url) == 0
     app_db = tmp_path / "app.sqlite"
     session_db = tmp_path / "session.sqlite"
     app = build_chinook_app(

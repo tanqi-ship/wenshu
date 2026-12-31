@@ -2,7 +2,7 @@
 
 本文件是 AI 编码代理和新会话进入仓库的统一入口。目标是让任何模型在不依赖聊天记录的情况下，快速恢复正确上下文并按同一边界工作。
 
-> 最后更新：2026-11-30
+> 最后更新：2026-12-31
 
 ## 1. 读取顺序
 
@@ -68,7 +68,7 @@
 
 ## 5. 常用命令
 
-> **S-1 平台库统一过渡说明**：平台库统一到 PostgreSQL（ADR-0057）按 S-1.1～S-1.4 小批次推进。S-1.1（四 schema 基线与 Alembic 只读门禁）、S-1.2（`ControlRepository` 控制面/数据源/扫描状态切 PG）与 S-1.3（聊天/审计/会话仓储与运行探针切 PG）已落地，平台测试直接进默认 `pytest`（不 skip）。**自 S-1.1 起，跑全量 `pytest` 前必须先启动平台容器（`docker compose up -d platform-db`）并执行 `alembic upgrade head`**；S-1.4 完成前，`catalog` 语义治理与物理目录仓储仍在迁移途中（平台库不再新建 `app.sqlite`/`session.sqlite`）。
+> **平台库说明（ADR-0057 S-1 已全部落地）**：平台自身的 `control`/`catalog`/`runtime` 全部存储统一在平台 PostgreSQL 17 + pgvector（`platform-db` 容器，宿主端口 `5435`），DDL 由 Alembic 管理（当前 head `20261231_0004`），应用启动与仓储 `initialize()` 只读校验版本、绝不自动建表，测试直接连真 PG 进默认 `pytest`（不 skip）。`catalog_db`/`app_db`/`session_db` 参数与 `--catalog-db` 等 CLI 选项现在只是映射 PG `namespace` 的**逻辑定位符**，平台不再创建 `catalog/app/session/control` SQLite 文件；只有 `business_db` 是真实业务 SQLite fixture（业务库只读查询）。跑全量 `pytest` 前必须先启动平台容器（`docker compose up -d platform-db`）并执行 `alembic upgrade head`。
 
 ```powershell
 docker compose up -d platform-db          # 启动平台 PostgreSQL 17 + pgvector 容器（端口 5435）

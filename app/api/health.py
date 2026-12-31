@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import sqlite3
-from contextlib import closing
-
 import sqlalchemy as sa
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
@@ -12,10 +9,8 @@ from sqlalchemy.engine import Engine
 
 from app.engine.chat import ChatStore
 from app.engine.control.repository import ControlRepository
-from app.engine.migration import inspect_component
 from app.engine.semantic.governance import SemanticGovernance
-from app.engine.semantic.physical import PHYSICAL_MIGRATION_SPEC
-from app.engine.semantic.repository import SEMANTIC_MIGRATION_SPEC
+from app.platform_db import tables as pt
 from app.platform_db.engine import check_platform_schema_ready
 
 
@@ -37,13 +32,29 @@ def _control_ready(control: ControlRepository) -> bool:
     return _pg_tables_ready(control.engine, ("control.control_audit_log",))
 
 
-def _catalog_pointer_ready(governance: SemanticGovernance, active_revision: str) -> bool:
-    path = governance.path
-    if not path.is_file() or not active_revision:
+def _catalog_ready(governance: SemanticGovernance, active_revision: str) -> bool:
+    if not active_revision:
         return False
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2.0)) as db:
-        row = db.execute("SELECT value FROM semantic_state WHERE key = 'current_revision'").fetchone()
-    return row is not None and str(row[0]) == active_revision
+    if not _pg_tables_ready(
+        governance.engine,
+        (
+            "catalog.semantic_revision",
+            "catalog.semantic_state",
+            "catalog.semantic_draft",
+            "catalog.semantic_publication",
+            "catalog.data_source",
+            "catalog.physical_table",
+        ),
+    ):
+        return False
+    with governance.engine.connect().execution_options(postgresql_readonly=True) as conn:
+        value = conn.execute(
+            sa.select(pt.semantic_state.c.value).where(
+                (pt.semantic_state.c.namespace == governance.namespace)
+                & (pt.semantic_state.c.key == "current_revision")
+            )
+        ).scalar_one_or_none()
+    return value is not None and str(value) == active_revision
 
 
 def evaluate_readiness(
@@ -71,11 +82,7 @@ def evaluate_readiness(
         if governance is None:
             checks["catalog_store"] = True
         else:
-            checks["catalog_store"] = (
-                inspect_component(governance.path, SEMANTIC_MIGRATION_SPEC)["up_to_date"] is True
-                and inspect_component(governance.path, PHYSICAL_MIGRATION_SPEC)["up_to_date"] is True
-                and _catalog_pointer_ready(governance, active_revision)
-            )
+            checks["catalog_store"] = _catalog_ready(governance, active_revision)
     except Exception:
         checks["catalog_store"] = False
 

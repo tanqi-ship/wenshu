@@ -27,18 +27,21 @@ async def serve(tools: QueryTools) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--principal", required=True, help="由本地启动配置指定的演示调用方")
-    parser.add_argument("--catalog-db", type=Path, default=Path("build/catalog.sqlite"))
+    parser.add_argument(
+        "--catalog-db", type=Path, default=Path("build/catalog.sqlite"), help="逻辑目录定位符"
+    )
+    parser.add_argument("--url", default=None, help="平台 PostgreSQL URL（默认读 WENSHU_DATABASE_URL）")
     parser.add_argument("--business-db", type=Path, default=Path("build/business.sqlite"))
     args = parser.parse_args(argv)
     try:
         # 与 HTTP 入口一致走 IdentityProvider；MCP 是本地 stdio，身份来自启动参数而非网络头。
         identity = LocalIdentityProvider(demo_principals(TABLE))
         principal = identity.resolve(IdentityRequest({"X-Principal": args.principal})).query_principal()
-        if not args.catalog_db.is_file() or not args.business_db.is_file():
-            parser.error("请提供已初始化的语义目录库与演示业务库。")
-        if args.catalog_db.samefile(args.business_db):
-            parser.error("目录库与业务库必须使用不同文件。")
-        catalogs = load_runtime_catalogs(args.catalog_db)
+        if not args.business_db.is_file():
+            parser.error("请提供已初始化的演示业务库（业务库为只读 SQLite 文件）。")
+        if args.catalog_db == args.business_db:
+            parser.error("目录定位符与业务库路径不能相同。")
+        catalogs = load_runtime_catalogs(args.catalog_db, target=args.url)
     except (PrincipalError, IdentityError, LoadingError, OSError) as exc:
         parser.error(str(exc))
     tools = QueryTools(

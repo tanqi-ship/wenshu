@@ -1,4 +1,4 @@
-"""B-5 失败恢复验收（S-1.2：控制库已切平台 PG，目录/语义治理仍跑 SQLite 至 S-1.4）。
+"""B-5 失败恢复验收（S-1.4：控制库、目录、语义治理与运行库全部切平台 PG）。
 
 覆盖：Alembic 版本拒绝与只读性、平台库不可达不静默回退、写事务中途失败整体回滚与重试、
 扫描/发布/回滚中途失败后的恢复与一致性。全部在独立临时 PG 数据库与临时目录运行。
@@ -26,9 +26,10 @@ from app.engine.datasource.scan import DataSourceScanService
 from app.engine.semantic.bank_mini import semantic_catalog
 from app.engine.semantic.governance import GovernanceError, SemanticGovernance
 from app.engine.semantic.loading import LoadingError, load_runtime_catalogs
-from app.engine.semantic.physical import DataSource, SqlitePhysicalRepository
-from app.engine.semantic.repository import SqliteSemanticRepository
+from app.engine.semantic.physical import DataSource, PgPhysicalRepository
+from app.engine.semantic.repository import PgSemanticRepository
 from app.platform_db.engine import expected_alembic_heads
+from app.platform_db.namespace import namespace_for_locator
 from scripts.bootstrap_demo import bootstrap as bootstrap_bank
 from scripts.build_physical_catalog import SCHEMA, SOURCE_ID, demo_keys, demo_tables
 from scripts.serve import (
@@ -253,7 +254,7 @@ def test_registered_app_rejects_mismatched_connection_before_side_effects(
     tmp_path, mismatch: str, pg_platform_url
 ) -> None:
     catalog_db = tmp_path / "catalog.sqlite"
-    assert bootstrap_bank(catalog_db) == 0
+    assert bootstrap_bank(catalog_db, target=pg_platform_url) == 0
     control = ControlRepository(pg_platform_url)
     control.save_domain(replace(_bank_domain_row(tmp_path), catalog_db=str(catalog_db)))
     connection = (
@@ -337,45 +338,37 @@ def test_scan_apply_uses_layout_catalog_and_recovers_from_mark_applied_failure(
         "UPDATE OF applied_at",
         "injected mark failure",
     )
+    layout_physical = PgPhysicalRepository(control.engine, namespace=namespace_for_locator(layout_catalog))
+    domain_physical = PgPhysicalRepository(control.engine, namespace=namespace_for_locator(domain_catalog))
     try:
         with pytest.raises(ControlError):
             service.apply(job_id)
 
-        # 物理目录写成功、控制库标记失败：标记不得谎报，且写的是 layout 指定的目录库。
+        # S-1.4：物理目录写入与 mark_scan_applied 同事务——标记失败时物理目录也不落半份。
         assert control.scan_job(job_id).applied_at == ""
-        layout_physical = SqlitePhysicalRepository(layout_catalog)
-        assert [table.name for table in layout_physical.load_tables("demo-domain")] == ["sample"]
-        assert SqlitePhysicalRepository(domain_catalog).sources() == ()
+        assert layout_physical.sources() == ()
+        assert domain_physical.sources() == ()
 
-        # 清掉故障后重试 apply：物理目录幂等一致，标记只成功一次，重扫差异为空。
+        # 清掉故障后重试 apply：写的是 layout 指定的目录命名空间，标记只成功一次，重扫差异为空。
         _drop_pg_trigger(control.engine, "fail_mark_applied", "catalog.scan_job")
         service.apply(job_id)
         assert control.scan_job(job_id).applied_at != ""
         assert [table.name for table in layout_physical.load_tables("demo-domain")] == ["sample"]
+        assert domain_physical.sources() == ()
         second_id = service.scan("demo-domain")
         assert control.scan_diffs(second_id) == ()
     finally:
         control.close()
 
 
-# --- 5. 语义发布与回滚：指针不半途切换、审计同事务、回滚后可继续服务 ----------
-# （本节仍针对 catalog.sqlite，S-1.4 切 PG 后改写为 PG 故障注入。）
+# --- 5. 语义发布与回滚：单事务快照+记录+指针、失败回滚不留孤儿、悬挂指针拒载 ----
 
 
-def _trigger_sql(path: Path, name: str, sql: str) -> None:
-    with closing(sqlite3.connect(path)) as db, db:
-        db.execute(f"CREATE TRIGGER {name} {sql}")
-
-
-def _drop_trigger(path: Path, name: str) -> None:
-    with closing(sqlite3.connect(path)) as db, db:
-        db.execute(f"DROP TRIGGER {name}")
-
-
-def _gov(tmp_path: Path) -> SemanticGovernance:
+def _gov(tmp_path: Path, url: str) -> SemanticGovernance:
     path = tmp_path / "catalog.sqlite"
-    repository = SqliteSemanticRepository(path)
-    physical = SqlitePhysicalRepository(path)
+    ns = namespace_for_locator(path)
+    repository = PgSemanticRepository(url, namespace=ns)
+    physical = PgPhysicalRepository(url, namespace=ns)
     physical.initialize()
     physical.register_source(DataSource(SOURCE_ID, "演示域", "fixture", "sqlite", default_schema=SCHEMA))
     physical.save_tables(SOURCE_ID, demo_tables(), keys=demo_keys())
@@ -400,70 +393,113 @@ def _publish_v1_v2(gov: SemanticGovernance) -> None:
     gov.publish_draft("d2", "v2")
 
 
-def test_publish_mid_failure_keeps_old_pointer_and_recovers_on_retry(tmp_path) -> None:
-    gov = _gov(tmp_path)
+def test_publish_mid_failure_keeps_old_pointer_and_recovers_on_retry(tmp_path, pg_platform_url) -> None:
+    gov = _gov(tmp_path, pg_platform_url)
+    catalog_locator = tmp_path / "catalog.sqlite"
     _publish_v1_v2(gov)
     changed = gov.repository.load("v2")
     gov.rollback("v1")
     assert gov.current_revision() == "v1"
 
     gov.save_draft("d3", changed)
-    catalog_db = gov.repository.path
-    _trigger_sql(
-        catalog_db,
+    _install_pg_trigger(
+        gov.engine,
         "fail_publication_row",
-        "BEFORE INSERT ON semantic_publication"
-        " BEGIN SELECT RAISE(ABORT, 'injected publication failure'); END",
+        "catalog.semantic_publication",
+        "INSERT",
+        "injected publication failure",
     )
-    with pytest.raises(sqlite3.Error):
+    with pytest.raises(GovernanceError) as fail:
         gov.publish_draft("d3", "v3")
+    assert fail.value.code == "GOVERNANCE_STORAGE_ERROR"
 
-    # current_revision 未切到 v3；孤儿 revision 不算已发布版本，不能回滚也不能被加载服务。
+    # S-1.4：快照写入 + 发布记录 + 指针同事务——失败连 v3 快照本身都回滚，指针保持 v1。
     assert gov.current_revision() == "v1"
     assert [row["revision"] for row in gov.publications()] == ["v1", "v2"]
-    assert load_runtime_catalogs(catalog_db, source_id=SOURCE_ID).revision == "v1"
+    assert "v3" not in gov.repository.revisions()
+    assert (
+        load_runtime_catalogs(catalog_locator, source_id=SOURCE_ID, target=pg_platform_url).revision == "v1"
+    )
     with pytest.raises(GovernanceError) as error:
         gov.rollback("v3")
     assert error.value.code == "REVISION_NOT_PUBLISHED"
 
-    # 撤掉故障后重试同一草稿与版本号：仓储层幂等，发布与指针切换成功。
-    _drop_trigger(catalog_db, "fail_publication_row")
+    # 撤掉故障后重试同一草稿与版本号：发布与指针切换成功。
+    _drop_pg_trigger(gov.engine, "fail_publication_row", "catalog.semantic_publication")
     gov.publish_draft("d3", "v3")
     assert gov.current_revision() == "v3"
-    assert load_runtime_catalogs(catalog_db, source_id=SOURCE_ID).revision == "v3"
-
-
-def test_rollback_mid_failure_rolls_back_log_and_pointer_together(tmp_path) -> None:
-    gov = _gov(tmp_path)
-    _publish_v1_v2(gov)
-    catalog_db = gov.repository.path
-    _trigger_sql(
-        catalog_db,
-        "fail_state_update",
-        "BEFORE UPDATE ON semantic_state BEGIN SELECT RAISE(ABORT, 'injected rollback failure'); END",
+    assert (
+        load_runtime_catalogs(catalog_locator, source_id=SOURCE_ID, target=pg_platform_url).revision == "v3"
     )
 
-    with pytest.raises(sqlite3.Error):
+
+def test_publish_state_pointer_failure_rolls_back_snapshot_and_publication(tmp_path, pg_platform_url) -> None:
+    gov = _gov(tmp_path, pg_platform_url)
+    catalog_locator = tmp_path / "catalog.sqlite"
+    _publish_v1_v2(gov)
+    gov.save_draft("d3", gov.repository.load("v2"))
+    _install_pg_trigger(
+        gov.engine,
+        "fail_state_update_pub",
+        "catalog.semantic_state",
+        "UPDATE",
+        "injected pointer failure on publish",
+    )
+    try:
+        with pytest.raises(GovernanceError):
+            gov.publish_draft("d3", "v3")
+        assert gov.current_revision() == "v2"
+        assert "v3" not in gov.repository.revisions()
+        assert [row["revision"] for row in gov.publications()] == ["v1", "v2"]
+    finally:
+        _drop_pg_trigger(gov.engine, "fail_state_update_pub", "catalog.semantic_state")
+    assert (
+        load_runtime_catalogs(catalog_locator, source_id=SOURCE_ID, target=pg_platform_url).revision == "v2"
+    )
+
+
+def test_rollback_mid_failure_rolls_back_log_and_pointer_together(tmp_path, pg_platform_url) -> None:
+    gov = _gov(tmp_path, pg_platform_url)
+    _publish_v1_v2(gov)
+    _install_pg_trigger(
+        gov.engine,
+        "fail_state_update",
+        "catalog.semantic_state",
+        "UPDATE",
+        "injected rollback failure",
+    )
+
+    with pytest.raises(GovernanceError):
         gov.rollback("v1", reason="故障注入回滚")
 
     # 回滚日志插入与指针更新在同一事务：日志也不能留下半截记录。
     assert gov.current_revision() == "v2"
     assert gov.rollbacks() == ()
 
-    _drop_trigger(catalog_db, "fail_state_update")
+    _drop_pg_trigger(gov.engine, "fail_state_update", "catalog.semantic_state")
     gov.rollback("v1", reason="恢复后重试")
     assert gov.current_revision() == "v1"
     assert len(gov.rollbacks()) == 1
     assert set(gov.repository.revisions()) == {"v1", "v2"}
-    assert load_runtime_catalogs(catalog_db, source_id=SOURCE_ID).revision == "v1"
+    assert (
+        load_runtime_catalogs(
+            tmp_path / "catalog.sqlite", source_id=SOURCE_ID, target=pg_platform_url
+        ).revision
+        == "v1"
+    )
 
 
-def test_dangling_current_revision_fails_closed_without_fallback(tmp_path) -> None:
-    gov = _gov(tmp_path)
+def test_dangling_current_revision_fails_closed_without_fallback(tmp_path, pg_platform_url) -> None:
+    gov = _gov(tmp_path, pg_platform_url)
     _publish_v1_v2(gov)
-    catalog_db = gov.repository.path
-    with closing(sqlite3.connect(catalog_db)) as db, db:
-        db.execute("UPDATE semantic_state SET value = 'ghost-revision' WHERE key = 'current_revision'")
+    with gov.engine.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE catalog.semantic_state SET value = 'ghost-revision'"
+                " WHERE namespace = :ns AND key = 'current_revision'"
+            ),
+            {"ns": gov.namespace},
+        )
 
     with pytest.raises(LoadingError):
-        load_runtime_catalogs(catalog_db, source_id=SOURCE_ID)
+        load_runtime_catalogs(tmp_path / "catalog.sqlite", source_id=SOURCE_ID, target=pg_platform_url)

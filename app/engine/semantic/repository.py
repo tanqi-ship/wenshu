@@ -1,60 +1,53 @@
-"""``catalog.sqlite`` 的语义资产存储：按 revision 整份写入、整份读回。
+"""语义资产的 PostgreSQL 存储（平台库 ``catalog`` schema）：按 revision 整份写入、整份读回。
 
-M6 批次 1 只做一件事——**换个来源拿到同一份语义目录**。L1–L5 完全不感知存储：
+M6 批次 1 的核心边界不变——**换个来源拿到同一份语义目录**，L1–L5 完全不感知存储：
 编译器与校验器仍然只接收内存里的不可变 :class:`SemanticCatalog`，本模块不导入
-编译、校验或执行层（ADR-0020 第 6 条）。所以这里没有查询接口、没有 ORM，
-只有"整份写入 + 整份读回"。
+编译、校验或执行层（ADR-0020 第 6 条）。这里没有查询接口，只有"整份写入 + 整份读回"。
 
 外键刻意**不用** ``ON DELETE CASCADE``：被引用的指标/维度删不掉，才能从存储层
-杜绝"半份 revision"。清理整份版本要按子表到父表的顺序显式删
-（report_partition → report_dimension → report → relation → dimension_value →
-dimension_level → dimension → metric → semantic_revision），
-而回滚本身不删数据——它只是切换读哪个 revision。
+杜绝"半份 revision"。回滚本身不删数据——它只是切换读哪个 revision。
 
 四条边界，每条都有对应的失效方式：
 
-* **revision 不可变。** 同一 revision 只允许同一份内容。要改语义就发新 revision，
-  回滚靠切换（批次 4）。同 revision 不同内容一律拒绝——静默覆盖会让"哪次发布
-  产出了这个结果"永远查不回来。
-* **写入是原子的。** 一次 publish 在单个事务里完成。中途失败绝不能留下半份
-  revision，否则下一次 load 会读到缺维度的目录并按它编译出错的 SQL。
-* **顺序是契约。** ``metrics`` / ``synonyms`` / ``code_map`` / ``relations``
-  的遍历顺序决定同名别名命中哪一条（``SemanticCatalog.metric()`` 取第一个匹配）。
-  因此每张子表都带 ``seq``，读回一律 ``ORDER BY seq``；按主键排序或走 ``set()``
-  都会悄悄改变解析结果，而且不影响字段取值，等价的 ``==`` 断言发现不了。
-* **重复登记在库里会被拒绝。** ``SemanticCatalog.build()`` 用字典推导按 code 建索引，
-  重复 code 静默覆盖；这里的 ``PRIMARY KEY(revision, code)`` 会直接失败。
-  方向是更严，不是改变合法输入的行为。
+* **revision 不可变。** 同一命名空间下同一 revision 只允许同一份内容。要改语义就发新
+  revision，回滚靠切换；同 revision 不同内容一律拒绝。
+* **写入是原子的。** 一次 publish 在单个事务里完成（治理发布也可把本仓储写入与
+  发布记录、版本指针放进同一个外部事务）。中途失败绝不留下半份 revision。
+* **顺序是契约。** ``metrics`` / ``synonyms`` / ``code_map`` / ``relations`` 的遍历顺序
+  决定同名别名命中哪一条；子表带 ``seq`` 列读回 ``ORDER BY seq``，``code_map`` 组顺序
+  由 ``row_order`` 自增列恢复插入顺序（替代 SQLite ``rowid``）。
+* **重复登记在库里会被拒绝。** 主键含 ``(namespace, revision, code)``，绕过
+  ``SemanticCatalog.build`` 的重复 code 会被外键/主键拒绝并转成 ``ASSET_REJECTED``。
 
-``content_hash`` 覆盖全部语义资产**含顺序**，与 ``clarify/session/service.py`` 里
-基于 ``business_context`` 的摘要不是一回事：后者是"模型这次看到的业务目录"
-（已排序、受 prompt 长度上限约束），用于会话重启判定；前者用于发布、回滚与审计的
-完整性核对。两者刻意分开，谁替代谁都会出问题。
+``content_hash`` 覆盖全部语义资产**含顺序**，与 ``clarify/session/service.py`` 里基于
+``business_context`` 的摘要分开：后者用于会话重启判定，前者用于发布、回滚与审计完整性核对。
 """
 
 from __future__ import annotations
 
 import json
 import re
-import sqlite3
-from collections.abc import Mapping
-from contextlib import closing
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from hashlib import sha256
-from pathlib import Path
 from typing import NoReturn
 
-from app.engine.migration import (
-    ComponentSpec,
-    MigrationError,
-    MigrationStep,
-    run_migrations,
-    table_version_reader,
-)
+import sqlalchemy as sa
+from sqlalchemy.engine import Engine
+
 from app.engine.semantic.catalog import SemanticCatalog
 from app.engine.semantic.dimension import DimensionDef, LevelDef
 from app.engine.semantic.exploration import ExplorationCatalog
 from app.engine.semantic.models import MetricDef, RelationDef
 from app.engine.semantic.report import ReportDef
+from app.platform_db import tables as pt
+from app.platform_db.engine import (
+    PlatformDatabaseUnavailableError,
+    PlatformSchemaNotReadyError,
+    check_platform_schema_ready,
+    open_platform_engine,
+)
+from app.platform_db.namespace import DEFAULT_NAMESPACE
 
 #: 表结构版本。写入时落在每一行 revision 上，加载时不匹配就拒绝——
 #: 而不是拿旧结构猜一个新语义。
@@ -64,130 +57,9 @@ _REVISION_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _JOIN_TYPES = frozenset({"INNER", "LEFT", "RIGHT"})
 _CARDINALITIES = frozenset({"unknown", "one_to_one", "many_to_one", "one_to_many", "many_to_many"})
 
-_DDL: tuple[str, ...] = (
-    """
-    CREATE TABLE IF NOT EXISTS semantic_revision (
-        revision       TEXT PRIMARY KEY,
-        content_hash   TEXT NOT NULL,
-        schema_version INTEGER NOT NULL,
-        source         TEXT NOT NULL DEFAULT '',
-        note           TEXT NOT NULL DEFAULT ''
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS exploration_snapshot (
-        revision TEXT PRIMARY KEY REFERENCES semantic_revision(revision),
-        document TEXT NOT NULL
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS metric (
-        revision      TEXT NOT NULL REFERENCES semantic_revision(revision),
-        code          TEXT NOT NULL,
-        seq           INTEGER NOT NULL,
-        name          TEXT NOT NULL,
-        formula       TEXT NOT NULL,
-        unit          TEXT NOT NULL DEFAULT '',
-        domain        TEXT NOT NULL DEFAULT '',
-        source_tables TEXT NOT NULL DEFAULT '[]',
-        synonyms      TEXT NOT NULL DEFAULT '[]',
-        PRIMARY KEY (revision, code)
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS dimension (
-        revision      TEXT NOT NULL REFERENCES semantic_revision(revision),
-        code          TEXT NOT NULL,
-        seq           INTEGER NOT NULL,
-        name          TEXT NOT NULL,
-        default_level TEXT NOT NULL DEFAULT '',
-        value_kind    TEXT NOT NULL DEFAULT 'coded',
-        synonyms      TEXT NOT NULL DEFAULT '[]',
-        PRIMARY KEY (revision, code)
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS dimension_level (
-        revision      TEXT NOT NULL,
-        dimension_code TEXT NOT NULL,
-        level_key     TEXT NOT NULL,
-        seq           INTEGER NOT NULL,
-        group_by      TEXT NOT NULL,
-        display       TEXT NOT NULL DEFAULT '',
-        table_name    TEXT NOT NULL DEFAULT '',
-        PRIMARY KEY (revision, dimension_code, level_key),
-        FOREIGN KEY (revision, dimension_code) REFERENCES dimension(revision, code)
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS dimension_value (
-        revision       TEXT NOT NULL,
-        dimension_code TEXT NOT NULL,
-        display        TEXT NOT NULL,
-        stored         TEXT NOT NULL,
-        seq            INTEGER NOT NULL,
-        PRIMARY KEY (revision, dimension_code, display),
-        FOREIGN KEY (revision, dimension_code) REFERENCES dimension(revision, code)
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS relation (
-        revision     TEXT NOT NULL REFERENCES semantic_revision(revision),
-        seq          INTEGER NOT NULL,
-        left_table   TEXT NOT NULL,
-        left_column  TEXT NOT NULL,
-        right_table  TEXT NOT NULL,
-        right_column TEXT NOT NULL,
-        join_type    TEXT NOT NULL DEFAULT 'INNER',
-        cardinality  TEXT NOT NULL DEFAULT 'unknown',
-        PRIMARY KEY (revision, seq)
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS report (
-        revision    TEXT NOT NULL REFERENCES semantic_revision(revision),
-        metric_code TEXT NOT NULL,
-        seq         INTEGER NOT NULL,
-        value_column TEXT NOT NULL,
-        month_column TEXT NOT NULL DEFAULT 'stat_month',
-        PRIMARY KEY (revision, metric_code)
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS report_dimension (
-        revision      TEXT NOT NULL,
-        metric_code   TEXT NOT NULL,
-        dimension_code TEXT NOT NULL,
-        seq           INTEGER NOT NULL,
-        group_by      TEXT NOT NULL,
-        display       TEXT NOT NULL DEFAULT '',
-        PRIMARY KEY (revision, metric_code, dimension_code),
-        FOREIGN KEY (revision, metric_code) REFERENCES report(revision, metric_code),
-        FOREIGN KEY (revision, dimension_code) REFERENCES dimension(revision, code)
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS report_partition (
-        revision    TEXT NOT NULL,
-        metric_code TEXT NOT NULL,
-        month       TEXT NOT NULL,
-        seq         INTEGER NOT NULL,
-        table_name  TEXT NOT NULL,
-        PRIMARY KEY (revision, metric_code, month),
-        FOREIGN KEY (revision, metric_code) REFERENCES report(revision, metric_code)
-    )
-    """,
-)
-SEMANTIC_MIGRATION_SPEC = ComponentSpec(
-    name="catalog.semantic",
-    target_version=SCHEMA_VERSION,
-    steps=(MigrationStep(1, "semantic_tables", statements=_DDL),),
-    detect_version=table_version_reader("semantic_revision"),
-)
-
 
 class RepositoryError(Exception):
-    """目录库操作失败。``code`` 稳定，可直接用于脚本退出码与审计。"""
+    """目录存储操作失败。``code`` 稳定，可直接用于脚本退出码与审计。"""
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(f"[{code}] {message}")
@@ -301,28 +173,56 @@ def catalog_content_hash(catalog: SemanticCatalog) -> str:
     return sha256(encoded.encode("utf-8")).hexdigest()
 
 
-class SqliteSemanticRepository:
-    """``catalog.sqlite`` 的读写入口。批次 1 只有 publish / load 两个动作。"""
+class PgSemanticRepository:
+    """平台 PG ``catalog`` schema 的语义快照仓储，按 ``namespace`` 隔离逻辑目录库。"""
 
-    def __init__(self, path: str | Path) -> None:
-        self.path = Path(path)
+    def __init__(
+        self,
+        target: Engine | str | None = None,
+        *,
+        namespace: str = DEFAULT_NAMESPACE,
+    ) -> None:
+        try:
+            self._engine, self._owns_engine = open_platform_engine(target)
+        except ValueError as exc:
+            _fail("INPUT_INVALID", str(exc))
+        if not namespace.strip():
+            _fail("INPUT_INVALID", "namespace 不能为空。")
+        self.namespace = namespace
+        self.database_url = self._engine.url.render_as_string(hide_password=True)
 
-    # -- 连接与结构 --------------------------------------------------------
-    def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.path, timeout=5.0)
-        # 外键默认不开；这里要靠它拦住"码值挂在未登记维度上"这类漂移。
-        connection.execute("PRAGMA foreign_keys = ON")
-        # 按列名取值，避开"改了 SELECT 顺序就静默错位"这类事故。
-        connection.row_factory = sqlite3.Row
-        return connection
+    @property
+    def engine(self) -> Engine:
+        return self._engine
+
+    def close(self) -> None:
+        if self._owns_engine:
+            self._engine.dispose()
 
     def initialize(self) -> None:
-        """建表。幂等：重复执行不报错、不清空已有 revision。"""
-        with closing(self._connect()) as db:
-            try:
-                run_migrations(db, SEMANTIC_MIGRATION_SPEC)
-            except MigrationError as exc:
-                _fail(exc.code, str(exc))
+        """只读校验 Alembic 版本；绝不建表或写元数据。"""
+        try:
+            check_platform_schema_ready(self._engine)
+        except PlatformDatabaseUnavailableError:
+            _fail("MIGRATION_STORAGE_ERROR", "平台库连接或只读检查失败。")
+        except PlatformSchemaNotReadyError as exc:
+            _fail("SCHEMA_VERSION_UNSUPPORTED", str(exc))
+
+    @contextmanager
+    def _connection(self, *, write: bool = False) -> Iterator[sa.Connection]:
+        try:
+            if write:
+                with self._engine.begin() as conn:
+                    yield conn
+            else:
+                with self._engine.connect() as conn:
+                    yield conn
+        except RepositoryError:
+            raise
+        except sa.exc.IntegrityError:
+            _fail("ASSET_REJECTED", "语义资产不合法（主键重复、引用了未登记的实体或违反存储约束）。")
+        except sa.exc.SQLAlchemyError:
+            _fail("MIGRATION_STORAGE_ERROR", "目录存储读写失败。")
 
     # -- 写入 --------------------------------------------------------------
     def publish(
@@ -335,212 +235,268 @@ class SqliteSemanticRepository:
     ) -> str:
         """整份写入一个 revision，返回其内容哈希。
 
-        同一 revision + 同一内容重复调用是 no-op（建库脚本要能安全重跑）；
-        同一 revision + 不同内容拒绝——不可变 revision 是发布与回滚的前提。
+        同一 revision + 同一内容重复调用是 no-op；同一 revision + 不同内容拒绝。
         """
+        digest = self._validate_publish_payload(revision, catalog)
+        revision = _required(revision, "revision")
+        self.initialize()
+        with self._connection(write=True) as conn:
+            self._publish_in(conn, revision, catalog, digest, source, note)
+        return digest
+
+    @staticmethod
+    def _validate_publish_payload(revision: str, catalog: SemanticCatalog) -> str:
         revision = _required(revision, "revision")
         if _REVISION_PATTERN.fullmatch(revision) is None:
             _fail("REVISION_INVALID", "revision 只允许字母、数字与 . _ -，长度 1–64。")
         if not isinstance(catalog, SemanticCatalog):
             _fail("ASSET_INVALID", "catalog 必须是 SemanticCatalog。")
         if not catalog:
-            # 空目录不配占用一个 revision：拿它问数只会得 UNKNOWN_METRIC，
-            # 而“这个版本为什么什么都查不出来”很难从记录里查回来。
             _fail("REVISION_EMPTY", "空目录不是一个可发布的语义版本。")
-        digest = catalog_content_hash(catalog)
-        self.initialize()
-        with closing(self._connect()) as db, db:
-            existing = db.execute(
-                "SELECT content_hash FROM semantic_revision WHERE revision = ?", (revision,)
-            ).fetchone()
-            if existing is not None:
-                if existing[0] == digest:
-                    return digest
-                _fail(
-                    "REVISION_IMMUTABLE",
-                    f"revision {revision} 已发布且内容不同；语义版本不可覆盖，请发新 revision。",
-                )
-            self._write_guarded(db, revision, catalog, digest, source, note)
-        return digest
+        return catalog_content_hash(catalog)
 
-    def _write_guarded(
+    def _publish_in(
         self,
-        db: sqlite3.Connection,
+        conn: sa.Connection,
         revision: str,
         catalog: SemanticCatalog,
         digest: str,
         source: str,
         note: str,
-    ) -> None:
-        """把主键/外键冲突转成稳定错误码。
-
-        不报 `sqlite3.IntegrityError` 给调用方：脚本和审计需要按码判定，
-        而底层消息会把表名、列名这类存储细节泄露到上游。
-        抛异常时外层 ``with db`` 会回滚，不会留下半份 revision。
-        """
-        try:
-            self._write(db, revision, catalog, digest, source, note)
-        except sqlite3.IntegrityError as exc:
-            _fail("ASSET_REJECTED", f"语义资产不合法（主键重复或引用了未登记的实体）：{exc}")
+    ) -> str:
+        """在调用方事务里写入新 revision（或核对已有同哈希 revision）。"""
+        existing = conn.execute(
+            sa.select(pt.semantic_revision.c.content_hash).where(
+                (pt.semantic_revision.c.namespace == self.namespace)
+                & (pt.semantic_revision.c.revision == revision)
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            if existing == digest:
+                return digest
+            _fail(
+                "REVISION_IMMUTABLE",
+                f"revision {revision} 已发布且内容不同；语义版本不可覆盖，请发新 revision。",
+            )
+        self._write(conn, revision, catalog, digest, source, note)
+        return digest
 
     def _write(
         self,
-        db: sqlite3.Connection,
+        conn: sa.Connection,
         revision: str,
         catalog: SemanticCatalog,
         digest: str,
         source: str,
         note: str,
     ) -> None:
-        """在调用方的事务里写全部资产；任何一步失败整份回滚。"""
-        db.execute(
-            "INSERT INTO semantic_revision (revision, content_hash, schema_version, source, note)"
-            " VALUES (?, ?, ?, ?, ?)",
-            (revision, digest, SCHEMA_VERSION, _text(source, "source"), _text(note, "note")),
+        ns = self.namespace
+        conn.execute(
+            pt.semantic_revision.insert().values(
+                namespace=ns,
+                revision=revision,
+                content_hash=digest,
+                schema_version=SCHEMA_VERSION,
+                source=_text(source, "source"),
+                note=_text(note, "note"),
+            )
         )
         if catalog.exploration is not None:
-            db.execute(
-                "INSERT INTO exploration_snapshot VALUES (?, ?)",
-                (revision, catalog.exploration.model_dump_json()),
+            conn.execute(
+                pt.exploration_snapshot.insert().values(
+                    namespace=ns,
+                    revision=revision,
+                    document=catalog.exploration.model_dump_json(),
+                )
             )
+        metric_rows = []
         for seq, metric in enumerate(catalog.metrics.values()):
-            db.execute(
-                "INSERT INTO metric (revision, code, seq, name, formula, unit, domain,"
-                " source_tables, synonyms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    revision,
-                    _required(metric.code, "metric.code"),
-                    seq,
-                    _required(metric.name, "metric.name"),
-                    _required(metric.formula, "metric.formula"),
-                    _text(metric.unit, "metric.unit"),
-                    _text(metric.domain, "metric.domain"),
-                    _dump_list(_terms(metric.source_tables, "metric.source_tables")),
-                    _dump_list(_terms(metric.synonyms, "metric.synonyms")),
-                ),
+            metric_rows.append(
+                {
+                    "namespace": ns,
+                    "revision": revision,
+                    "code": _required(metric.code, "metric.code"),
+                    "seq": seq,
+                    "name": _required(metric.name, "metric.name"),
+                    "formula": _required(metric.formula, "metric.formula"),
+                    "unit": _text(metric.unit, "metric.unit"),
+                    "domain": _text(metric.domain, "metric.domain"),
+                    "source_tables": _dump_list(_terms(metric.source_tables, "metric.source_tables")),
+                    "synonyms": _dump_list(_terms(metric.synonyms, "metric.synonyms")),
+                }
             )
+        if metric_rows:
+            conn.execute(pt.metric.insert(), metric_rows)
+
+        dimension_rows = []
+        level_rows = []
         for seq, dimension in enumerate(catalog.dimensions.values()):
-            db.execute(
-                "INSERT INTO dimension (revision, code, seq, name, default_level, value_kind, synonyms)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    revision,
-                    _required(dimension.code, "dimension.code"),
-                    seq,
-                    _required(dimension.name, "dimension.name"),
-                    _text(dimension.default_level, "dimension.default_level"),
-                    _required(dimension.value_kind, "dimension.value_kind"),
-                    _dump_list(_terms(dimension.synonyms, "dimension.synonyms")),
-                ),
+            code = _required(dimension.code, "dimension.code")
+            dimension_rows.append(
+                {
+                    "namespace": ns,
+                    "revision": revision,
+                    "code": code,
+                    "seq": seq,
+                    "name": _required(dimension.name, "dimension.name"),
+                    "default_level": _text(dimension.default_level, "dimension.default_level"),
+                    "value_kind": _required(dimension.value_kind, "dimension.value_kind"),
+                    "synonyms": _dump_list(_terms(dimension.synonyms, "dimension.synonyms")),
+                }
             )
             for level_seq, (key, level) in enumerate(dimension.levels.items()):
-                db.execute(
-                    "INSERT INTO dimension_level (revision, dimension_code, level_key, seq, group_by,"
-                    " display, table_name) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        revision,
-                        dimension.code,
-                        _required(key, "dimension.levels key"),
-                        level_seq,
-                        _required(level.group_by, "level.group_by"),
-                        _text(level.display, "level.display"),
-                        _text(level.table, "level.table"),
-                    ),
+                level_rows.append(
+                    {
+                        "namespace": ns,
+                        "revision": revision,
+                        "dimension_code": code,
+                        "level_key": _required(key, "dimension.levels key"),
+                        "seq": level_seq,
+                        "group_by": _required(level.group_by, "level.group_by"),
+                        "display": _text(level.display, "level.display"),
+                        "table_name": _text(level.table, "level.table"),
+                    }
                 )
+        if dimension_rows:
+            conn.execute(pt.dimension.insert(), dimension_rows)
+        if level_rows:
+            conn.execute(pt.dimension_level.insert(), level_rows)
+
+        value_rows = []
         for dimension_code, mapping in catalog.code_map.items():
             if not isinstance(mapping, Mapping):
                 _fail("ASSET_INVALID", f"code_map[{dimension_code}] 必须是映射。")
             code = _required(dimension_code, "code_map key")
             for seq, (display, stored) in enumerate(mapping.items()):
-                db.execute(
-                    "INSERT INTO dimension_value (revision, dimension_code, display, stored, seq)"
-                    " VALUES (?, ?, ?, ?, ?)",
-                    (revision, code, _required(display, "码值显示名"), _required(stored, "码值存储值"), seq),
+                value_rows.append(
+                    {
+                        "namespace": ns,
+                        "revision": revision,
+                        "dimension_code": code,
+                        "display": _required(display, "码值显示名"),
+                        "stored": _required(stored, "码值存储值"),
+                        "seq": seq,
+                    }
                 )
+        if value_rows:
+            conn.execute(pt.dimension_value.insert(), value_rows)
+
+        relation_rows = []
         for seq, relation in enumerate(catalog.relations):
             if relation.join_type not in _JOIN_TYPES:
                 _fail("ASSET_INVALID", f"非法 join_type：{relation.join_type!r}。")
             if relation.cardinality not in _CARDINALITIES:
                 _fail("ASSET_INVALID", f"非法 cardinality：{relation.cardinality!r}。")
-            db.execute(
-                "INSERT INTO relation (revision, seq, left_table, left_column, right_table,"
-                " right_column, join_type, cardinality) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    revision,
-                    seq,
-                    _required(relation.left_table, "relation.left_table"),
-                    _required(relation.left_column, "relation.left_column"),
-                    _required(relation.right_table, "relation.right_table"),
-                    _required(relation.right_column, "relation.right_column"),
-                    relation.join_type,
-                    relation.cardinality,
-                ),
+            relation_rows.append(
+                {
+                    "namespace": ns,
+                    "revision": revision,
+                    "seq": seq,
+                    "left_table": _required(relation.left_table, "relation.left_table"),
+                    "left_column": _required(relation.left_column, "relation.left_column"),
+                    "right_table": _required(relation.right_table, "relation.right_table"),
+                    "right_column": _required(relation.right_column, "relation.right_column"),
+                    "join_type": relation.join_type,
+                    "cardinality": relation.cardinality,
+                }
             )
+        if relation_rows:
+            conn.execute(pt.relation.insert(), relation_rows)
+
+        report_rows = []
+        report_dim_rows = []
+        report_part_rows = []
         for seq, report in enumerate(catalog.reports.values()):
-            db.execute(
-                "INSERT INTO report (revision, metric_code, seq, value_column, month_column)"
-                " VALUES (?, ?, ?, ?, ?)",
-                (
-                    revision,
-                    _required(report.metric_code, "report.metric_code"),
-                    seq,
-                    _required(report.value_column, "report.value_column"),
-                    _required(report.month_column, "report.month_column"),
-                ),
+            metric_code = _required(report.metric_code, "report.metric_code")
+            report_rows.append(
+                {
+                    "namespace": ns,
+                    "revision": revision,
+                    "metric_code": metric_code,
+                    "seq": seq,
+                    "value_column": _required(report.value_column, "report.value_column"),
+                    "month_column": _required(report.month_column, "report.month_column"),
+                }
             )
             for dimension_seq, (dimension_code, level) in enumerate(report.dimensions.items()):
-                db.execute(
-                    "INSERT INTO report_dimension (revision, metric_code, dimension_code, seq,"
-                    " group_by, display) VALUES (?, ?, ?, ?, ?, ?)",
-                    (
-                        revision,
-                        report.metric_code,
-                        _required(dimension_code, "report.dimensions key"),
-                        dimension_seq,
-                        _required(level.group_by, "report level.group_by"),
-                        _text(level.display, "report level.display"),
-                    ),
+                report_dim_rows.append(
+                    {
+                        "namespace": ns,
+                        "revision": revision,
+                        "metric_code": metric_code,
+                        "dimension_code": _required(dimension_code, "report.dimensions key"),
+                        "seq": dimension_seq,
+                        "group_by": _required(level.group_by, "report level.group_by"),
+                        "display": _text(level.display, "report level.display"),
+                    }
                 )
             for partition_seq, (month, table) in enumerate(report.partitions.items()):
-                db.execute(
-                    "INSERT INTO report_partition (revision, metric_code, month, seq, table_name)"
-                    " VALUES (?, ?, ?, ?, ?)",
-                    (
-                        revision,
-                        report.metric_code,
-                        _required(month, "report.month"),
-                        partition_seq,
-                        _required(table, "report.table"),
-                    ),
+                report_part_rows.append(
+                    {
+                        "namespace": ns,
+                        "revision": revision,
+                        "metric_code": metric_code,
+                        "month": _required(month, "report.month"),
+                        "seq": partition_seq,
+                        "table_name": _required(table, "report.table"),
+                    }
                 )
+        if report_rows:
+            conn.execute(pt.report.insert(), report_rows)
+        if report_dim_rows:
+            conn.execute(pt.report_dimension.insert(), report_dim_rows)
+        if report_part_rows:
+            conn.execute(pt.report_partition.insert(), report_part_rows)
 
     # -- 读取 --------------------------------------------------------------
     def load(self, revision: str) -> SemanticCatalog:
-        """重建该 revision 的 :class:`SemanticCatalog`。
-
-        走 ``SemanticCatalog.build``，所以目录自身的校验（报表引用、严格维度码值、
-        重复报表登记）在这里再跑一次：库里的数据不能因为"曾经写进去过"就免检。
-        """
+        """重建该 revision 的 :class:`SemanticCatalog` 并核对内容哈希。"""
         revision = _required(revision, "revision")
         self.initialize()
-        with closing(self._connect()) as db:
-            header = db.execute(
-                "SELECT content_hash, schema_version FROM semantic_revision WHERE revision = ?",
-                (revision,),
-            ).fetchone()
-            if header is None:
-                _fail("REVISION_NOT_FOUND", f"目录库里没有 revision：{revision}。")
-            if header[1] != SCHEMA_VERSION:
-                _fail(
-                    "SCHEMA_VERSION_UNSUPPORTED",
-                    f"revision {revision} 的结构版本是 {header[1]}，当前只支持 {SCHEMA_VERSION}。",
+        with self._connection() as conn:
+            return self._load_in(conn, revision)
+
+    def _load_in(self, conn: sa.Connection, revision: str) -> SemanticCatalog:
+        header = (
+            conn.execute(
+                sa.select(
+                    pt.semantic_revision.c.content_hash,
+                    pt.semantic_revision.c.schema_version,
+                ).where(
+                    (pt.semantic_revision.c.namespace == self.namespace)
+                    & (pt.semantic_revision.c.revision == revision)
                 )
-            catalog = self._read(db, revision)
-        if catalog_content_hash(catalog) != header[0]:
+            )
+            .mappings()
+            .first()
+        )
+        if header is None:
+            _fail("REVISION_NOT_FOUND", f"目录库里没有 revision：{revision}。")
+        if header["schema_version"] != SCHEMA_VERSION:
+            _fail(
+                "SCHEMA_VERSION_UNSUPPORTED",
+                f"revision {revision} 的结构版本是 {header['schema_version']}，当前只支持 {SCHEMA_VERSION}。",
+            )
+        catalog = self._read(conn, revision)
+        if catalog_content_hash(catalog) != header["content_hash"]:
             _fail("CONTENT_MISMATCH", f"revision {revision} 读回的内容与发布时不一致，目录库已损坏。")
         return catalog
 
-    def _read(self, db: sqlite3.Connection, revision: str) -> SemanticCatalog:
+    def _read(self, conn: sa.Connection, revision: str) -> SemanticCatalog:
+        ns = self.namespace
+
+        def rows(table: sa.Table, cols: list[sa.Column], order_by: list) -> list[sa.engine.RowMapping]:
+            return (
+                conn.execute(
+                    sa.select(*cols)
+                    .select_from(table)
+                    .where((table.c.namespace == ns) & (table.c.revision == revision))
+                    .order_by(*order_by)
+                )
+                .mappings()
+                .all()
+            )
+
         metrics = [
             MetricDef(
                 code=row["code"],
@@ -551,17 +507,31 @@ class SqliteSemanticRepository:
                 source_tables=_load_list(row["source_tables"], "metric.source_tables"),
                 synonyms=_load_list(row["synonyms"], "metric.synonyms"),
             )
-            for row in db.execute(
-                "SELECT code, name, formula, unit, domain, source_tables, synonyms"
-                " FROM metric WHERE revision = ? ORDER BY seq",
-                (revision,),
+            for row in rows(
+                pt.metric,
+                [
+                    pt.metric.c.code,
+                    pt.metric.c.name,
+                    pt.metric.c.formula,
+                    pt.metric.c.unit,
+                    pt.metric.c.domain,
+                    pt.metric.c.source_tables,
+                    pt.metric.c.synonyms,
+                ],
+                [pt.metric.c.seq],
             )
         ]
         levels: dict[str, dict[str, LevelDef]] = {}
-        for row in db.execute(
-            "SELECT dimension_code, level_key, group_by, display, table_name"
-            " FROM dimension_level WHERE revision = ? ORDER BY dimension_code, seq",
-            (revision,),
+        for row in rows(
+            pt.dimension_level,
+            [
+                pt.dimension_level.c.dimension_code,
+                pt.dimension_level.c.level_key,
+                pt.dimension_level.c.group_by,
+                pt.dimension_level.c.display,
+                pt.dimension_level.c.table_name,
+            ],
+            [pt.dimension_level.c.dimension_code, pt.dimension_level.c.seq],
         ):
             levels.setdefault(row["dimension_code"], {})[row["level_key"]] = LevelDef(
                 group_by=row["group_by"], display=row["display"], table=row["table_name"]
@@ -575,21 +545,27 @@ class SqliteSemanticRepository:
                 synonyms=_load_list(row["synonyms"], "dimension.synonyms"),
                 levels=levels.get(row["code"], {}),
             )
-            for row in db.execute(
-                "SELECT code, name, default_level, value_kind, synonyms"
-                " FROM dimension WHERE revision = ? ORDER BY seq",
-                (revision,),
+            for row in rows(
+                pt.dimension,
+                [
+                    pt.dimension.c.code,
+                    pt.dimension.c.name,
+                    pt.dimension.c.default_level,
+                    pt.dimension.c.value_kind,
+                    pt.dimension.c.synonyms,
+                ],
+                [pt.dimension.c.seq],
             )
         ]
         code_map: dict[str, dict[str, str]] = {}
-        for row in db.execute(
-            # 组顺序用 rowid（发布时的插入序）恢复：code_map 的组顺序是
-            # 目录行为契约的一部分（catalog_content_hash 含遍历顺序），
-            # 按维度代码排序会在发布非字母序组顺序时触发 CONTENT_MISMATCH。
-            # 同一 revision 的行在同一次写入中插入，rowid 单调递增，
-            # 相对顺序即原始顺序（即使别的 revision 被清理也不受影响）。
-            "SELECT dimension_code, display, stored FROM dimension_value WHERE revision = ? ORDER BY rowid",
-            (revision,),
+        for row in rows(
+            pt.dimension_value,
+            [
+                pt.dimension_value.c.dimension_code,
+                pt.dimension_value.c.display,
+                pt.dimension_value.c.stored,
+            ],
+            [pt.dimension_value.c.row_order],
         ):
             code_map.setdefault(row["dimension_code"], {})[row["display"]] = row["stored"]
         relations = [
@@ -601,26 +577,42 @@ class SqliteSemanticRepository:
                 join_type=row["join_type"],  # type: ignore[arg-type]
                 cardinality=row["cardinality"],  # type: ignore[arg-type]
             )
-            for row in db.execute(
-                "SELECT left_table, left_column, right_table, right_column, join_type, cardinality"
-                " FROM relation WHERE revision = ? ORDER BY seq",
-                (revision,),
+            for row in rows(
+                pt.relation,
+                [
+                    pt.relation.c.left_table,
+                    pt.relation.c.left_column,
+                    pt.relation.c.right_table,
+                    pt.relation.c.right_column,
+                    pt.relation.c.join_type,
+                    pt.relation.c.cardinality,
+                ],
+                [pt.relation.c.seq],
             )
         ]
         report_dimensions: dict[str, dict[str, LevelDef]] = {}
-        for row in db.execute(
-            "SELECT metric_code, dimension_code, group_by, display FROM report_dimension"
-            " WHERE revision = ? ORDER BY metric_code, seq",
-            (revision,),
+        for row in rows(
+            pt.report_dimension,
+            [
+                pt.report_dimension.c.metric_code,
+                pt.report_dimension.c.dimension_code,
+                pt.report_dimension.c.group_by,
+                pt.report_dimension.c.display,
+            ],
+            [pt.report_dimension.c.metric_code, pt.report_dimension.c.seq],
         ):
             report_dimensions.setdefault(row["metric_code"], {})[row["dimension_code"]] = LevelDef(
                 group_by=row["group_by"], display=row["display"]
             )
         report_partitions: dict[str, dict[str, str]] = {}
-        for row in db.execute(
-            "SELECT metric_code, month, table_name FROM report_partition"
-            " WHERE revision = ? ORDER BY metric_code, seq",
-            (revision,),
+        for row in rows(
+            pt.report_partition,
+            [
+                pt.report_partition.c.metric_code,
+                pt.report_partition.c.month,
+                pt.report_partition.c.table_name,
+            ],
+            [pt.report_partition.c.metric_code, pt.report_partition.c.seq],
         ):
             report_partitions.setdefault(row["metric_code"], {})[row["month"]] = row["table_name"]
         reports = [
@@ -631,21 +623,23 @@ class SqliteSemanticRepository:
                 dimensions=report_dimensions.get(row["metric_code"], {}),
                 partitions=report_partitions.get(row["metric_code"], {}),
             )
-            for row in db.execute(
-                "SELECT metric_code, value_column, month_column FROM report WHERE revision = ? ORDER BY seq",
-                (revision,),
+            for row in rows(
+                pt.report,
+                [
+                    pt.report.c.metric_code,
+                    pt.report.c.value_column,
+                    pt.report.c.month_column,
+                ],
+                [pt.report.c.seq],
             )
         ]
-        has_snapshot_table = db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'exploration_snapshot'"
-        ).fetchone()
-        row = (
-            db.execute("SELECT document FROM exploration_snapshot WHERE revision = ?", (revision,)).fetchone()
-            if has_snapshot_table
-            else None
-        )
+        snapshot_row = conn.execute(
+            sa.select(pt.exploration_snapshot.c.document).where(
+                (pt.exploration_snapshot.c.namespace == ns) & (pt.exploration_snapshot.c.revision == revision)
+            )
+        ).first()
         return SemanticCatalog.build(
-            exploration=ExplorationCatalog.model_validate_json(row[0]) if row else None,
+            exploration=ExplorationCatalog.model_validate_json(snapshot_row[0]) if snapshot_row else None,
             metrics=metrics,
             dimensions=dimensions,
             relations=relations,
@@ -657,31 +651,41 @@ class SqliteSemanticRepository:
     def revisions(self) -> tuple[str, ...]:
         """已发布的 revision，按写入顺序。"""
         self.initialize()
-        with closing(self._connect()) as db:
+        with self._connection() as conn:
             return tuple(
-                row[0]
-                for row in db.execute(
-                    "SELECT revision FROM semantic_revision"
-                    " WHERE rowid IN (SELECT MAX(rowid) FROM semantic_revision GROUP BY revision)"
-                    " ORDER BY rowid"
-                )
+                conn.execute(
+                    sa.select(pt.semantic_revision.c.revision)
+                    .where(pt.semantic_revision.c.namespace == self.namespace)
+                    .order_by(pt.semantic_revision.c.row_order)
+                ).scalars()
             )
 
     def describe(self, revision: str) -> dict[str, object]:
         """一个 revision 的元信息（内容哈希、结构版本、来源、备注）。"""
         revision = _required(revision, "revision")
         self.initialize()
-        with closing(self._connect()) as db:
-            row = db.execute(
-                "SELECT content_hash, schema_version, source, note FROM semantic_revision WHERE revision = ?",
-                (revision,),
-            ).fetchone()
+        with self._connection() as conn:
+            row = (
+                conn.execute(
+                    sa.select(
+                        pt.semantic_revision.c.content_hash,
+                        pt.semantic_revision.c.schema_version,
+                        pt.semantic_revision.c.source,
+                        pt.semantic_revision.c.note,
+                    ).where(
+                        (pt.semantic_revision.c.namespace == self.namespace)
+                        & (pt.semantic_revision.c.revision == revision)
+                    )
+                )
+                .mappings()
+                .first()
+            )
         if row is None:
             _fail("REVISION_NOT_FOUND", f"目录库里没有 revision：{revision}。")
         return {
             "revision": revision,
-            "content_hash": row[0],
-            "schema_version": row[1],
-            "source": row[2],
-            "note": row[3],
+            "content_hash": row["content_hash"],
+            "schema_version": row["schema_version"],
+            "source": row["source"],
+            "note": row["note"],
         }
